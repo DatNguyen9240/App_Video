@@ -60,7 +60,7 @@ Input and output folder IDs are Worker configuration, not client-controlled quer
 - `reup_creator_files`: input Drive file ID, modified time, checksum, import status, crawl ID, and error/checkpoint details.
 - `reup_creator_videos`: source platform, creator ID, source video ID/URL, metadata JSON, metrics provenance, rights status, and timestamps. Unique key: `(source_platform, source_video_id)`.
 - `reup_production_jobs`: job ID, source identity, config fingerprint, state/checkpoint, attempts, lease owner/expiry, and error. Unique key prevents a second active/completed job for the same source and production configuration.
-- `reup_upload_sessions`: idempotency key, artifact type, expected size/hash, Drive resumable session URI, acknowledged offset, and expiry. The URI is secret-like and never returned to the laptop.
+- `reup_upload_sessions`: idempotency key, artifact type, expected size/hash, **Worker-encrypted** Drive resumable session URI, acknowledged offset, and expiry. Use an AES-GCM key held only as a Worker Secret; never return the URI to a laptop or store it in plaintext in D1.
 - `reup_products`: production job, artifact type, private Drive file ID, verified size/checksum, and state. Unique key: `(job_id, artifact_type)`.
 - `reup_audit`: member/client ID, action, object ID, outcome, and timestamp; never store credentials or media bytes.
 
