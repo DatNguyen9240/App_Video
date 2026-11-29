@@ -14,11 +14,13 @@ import os
 import sys
 import json
 import glob
+import ipaddress
 import random
 import re
 import time
 import threading
 import webbrowser
+from urllib.parse import urlsplit
 from datetime import datetime
 from flask import Flask, request, jsonify, send_from_directory
 
@@ -61,6 +63,7 @@ from market_intelligence import (
     MarketSyncService,
     RemoteCommandPoller,
 )
+from market_intelligence.cloudflare_client import DEFAULT_WORKER_URL
 from market_intelligence.crawl_strategy import (
     THREADS_CRAWL_MODES,
     THREADS_TOPIC_PRESETS,
@@ -2532,8 +2535,8 @@ HTML_TEMPLATE = """
               <i class="fa-solid fa-magnifying-glass-chart text-emerald-400"></i>
               <span>Market Intelligence — V3.1 (Tương thích V1/V2)</span>
               <span class="text-[11px] px-2.5 py-0.5 rounded-full font-semibold border"
-                :class="marketStatus.cloudflare?.token_configured ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' : 'bg-amber-500/15 text-amber-300 border-amber-500/30'">
-                {{ marketStatus.cloudflare?.token_configured ? 'Cloudflare Auth OK' : 'Chưa cấu hình CLOUDFLARE_APP_TOKEN' }}
+                :class="marketStatus.cloudflare?.token_configured && cloudflareAuthenticationState !== false ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' : 'bg-amber-500/15 text-amber-300 border-amber-500/30'">
+                {{ !marketStatus.cloudflare?.token_configured ? 'Máy này chưa kết nối Cloudflare' : (cloudflareAuthenticationState === false ? 'Cần kiểm tra Cloudflare' : 'Cloudflare đã cấu hình') }}
               </span>
               <span class="text-[11px] px-2.5 py-0.5 rounded-full font-semibold border"
                 :class="marketStatus.stats?.last_sync_status === 'ok' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' : (marketStatus.is_syncing ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30' : 'bg-rose-500/15 text-rose-300 border-rose-500/30')">
@@ -2568,6 +2571,16 @@ HTML_TEMPLATE = """
               <span>Kiểm tra Cloudflare</span>
             </button>
 
+            <button @click="showCloudflareSetup = !showCloudflareSetup"
+              class="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition flex items-center gap-1.5 cursor-pointer">
+              <i class="fa-solid fa-link text-indigo-300"></i><span>Thiết lập kết nối</span>
+            </button>
+
+            <button @click="toggleCloudflareCredentialAdmin" :disabled="isLoadingCloudflareCredentials"
+              class="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50">
+              <i class="fa-solid fa-users-gear text-amber-300"></i><span>Credential thành viên</span>
+            </button>
+
             <button @click="triggerMarketSyncNow" :disabled="marketStatus.is_syncing"
               class="px-4 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-emerald-600 to-teal-600 hover:opacity-95 text-white shadow-lg shadow-emerald-600/25 transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50">
               <i class="fa-solid fa-arrows-rotate" :class="{'fa-spin': marketStatus.is_syncing}"></i>
@@ -2586,6 +2599,83 @@ HTML_TEMPLATE = """
           :class="marketConnectionNotice.ok ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200' : 'bg-amber-950/50 border-amber-500/40 text-amber-200'">
           <span>{{ marketConnectionNotice.text }}</span>
           <button @click="marketConnectionNotice = null" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <div v-if="showCloudflareSetup || !marketStatus.cloudflare?.token_configured || cloudflareAuthenticationState === false"
+          class="p-4 rounded-xl border border-indigo-500/30 bg-indigo-950/20 space-y-3">
+          <div>
+            <div class="text-sm font-bold text-indigo-200">Kết nối Cloudflare cho máy này</div>
+            <div class="text-[11px] text-slate-400 mt-1">Credential được kiểm tra trước khi lưu vào Windows Credential Manager của tài khoản Windows hiện tại. App vẫn hỗ trợ cấu hình cũ trong .env.</div>
+          </div>
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-2">
+            <label class="space-y-1">
+              <span class="text-[10px] uppercase tracking-wide text-slate-400">Worker URL</span>
+              <input v-model.trim="cloudflareSetupWorkerUrl" type="url" autocomplete="url"
+                class="w-full bg-slate-950/80 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 font-mono focus:border-indigo-400 focus:outline-none">
+            </label>
+            <label class="space-y-1">
+              <span class="text-[10px] uppercase tracking-wide text-slate-400">Credential riêng của thành viên</span>
+              <input v-model="cloudflareSetupToken" type="password" autocomplete="new-password" spellcheck="false"
+                placeholder="Dán credential được cấp riêng cho bạn"
+                class="w-full bg-slate-950/80 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 font-mono focus:border-indigo-400 focus:outline-none">
+            </label>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button @click="connectCloudflare" :disabled="isSavingCloudflareCredential || !cloudflareSetupToken || !cloudflareSetupWorkerUrl"
+              class="px-4 py-2 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white disabled:opacity-50">
+              <i class="fa-solid fa-shield-halved mr-1" :class="{'fa-spin': isSavingCloudflareCredential}"></i>
+              {{ isSavingCloudflareCredential ? 'Đang kiểm tra và lưu...' : 'Kiểm tra rồi lưu an toàn' }}
+            </button>
+            <button v-if="marketStatus.cloudflare?.managed_credential_configured" @click="disconnectCloudflare"
+              class="px-3 py-2 rounded-lg text-xs font-semibold bg-rose-950/40 hover:bg-rose-900/60 border border-rose-500/30 text-rose-200">
+              Xóa credential trên máy này
+            </button>
+            <span v-if="!marketStatus.cloudflare?.credential_store_available" class="text-[11px] text-amber-300">Credential Manager chỉ khả dụng trên Windows.</span>
+          </div>
+        </div>
+
+        <div v-if="showCloudflareCredentialAdmin" class="p-4 rounded-xl border border-amber-500/30 bg-amber-950/15 space-y-3">
+          <div>
+            <div class="text-sm font-bold text-amber-200">Quản lý credential thành viên</div>
+            <div class="text-[11px] text-slate-400 mt-1">Chỉ credential quản trị cũ (APP_VIDEO_API_TOKEN) được phép cấp hoặc thu hồi. Token mới chỉ hiện một lần; lưu vào kênh quản lý mật khẩu an toàn để cấp đúng thành viên.</div>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-[1fr_1fr_auto] gap-2">
+            <input v-model.trim="cloudflareMemberId" maxlength="120" placeholder="ID thành viên (ví dụ: email hoặc username)"
+              class="bg-slate-950/80 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 focus:border-amber-400 focus:outline-none">
+            <input v-model.trim="cloudflareMemberLabel" maxlength="120" placeholder="Tên hoặc ghi chú (không bắt buộc)"
+              class="bg-slate-950/80 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 focus:border-amber-400 focus:outline-none">
+            <button @click="createCloudflareMemberCredential" :disabled="isCreatingCloudflareCredential || !cloudflareMemberId"
+              class="px-3 py-2 rounded-lg text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white disabled:opacity-50">
+              {{ isCreatingCloudflareCredential ? 'Đang tạo...' : 'Cấp credential' }}
+            </button>
+          </div>
+          <div class="flex flex-wrap gap-x-4 gap-y-2 text-[11px] text-slate-300">
+            <label v-for="scope in cloudflareScopeChoices" :key="scope.value" class="inline-flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" :value="scope.value" v-model="cloudflareMemberScopes" class="accent-indigo-500">
+              <span>{{ scope.label }}</span>
+            </label>
+          </div>
+          <div v-if="createdCloudflareCredential" class="p-3 rounded-lg bg-slate-950/80 border border-emerald-500/30 space-y-2">
+            <div class="text-[11px] text-emerald-200">Token của {{ createdCloudflareCredential.member_id }} chỉ được Worker trả một lần. Hãy lưu token ngay trong password manager.</div>
+            <div class="flex gap-2">
+              <input :value="createdCloudflareCredential.token" readonly type="password" autocomplete="off"
+                class="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 font-mono">
+              <button @click="copyCloudflareMemberToken" class="px-3 py-2 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 text-white">Sao chép</button>
+              <button @click="createdCloudflareCredential = null" class="px-3 py-2 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 text-white">Đã lưu</button>
+            </div>
+          </div>
+          <div v-if="cloudflareCredentialAdminError" class="text-xs text-rose-300">{{ cloudflareCredentialAdminError }}</div>
+          <div v-if="cloudflareMemberCredentials.length" class="max-h-56 overflow-y-auto rounded-lg border border-slate-700">
+            <div v-for="credential in cloudflareMemberCredentials" :key="credential.id"
+              class="flex items-center justify-between gap-3 px-3 py-2 border-b border-slate-800 last:border-b-0 text-xs">
+              <div class="min-w-0">
+                <div class="text-slate-200 font-semibold truncate">{{ credential.member_id }} <span v-if="credential.label" class="font-normal text-slate-400">· {{ credential.label }}</span></div>
+                <div class="text-[10px] text-slate-500">Quyền: {{ (credential.scopes || []).join(', ') || 'không có' }} · {{ credential.revoked_at ? ('Đã thu hồi ' + formatIsoTime(credential.revoked_at)) : ('đang hoạt động · tạo ' + formatIsoTime(credential.created_at)) }}</div>
+              </div>
+              <button v-if="!credential.revoked_at" @click="revokeCloudflareMemberCredential(credential)"
+                class="shrink-0 px-2.5 py-1.5 rounded-md bg-rose-950/50 border border-rose-500/30 text-rose-200 hover:bg-rose-900/60">Thu hồi</button>
+            </div>
+          </div>
         </div>
 
         <!-- Market Intelligence Context Header & History Platform Sub-tabs -->
@@ -5246,6 +5336,28 @@ HTML_TEMPLATE = """
           selectedMarketDetail: null,
           isTestingConnection: false,
           marketConnectionNotice: null,
+          cloudflareSetupWorkerUrl: 'https://app-video-scheduler.doctortphat.workers.dev',
+          cloudflareSetupToken: '',
+          cloudflareAuthenticationState: null,
+          cloudflareConnectionChecked: false,
+          showCloudflareSetup: false,
+          isSavingCloudflareCredential: false,
+          showCloudflareCredentialAdmin: false,
+          isLoadingCloudflareCredentials: false,
+          isCreatingCloudflareCredential: false,
+          cloudflareMemberId: '',
+          cloudflareMemberLabel: '',
+          cloudflareScopeChoices: [
+            { value: 'market_read', label: 'Market: đọc' },
+            { value: 'market_write', label: 'Market: đồng bộ / thao tác' },
+            { value: 'remote_control', label: 'Điều khiển từ xa' },
+            { value: 'reup_read', label: 'Reup: đọc' },
+            { value: 'reup_write', label: 'Reup: ghi / upload' }
+          ],
+          cloudflareMemberScopes: ['market_read', 'remote_control'],
+          cloudflareMemberCredentials: [],
+          cloudflareCredentialAdminError: '',
+          createdCloudflareCredential: null,
           crawlRequestForm: {
             platform: 'threads',
             requested_count: 50,
@@ -6907,11 +7019,23 @@ HTML_TEMPLATE = """
             const data = await res.json();
             this.marketStatus = data;
             this.lastMarketSyncSignature = this.getMarketSyncSignature(data);
+            if (data.cloudflare?.worker_url) {
+              this.cloudflareSetupWorkerUrl = data.cloudflare.worker_url;
+            }
             if (data.cloudflare?.muse_web_url) {
               this.museWebUrl = data.cloudflare.muse_web_url;
             }
             if (data.stats?.sync_interval_seconds) {
               this.marketConfigInterval = data.stats.sync_interval_seconds;
+            }
+            if (!this.cloudflareConnectionChecked) {
+              this.cloudflareConnectionChecked = true;
+              if (data.cloudflare?.token_configured) {
+                this.testMarketConnection();
+              } else {
+                this.cloudflareAuthenticationState = false;
+                this.showCloudflareSetup = true;
+              }
             }
           } catch (e) {}
         },
@@ -7037,16 +7161,137 @@ HTML_TEMPLATE = """
           try {
             const res = await fetch('/api/market/test_connection', { method: 'POST' });
             const data = await res.json();
+            this.cloudflareConnectionChecked = true;
+            this.cloudflareAuthenticationState = Boolean(data.authenticated);
             this.marketConnectionNotice = {
-              ok: Boolean(data.connected),
-              text: data.connected
-                ? `✅ Kết nối Cloudflare Worker OK (DB: ${data.health?.db_ok}, Drive: ${data.health?.drive_ok})`
+              ok: Boolean(data.authenticated),
+              text: data.authenticated
+                ? (data.connected
+                  ? `✅ Xác thực Worker OK (D1: ${data.health?.db_ok}, Drive: ${data.health?.drive_ok})`
+                  : `⚠️ Credential được Worker chấp nhận; D1/Drive chưa sẵn sàng. ${data.error || ''}`)
                 : `⚠️ ${data.error || 'Không thể kết nối Cloudflare Worker'}`
             };
           } catch (e) {
+            this.cloudflareConnectionChecked = true;
+            this.cloudflareAuthenticationState = false;
             this.marketConnectionNotice = { ok: false, text: 'Lỗi kiểm tra kết nối: ' + e };
           } finally {
             this.isTestingConnection = false;
+          }
+        },
+        async connectCloudflare() {
+          this.isSavingCloudflareCredential = true;
+          try {
+            const res = await fetch('/api/market/connect', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ worker_url: this.cloudflareSetupWorkerUrl, api_token: this.cloudflareSetupToken })
+            });
+            const data = await res.json();
+            this.cloudflareSetupToken = '';
+            if (!res.ok || !data.success) {
+              this.cloudflareAuthenticationState = false;
+              this.marketConnectionNotice = { ok: false, text: `⚠️ ${data.error || 'Không thể lưu credential.'}` };
+              return;
+            }
+            this.cloudflareConnectionChecked = true;
+            this.cloudflareAuthenticationState = true;
+            this.marketStatus.cloudflare = { ...(this.marketStatus.cloudflare || {}), ...(data.cloudflare || {}) };
+            this.showCloudflareSetup = false;
+            this.marketConnectionNotice = {
+              ok: true,
+              text: data.sync_started
+                ? (data.connected
+                  ? '✅ Credential đã lưu an toàn; đồng bộ Market Intelligence từ Drive/D1 đã bắt đầu.'
+                  : '✅ Worker đã xác thực và lưu credential; D1/Drive chưa sẵn sàng, App_Video sẽ tiếp tục đồng bộ theo lịch.')
+                : '✅ Credential đã lưu an toàn; đồng bộ Market Intelligence sẽ tiếp tục theo lịch.'
+            };
+            await this.loadMarketStatus();
+          } catch (e) {
+            this.cloudflareSetupToken = '';
+            this.marketConnectionNotice = { ok: false, text: 'Lỗi thiết lập Cloudflare: ' + e };
+          } finally {
+            this.isSavingCloudflareCredential = false;
+          }
+        },
+        async disconnectCloudflare() {
+          if (!confirm('Xóa credential Cloudflare đã lưu trên tài khoản Windows hiện tại? Credential sẽ không còn dùng trên máy này.')) return;
+          try {
+            const res = await fetch('/api/market/disconnect', { method: 'POST' });
+            const data = await res.json();
+            if (!res.ok || !data.success) throw new Error(data.error || 'Không thể xóa credential');
+            this.cloudflareConnectionChecked = true;
+            this.cloudflareAuthenticationState = false;
+            await this.loadMarketStatus();
+            if (data.configured_from_legacy) {
+              await this.testMarketConnection();
+              this.marketConnectionNotice = { ok: true, text: 'Đã xóa credential trên máy; cấu hình .env cũ vẫn đang hoạt động.' };
+            } else {
+              this.marketConnectionNotice = { ok: false, text: 'Đã xóa credential Cloudflare trên máy này.' };
+            }
+          } catch (e) {
+            this.marketConnectionNotice = { ok: false, text: 'Không thể xóa credential: ' + e };
+          }
+        },
+        async toggleCloudflareCredentialAdmin() {
+          this.showCloudflareCredentialAdmin = !this.showCloudflareCredentialAdmin;
+          if (this.showCloudflareCredentialAdmin) await this.loadCloudflareMemberCredentials();
+        },
+        async loadCloudflareMemberCredentials() {
+          this.isLoadingCloudflareCredentials = true;
+          this.cloudflareCredentialAdminError = '';
+          try {
+            const res = await fetch('/api/market/member-credentials');
+            const data = await res.json();
+            if (!res.ok || !data.success) throw new Error(data.error || 'Chỉ credential quản trị mới được xem danh sách.');
+            this.cloudflareMemberCredentials = data.credentials || [];
+          } catch (e) {
+            this.cloudflareCredentialAdminError = String(e.message || e);
+          } finally {
+            this.isLoadingCloudflareCredentials = false;
+          }
+        },
+        async createCloudflareMemberCredential() {
+          this.isCreatingCloudflareCredential = true;
+          this.cloudflareCredentialAdminError = '';
+          this.createdCloudflareCredential = null;
+          try {
+            const res = await fetch('/api/market/member-credentials', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ member_id: this.cloudflareMemberId, label: this.cloudflareMemberLabel, scopes: this.cloudflareMemberScopes })
+            });
+            const data = await res.json();
+            if (!res.ok || !data.success || !data.token) throw new Error(data.error || 'Chỉ credential quản trị mới được cấp token.');
+            this.createdCloudflareCredential = { ...(data.credential || {}), token: data.token };
+            this.cloudflareMemberId = '';
+            this.cloudflareMemberLabel = '';
+            this.cloudflareMemberScopes = ['market_read', 'market_write', 'remote_control', 'reup_read', 'reup_write'];
+            await this.loadCloudflareMemberCredentials();
+          } catch (e) {
+            this.cloudflareCredentialAdminError = String(e.message || e);
+          } finally {
+            this.isCreatingCloudflareCredential = false;
+          }
+        },
+        async copyCloudflareMemberToken() {
+          try {
+            await navigator.clipboard.writeText(this.createdCloudflareCredential?.token || '');
+            this.notify('Đã sao chép credential một lần. Hãy lưu trong password manager.', 'success');
+          } catch (e) {
+            this.notify('Không thể truy cập clipboard; hãy sao chép credential thủ công.', 'warning');
+          }
+        },
+        async revokeCloudflareMemberCredential(credential) {
+          if (!confirm(`Thu hồi credential của ${credential.member_id}? Các máy đang dùng token này sẽ mất quyền truy cập Worker.`)) return;
+          this.cloudflareCredentialAdminError = '';
+          try {
+            const res = await fetch(`/api/market/member-credentials/${encodeURIComponent(credential.id)}/revoke`, { method: 'POST' });
+            const data = await res.json();
+            if (!res.ok || !data.success) throw new Error(data.error || 'Không thể thu hồi credential.');
+            await this.loadCloudflareMemberCredentials();
+          } catch (e) {
+            this.cloudflareCredentialAdminError = String(e.message || e);
           }
         },
         async updateMarketConfig() {
@@ -8793,6 +9038,21 @@ def api_open_folder():
 # ─── MARKET INTELLIGENCE & TELEGRAM REMOTE CONTROL API ───────────────────────
 
 
+def _is_local_market_onboarding_request():
+    """Keep credential setup and administration restricted to same-origin loopback UI access."""
+    try:
+        if not ipaddress.ip_address(request.remote_addr or "").is_loopback:
+            return False
+    except ValueError:
+        return False
+    origin = request.headers.get("Origin")
+    if origin:
+        parsed_origin = urlsplit(origin)
+        if parsed_origin.scheme != request.scheme or parsed_origin.netloc.lower() != request.host.lower():
+            return False
+    return True
+
+
 @app.route("/api/market/status", methods=["GET"])
 def api_market_status():
     rt = get_market_runtime()
@@ -8814,6 +9074,115 @@ def api_market_status():
 def api_market_test_connection():
     rt = get_market_runtime()
     return jsonify(rt["client"].check_connection())
+
+
+@app.route("/api/market/connect", methods=["POST"])
+def api_market_connect():
+    if not _is_local_market_onboarding_request():
+        return jsonify({"success": False, "error": "Credential onboarding is limited to the local App_Video UI."}), 403
+    data = request.get_json(silent=True) or {}
+    api_token = str(data.get("api_token") or "").strip()
+    worker_url = str(data.get("worker_url") or DEFAULT_WORKER_URL).strip().rstrip("/")
+    if not api_token or len(api_token) > 4096:
+        return jsonify({"success": False, "error": "Nhập credential hợp lệ trước khi kết nối."}), 400
+    if os.name != "nt":
+        return jsonify({"success": False, "error": "Thiết lập credential mới hiện hỗ trợ Windows Credential Manager trên Windows."}), 501
+    try:
+        parsed = urlsplit(worker_url)
+        host = (parsed.hostname or "").lower()
+        is_local_http = parsed.scheme == "http" and host in {"localhost", "127.0.0.1", "::1"}
+        if (
+            not parsed.netloc
+            or parsed.username
+            or parsed.password
+            or parsed.query
+            or parsed.fragment
+            or parsed.path not in ("", "/")
+            or (parsed.scheme != "https" and not is_local_http)
+        ):
+            raise ValueError("Worker URL phải là HTTPS không kèm đường dẫn hoặc thông tin đăng nhập.")
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+
+    rt = get_market_runtime()
+    candidate = CloudflareBridgeClient(worker_url=worker_url, api_token=api_token, env_path=ENV_PATH)
+    try:
+        connection = candidate.check_connection()
+    finally:
+        candidate.close()
+    if not connection.get("authenticated"):
+        status_code = 401 if connection.get("status") == "auth_failed" else 502
+        return jsonify({"success": False, "error": connection.get("error") or "Worker chưa xác thực được credential."}), status_code
+
+    try:
+        rt["client"].save_device_credentials(worker_url, api_token)
+    except Exception as exc:
+        return jsonify({"success": False, "error": f"Không lưu được credential vào Windows Credential Manager ({type(exc).__name__})."}), 503
+
+    sync_result = rt["sync_service"].trigger_async_sync(trigger_source="cloudflare_onboarding")
+    return jsonify({
+        "success": True,
+        "authenticated": True,
+        "connected": bool(connection.get("connected")),
+        "health": connection.get("health"),
+        "sync_started": bool(sync_result.get("started")),
+        "cloudflare": rt["client"].get_public_config_summary(),
+    })
+
+
+@app.route("/api/market/disconnect", methods=["POST"])
+def api_market_disconnect():
+    if not _is_local_market_onboarding_request():
+        return jsonify({"success": False, "error": "Credential onboarding is limited to the local App_Video UI."}), 403
+    rt = get_market_runtime()
+    try:
+        rt["client"].remove_device_credentials()
+    except Exception as exc:
+        return jsonify({"success": False, "error": f"Không xóa được credential khỏi Windows Credential Manager ({type(exc).__name__})."}), 503
+    summary = rt["client"].get_public_config_summary()
+    return jsonify({
+        "success": True,
+        "configured_from_legacy": summary.get("token_configured", False),
+        "cloudflare": summary,
+    })
+
+
+@app.route("/api/market/member-credentials", methods=["GET", "POST"])
+def api_market_member_credentials():
+    if not _is_local_market_onboarding_request():
+        return jsonify({"success": False, "error": "Credential administration is limited to the local App_Video UI."}), 403
+    rt = get_market_runtime()
+    try:
+        if request.method == "POST":
+            data = request.get_json(silent=True) or {}
+            result = rt["client"].create_member_credential(
+                str(data.get("member_id") or "").strip(),
+                str(data.get("label") or "").strip(),
+                data.get("scopes") if isinstance(data.get("scopes"), list) else None,
+            )
+        else:
+            result = rt["client"].list_member_credentials()
+        response = jsonify({"success": True, **result})
+        if request.method == "POST":
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Pragma"] = "no-cache"
+        return response
+    except RuntimeError as exc:
+        status_code = 403 if "HTTP 403" in str(exc) else (401 if "HTTP 401" in str(exc) else 502)
+        return jsonify({"success": False, "error": str(exc)}), status_code
+
+
+@app.route("/api/market/member-credentials/<credential_id>/revoke", methods=["POST"])
+def api_market_member_credential_revoke(credential_id):
+    if not _is_local_market_onboarding_request():
+        return jsonify({"success": False, "error": "Credential administration is limited to the local App_Video UI."}), 403
+    rt = get_market_runtime()
+    try:
+        result = rt["client"].revoke_member_credential(credential_id)
+        return jsonify({"success": True, **result})
+    except RuntimeError as exc:
+        status_code = 403 if "HTTP 403" in str(exc) else (401 if "HTTP 401" in str(exc) else 502)
+        return jsonify({"success": False, "error": str(exc)}), status_code
 
 
 @app.route("/api/market/sync", methods=["POST"])

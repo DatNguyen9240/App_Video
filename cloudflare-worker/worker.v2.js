@@ -97,6 +97,59 @@ function timingSafeEqualStr(a, b) {
     return diff === 0;
 }
 
+async function hashAppToken(token) {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+    return Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, "0")).join("");
+}
+
+function createMemberAppToken() {
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    const base64 = btoa(String.fromCharCode(...bytes));
+    return `avc_${base64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "")}`;
+}
+
+async function authenticateAppToken(request, env) {
+    const authHeader = request.headers.get("Authorization") || "";
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (!token) return { ok: false };
+
+    if (env.APP_VIDEO_API_TOKEN && timingSafeEqualStr(token, env.APP_VIDEO_API_TOKEN)) {
+        return { ok: true, isLegacyAdmin: true, memberId: "legacy-admin", scopes: ["*"] };
+    }
+
+    try {
+        const tokenHash = await hashAppToken(token);
+        const credential = await env.DB.prepare(`
+            SELECT id, member_id, scopes_json FROM app_member_credentials
+            WHERE token_hash = ? AND revoked_at IS NULL
+            LIMIT 1
+        `).bind(tokenHash).first();
+        if (credential) {
+            let scopes = [];
+            try {
+                const parsed = JSON.parse(credential.scopes_json || "[]");
+                if (Array.isArray(parsed)) scopes = parsed.filter((scope) => typeof scope === "string");
+            } catch {}
+            return { ok: true, isLegacyAdmin: false, memberId: credential.member_id, credentialId: credential.id, scopes };
+        }
+        return { ok: false };
+    } catch {
+        return { ok: false, unavailable: true };
+    }
+}
+
+function requiredAppScope(path, method) {
+    if (path === "/api/app/health") return null;
+    if (path === "/api/app/market/files" || path.startsWith("/api/app/market/files/")) return "market_read";
+    if (path === "/api/app/market/dedup/check") return "market_read";
+    if (path.startsWith("/api/app/market/")) return method === "GET" ? "market_read" : "market_write";
+    if (path === "/api/app/heartbeat" || path.startsWith("/api/app/commands/")) return "remote_control";
+    if (path.startsWith("/api/app/crawl-requests")) return method === "GET" ? "market_read" : "market_write";
+    if (path === "/api/app/crawl-config" || path === "/api/app/muse-helper/compatibility") return method === "GET" ? "market_read" : "market_write";
+    if (path === "/api/app/crawl-schedule") return method === "GET" ? "market_read" : "market_write";
+    return "app_full";
+}
+
 const HARDCODED_ALLOWED_TELEGRAM_IDS = ["8704148998"];
 
 function getAuthorizedTelegramIds(env) {
@@ -6232,18 +6285,101 @@ function formatCommandNotificationText(cmdRow, status, resultObj, errorMessage) 
 // ─── Authenticated App_Video Bridge API (`/api/app/*`) ───────────────────────
 
 async function handleAppApi(request, env, url) {
-    if (!env.APP_VIDEO_API_TOKEN) {
-        return jsonResponse({ ok: false, error: "APP_VIDEO_API_TOKEN is not configured" }, 503);
+    const appAuth = await authenticateAppToken(request, env);
+    if (appAuth.unavailable) {
+        return jsonResponse({ ok: false, error: "Member credential registry is unavailable; apply the App credential migration" }, 503);
     }
-
-    const authHeader = request.headers.get("Authorization") || "";
-    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-    if (!token || !timingSafeEqualStr(token, env.APP_VIDEO_API_TOKEN)) {
+    if (!appAuth.ok) {
+        if (!env.APP_VIDEO_API_TOKEN && !(request.headers.get("Authorization") || "").trim()) {
+            return jsonResponse({ ok: false, error: "No App_Video API credential is configured" }, 503);
+        }
         return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
     }
 
     const clientId = (request.headers.get("X-App-Client-Id") || "app-video-desktop").slice(0, 64);
     const path = url.pathname;
+    if (!appAuth.isLegacyAdmin && path !== "/api/app/member-credentials") {
+        const requiredScope = requiredAppScope(path, request.method);
+        if (requiredScope && !appAuth.scopes.includes("app_full") && !appAuth.scopes.includes(requiredScope)) {
+            return jsonResponse({ ok: false, error: "Credential does not have the required App_Video scope", required_scope: requiredScope }, 403);
+        }
+    }
+
+    if (path === "/api/app/member-credentials" && request.method === "GET") {
+        if (!appAuth.isLegacyAdmin) return jsonResponse({ ok: false, error: "Admin credential required" }, 403);
+        try {
+            const result = await env.DB.prepare(`
+                SELECT id, member_id, label, scopes_json, created_at, revoked_at
+                FROM app_member_credentials ORDER BY created_at DESC LIMIT 200
+            `).all();
+            const credentials = (result?.results || []).map((row) => {
+                let scopes = [];
+                try {
+                    const parsed = JSON.parse(row.scopes_json || "[]");
+                    if (Array.isArray(parsed)) scopes = parsed.filter((scope) => typeof scope === "string");
+                } catch {}
+                const { scopes_json: _scopesJson, ...safeRow } = row;
+                return { ...safeRow, scopes };
+            });
+            return jsonResponse({ ok: true, credentials });
+        } catch {
+            return jsonResponse({ ok: false, error: "Member credential registry is unavailable; apply the App credential migration" }, 503);
+        }
+    }
+
+    if (path === "/api/app/member-credentials" && request.method === "POST") {
+        if (!appAuth.isLegacyAdmin) return jsonResponse({ ok: false, error: "Admin credential required" }, 403);
+        let body = {};
+        try { body = await request.json(); } catch { return jsonResponse({ ok: false, error: "Invalid JSON body" }, 400); }
+        const memberId = String(body?.member_id || "").trim();
+        const label = String(body?.label || "").trim().slice(0, 120);
+        if (!/^[A-Za-z0-9][A-Za-z0-9._@+-]{0,119}$/.test(memberId)) {
+            return jsonResponse({ ok: false, error: "member_id must be 1-120 characters using letters, numbers, dot, underscore, @, +, or hyphen" }, 400);
+        }
+        const allowedScopes = new Set(["app_full", "market_read", "market_write", "remote_control", "reup_read", "reup_write"]);
+        const requestedScopes = Array.isArray(body?.scopes)
+            ? [...new Set(body.scopes.filter((scope) => typeof scope === "string" && allowedScopes.has(scope)))]
+            : ["market_read", "remote_control"];
+        if (Array.isArray(body?.scopes) && requestedScopes.length !== body.scopes.length) {
+            return jsonResponse({ ok: false, error: "One or more requested credential scopes are invalid" }, 400);
+        }
+        const credentialId = crypto.randomUUID();
+        const memberToken = createMemberAppToken();
+        const nowIso = new Date().toISOString();
+        try {
+            await env.DB.prepare(`
+                INSERT INTO app_member_credentials (id, member_id, label, scopes_json, token_hash, created_at, created_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            `).bind(credentialId, memberId, label || null, JSON.stringify(requestedScopes), await hashAppToken(memberToken), nowIso, appAuth.memberId).run();
+            return jsonResponse({
+                ok: true,
+                credential: { id: credentialId, member_id: memberId, label: label || null, scopes: requestedScopes, created_at: nowIso },
+                token: memberToken,
+                token_shown_once: true,
+            }, 201);
+        } catch {
+            return jsonResponse({ ok: false, error: "Could not create member credential" }, 503);
+        }
+    }
+
+    const revokeCredentialMatch = path.match(/^\/api\/app\/member-credentials\/([A-Za-z0-9-]+)\/revoke$/);
+    if (revokeCredentialMatch && request.method === "POST") {
+        if (!appAuth.isLegacyAdmin) return jsonResponse({ ok: false, error: "Admin credential required" }, 403);
+        const credentialId = revokeCredentialMatch[1];
+        const nowIso = new Date().toISOString();
+        try {
+            const update = await env.DB.prepare(`
+                UPDATE app_member_credentials SET revoked_at = ?
+                WHERE id = ? AND revoked_at IS NULL
+            `).bind(nowIso, credentialId).run();
+            if (Number(update?.meta?.changes || 0) !== 1) {
+                return jsonResponse({ ok: false, error: "Credential not found or already revoked" }, 404);
+            }
+            return jsonResponse({ ok: true, credential_id: credentialId, revoked_at: nowIso });
+        } catch {
+            return jsonResponse({ ok: false, error: "Could not revoke member credential" }, 503);
+        }
+    }
 
     // 1. GET /api/app/health
     if (request.method === "GET" && path === "/api/app/health") {
@@ -6267,6 +6403,8 @@ async function handleAppApi(request, env, url) {
             ok: dbOk && driveOk,
             worker: "app-video-scheduler",
             version: "2.1.0",
+            authenticated: true,
+            auth_method: appAuth.isLegacyAdmin ? "legacy_admin" : "member_credential",
             db_ok: dbOk,
             drive_ok: driveOk,
             market_data_folder_id: marketFolderId,

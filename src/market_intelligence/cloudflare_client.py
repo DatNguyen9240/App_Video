@@ -7,10 +7,15 @@ Account keys locally and never logs raw secrets.
 """
 
 import os
+import getpass
+import re
+import socket
 import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 import requests
+
+from . import windows_credentials
 
 
 DEFAULT_WORKER_URL = "https://app-video-scheduler.doctortphat.workers.dev"
@@ -47,6 +52,13 @@ def _read_env_file_vars(env_path: str) -> Dict[str, str]:
     except OSError:
         pass
     return out
+
+
+def _default_client_id() -> str:
+    """Give each local Windows user/device a stable Worker claim identity."""
+    user = re.sub(r"[^A-Za-z0-9_-]+", "-", getpass.getuser()).strip("-") or "user"
+    host = re.sub(r"[^A-Za-z0-9_-]+", "-", socket.gethostname()).strip("-") or "device"
+    return f"app-video-{user}-{host}"[:64]
 
 
 class CloudflareBridgeClient:
@@ -90,29 +102,45 @@ class CloudflareBridgeClient:
     def reload_config(self):
         with self._cfg_lock:
             env_vars = _read_env_file_vars(self.env_path)
+            try:
+                managed_credentials = windows_credentials.read_cloudflare_credentials() or {}
+            except Exception:
+                managed_credentials = {}
             self.worker_url = (
                 self._explicit_url
+                or managed_credentials.get("worker_url")
                 or os.environ.get("CLOUDFLARE_WORKER_URL")
                 or env_vars.get("CLOUDFLARE_WORKER_URL")
                 or DEFAULT_WORKER_URL
             ).rstrip("/")
-            self.api_token = (
-                self._explicit_token
-                if self._explicit_token is not None
-                else (
-                    os.environ.get("CLOUDFLARE_APP_TOKEN")
-                    or env_vars.get("CLOUDFLARE_APP_TOKEN")
-                    or os.environ.get("APP_VIDEO_API_TOKEN")
-                    or env_vars.get("APP_VIDEO_API_TOKEN")
-                    or ""
-                )
+            legacy_token = (
+                os.environ.get("CLOUDFLARE_APP_TOKEN")
+                or env_vars.get("CLOUDFLARE_APP_TOKEN")
+                or os.environ.get("APP_VIDEO_API_TOKEN")
+                or env_vars.get("APP_VIDEO_API_TOKEN")
+                or ""
             ).strip()
-            self.client_id = (
+            if self._explicit_token is not None:
+                self.api_token = str(self._explicit_token).strip()
+                self.api_token_source = "explicit"
+            elif managed_credentials.get("api_token"):
+                self.api_token = str(managed_credentials["api_token"]).strip()
+                self.api_token_source = "windows_credential_manager"
+            else:
+                self.api_token = legacy_token
+                if os.environ.get("CLOUDFLARE_APP_TOKEN") or os.environ.get("APP_VIDEO_API_TOKEN"):
+                    self.api_token_source = "environment"
+                elif env_vars.get("CLOUDFLARE_APP_TOKEN") or env_vars.get("APP_VIDEO_API_TOKEN"):
+                    self.api_token_source = "env_file"
+                else:
+                    self.api_token_source = "unconfigured"
+            configured_client_id = (
                 self._explicit_client_id
                 or os.environ.get("CLOUDFLARE_CLIENT_ID")
                 or env_vars.get("CLOUDFLARE_CLIENT_ID")
-                or DEFAULT_CLIENT_ID
+                or ""
             ).strip()
+            self.client_id = configured_client_id if configured_client_id and configured_client_id != DEFAULT_CLIENT_ID else _default_client_id()
             raw_muse_url = (
                 os.environ.get("MUSE_WEB_URL")
                 or env_vars.get("MUSE_WEB_URL")
@@ -133,8 +161,22 @@ class CloudflareBridgeClient:
                 "client_id": self.client_id,
                 "token_configured": bool(self.api_token),
                 "token_masked": mask_secret(self.api_token),
+                "auth_source": getattr(self, "api_token_source", "unconfigured"),
+                "managed_credential_configured": getattr(self, "api_token_source", "") == "windows_credential_manager",
+                "credential_store_available": windows_credentials.is_available(),
                 "muse_web_url": getattr(self, "muse_web_url", DEFAULT_MUSE_WEB_URL),
             }
+
+    def save_device_credentials(self, worker_url: str, api_token: str) -> None:
+        windows_credentials.save_cloudflare_credentials(worker_url, api_token)
+        self._explicit_url = None
+        self._explicit_token = None
+        self.reload_config()
+
+    def remove_device_credentials(self) -> bool:
+        removed = windows_credentials.delete_cloudflare_credentials()
+        self.reload_config()
+        return removed
 
     def _headers(self) -> Dict[str, str]:
         with self._cfg_lock:
@@ -144,6 +186,16 @@ class CloudflareBridgeClient:
                 "Accept": "application/json",
                 "User-Agent": "AppVideo-BridgeClient/2.4",
             }
+
+    @staticmethod
+    def _safe_worker_error(resp: requests.Response, operation: str) -> str:
+        try:
+            body = resp.json()
+            detail = str(body.get("error") or "").strip() if isinstance(body, dict) else ""
+        except Exception:
+            detail = ""
+        suffix = f" ({detail[:200]})" if detail else ""
+        return f"{operation} failed: HTTP {resp.status_code}{suffix}"
 
     def _request_with_retry(
         self,
@@ -202,8 +254,9 @@ class CloudflareBridgeClient:
             return {
                 "configured": False,
                 "connected": False,
+                "authenticated": False,
                 "status": "unconfigured",
-                "error": "Thiếu CLOUDFLARE_APP_TOKEN trong .env hoặc biến môi trường.",
+                "error": "Thiếu CLOUDFLARE_APP_TOKEN trong .env hoặc biến môi trường; hãy thiết lập credential trong App_Video.",
             }
         try:
             resp = self._request_with_retry("GET", "/api/app/health", max_attempts=2)
@@ -211,34 +264,72 @@ class CloudflareBridgeClient:
                 return {
                     "configured": True,
                     "connected": False,
+                    "authenticated": False,
                     "status": "auth_failed",
                     "status_code": resp.status_code,
                     "error": f"Xác thực Bearer token thất bại (HTTP {resp.status_code}).",
                 }
             if not resp.ok:
+                try:
+                    body = resp.json()
+                    worker_error = str(body.get("error") or "").strip() if isinstance(body, dict) else ""
+                except Exception:
+                    worker_error = ""
                 return {
                     "configured": True,
                     "connected": False,
+                    "authenticated": False,
                     "status": "error",
                     "status_code": resp.status_code,
-                    "error": f"Worker trả về HTTP {resp.status_code}.",
+                    "error": f"Worker trả về HTTP {resp.status_code}" + (f": {worker_error[:200]}" if worker_error else "."),
                 }
             data = resp.json()
+            healthy = bool(data.get("ok", True))
             return {
                 "configured": True,
-                "connected": bool(data.get("ok", True)),
-                "status": "connected" if data.get("ok", True) else "degraded",
+                "connected": healthy,
+                "authenticated": True,
+                "status": "connected" if healthy else "degraded",
                 "status_code": resp.status_code,
                 "health": data,
-                "error": None,
+                "error": None if healthy else "Worker đã xác thực credential nhưng D1 hoặc Drive đang chưa sẵn sàng.",
             }
         except Exception as exc:
             return {
                 "configured": True,
                 "connected": False,
+                "authenticated": False,
                 "status": "unreachable",
                 "error": str(exc),
             }
+
+    def create_member_credential(self, member_id: str, label: str = "", scopes: Optional[list] = None) -> Dict[str, Any]:
+        resp = self._request_with_retry(
+            "POST",
+            "/api/app/member-credentials",
+            json_body={"member_id": member_id, "label": label, "scopes": scopes},
+            max_attempts=1,
+        )
+        if not resp.ok:
+            raise RuntimeError(self._safe_worker_error(resp, "create_member_credential"))
+        return resp.json()
+
+    def list_member_credentials(self) -> Dict[str, Any]:
+        resp = self._request_with_retry("GET", "/api/app/member-credentials", max_attempts=1)
+        if not resp.ok:
+            raise RuntimeError(self._safe_worker_error(resp, "list_member_credentials"))
+        return resp.json()
+
+    def revoke_member_credential(self, credential_id: str) -> Dict[str, Any]:
+        resp = self._request_with_retry(
+            "POST",
+            f"/api/app/member-credentials/{credential_id}/revoke",
+            json_body={},
+            max_attempts=1,
+        )
+        if not resp.ok:
+            raise RuntimeError(self._safe_worker_error(resp, "revoke_member_credential"))
+        return resp.json()
 
     def list_market_files(
         self,
