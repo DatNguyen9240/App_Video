@@ -6,7 +6,15 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
 
 from .filters import resolve_filter_config
-from .models import CREATOR_SCHEMA_VERSION, CREATOR_STOP_REASONS, detect_platform_from_url, normalize_platform, parse_profile_identifier
+from .models import (
+    CREATOR_REQUEST_MODES,
+    CREATOR_SCHEMA_VERSION,
+    CREATOR_STOP_REASONS,
+    FULL_CREATOR_SCHEMA_VERSION,
+    detect_platform_from_url,
+    normalize_platform,
+    parse_profile_identifier,
+)
 
 
 def generate_crawl_ids(now: Optional[datetime] = None) -> Tuple[str, str]:
@@ -26,6 +34,7 @@ def build_creator_crawl_prompt(
     drive_folder_id: Optional[str] = None,
     request_id: Optional[str] = None,
     crawl_id: Optional[str] = None,
+    mode: str = "qualified_target",
 ) -> Dict[str, Any]:
     """Build structured Muse crawl request metadata and copy-ready prompt text."""
     clean_url = str(profile_url or "").strip()
@@ -36,9 +45,13 @@ def build_creator_crawl_prompt(
     if plat not in ("douyin", "bilibili"):
         raise ValueError("Profile URL không thuộc Douyin hoặc Bilibili.")
 
+    request_mode = str(mode or "qualified_target").strip().lower()
+    if request_mode not in CREATOR_REQUEST_MODES:
+        raise ValueError(f"mode phải là một trong {', '.join(CREATOR_REQUEST_MODES)}.")
+
     prof_info = parse_profile_identifier(clean_url, plat)
     creator_id = prof_info.get("creator_id") or ""
-    count_val = max(1, min(int(requested_count or 20), 200))
+    count_val = max(1, min(int(requested_count or 20), 200)) if request_mode == "qualified_target" else 0
     cfg = resolve_filter_config(plat, filter_overrides)
 
     if not request_id or not crawl_id:
@@ -73,6 +86,49 @@ def build_creator_crawl_prompt(
 
     plat_title = "Douyin" if plat == "douyin" else "Bilibili"
     id_hint = creator_id or "<creator_id>"
+    if request_mode == "full_creator":
+        muse_filters = {
+            "min_likes": None,
+            "min_views": None,
+            "max_duration_seconds": None,
+            "published_within_days": None,
+            "old_video_exception": None,
+            "sort": "source_order",
+        }
+        prompt_text = (
+            f"[MUSE CREATOR CRAWLER — FULL CREATOR — {plat_title.upper()}]\n"
+            f"request_id: {request_id}\n"
+            "crawl_id: Muse tự sinh duy nhất cho lượt crawl này.\n"
+            f"platform: {plat}\n"
+            f"profile_url: {clean_url}\n"
+            f"{folder_note}\n"
+            "mode: full_creator\n"
+            "YÊU CẦU THU THẬP:\n"
+            "1. Liệt kê tất cả video của creator theo mọi trang mà nguồn cho phép truy cập. Tiếp tục tới khi profile hết video hoặc phải dừng do giới hạn/chặn truy cập. Không dừng theo số lượng video.\n"
+            "2. Không loại video theo views, likes, tuổi hoặc thời lượng. Giữ thứ tự nguồn. Chỉ loại mục không phải video theo định dạng nguồn và thống kê trong notes_excluded.\n"
+            "3. Thu thập metadata quan sát được: video_id, video_url canonical, caption, published_at, duration_seconds, views, likes, comments, shares, thumbnail, crawled_at. Thiếu trường nào ghi null. Không suy diễn số liệu.\n"
+            "4. Chỉ dùng phương thức truy cập hợp lệ đã thống nhất cho nền tảng. Dừng khi gặp login, CAPTCHA, rate limit hoặc access block. Không bypass.\n"
+            "5. crawl.scope_status chỉ là complete khi đã đọc hết danh sách profile. Nếu dừng giữa chừng, đặt partial. Ghi cùng stop_reason ở crawl và stats. target_reached không hợp lệ cho full_creator.\n"
+            "\nSCHEMA BẮT BUỘC:\n"
+            f"- schema_version: \"{FULL_CREATOR_SCHEMA_VERSION}\"; root gồm request_id, crawl_id (do Muse sinh), platform, creator, crawl, stats, items.\n"
+            "- crawl gồm crawled_at, method, session, mode=full_creator, scope_status, filters, stop_reason. filters phải ghi rõ không áp dụng bộ lọc loại video.\n"
+            "- stats gồm listed_count, enriched_count, notes_excluded, filter_excluded=0, qualified_count=null, duplicates_in_registry=null, stop_reason.\n"
+            "- Mỗi item có video_id, creator_id, video_url, content_type=video, caption (hoặc title tương thích), published_at, duration_seconds, views, likes, comments, shares, thumbnail, crawled_at. Mọi số không quan sát được là null.\n"
+            f"- Ghi request_id chính xác \"{request_id}\" ở root. Đặt tên file creator_crawl_{plat}_{id_hint}_<YYYYMMDD>_<HHmm>.json."
+        )
+        return {
+            "request_id": request_id,
+            "crawl_id": crawl_id,
+            "platform": plat,
+            "profile_url": clean_url,
+            "creator_id": creator_id or None,
+            "requested_count": 0,
+            "mode": request_mode,
+            "filters": {},
+            "drive_folder_id": drive_folder_id or None,
+            "prompt_text": prompt_text,
+        }
+
     muse_filters = {
         "min_likes": cfg["min_likes"],
         "min_views": cfg["min_views"] if plat == "bilibili" else cfg["min_views"] or None,
@@ -119,6 +175,7 @@ def build_creator_crawl_prompt(
         "profile_url": clean_url,
         "creator_id": creator_id or None,
         "requested_count": count_val,
+        "mode": request_mode,
         "filters": cfg,
         "drive_folder_id": drive_folder_id or None,
         "prompt_text": prompt_text,

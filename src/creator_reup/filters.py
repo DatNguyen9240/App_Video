@@ -226,7 +226,7 @@ def sort_and_filter_videos(
     sort_by: str = "likes_desc",
     filter_status: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Filter evaluated items by status and sort by likes, views, or recency."""
+    """Filter evaluated items by status and sort by production strategy or legacy ranking."""
     list_items = list(items)
     if filter_status and filter_status != "all":
         list_items = [it for it in list_items if it.get("filter_status") == filter_status]
@@ -241,15 +241,46 @@ def sort_and_filter_videos(
         except ValueError:
             return 0.0
 
+    def _metric(it: Dict[str, Any], name: str) -> Optional[int]:
+        value = it.get(f"effective_{name}")
+        if value is None:
+            value = it.get(name)
+        if value is None:
+            value = it.get(f"{name}_approx")
+        try:
+            return int(value) if value is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    def _video_key(it: Dict[str, Any]) -> str:
+        return str(it.get("video_key") or "")
+
     key = str(sort_by or "likes_desc").strip().lower()
-    if key == "views_desc":
+    if key == "oldest_first":
+        list_items.sort(key=lambda it: (_pub_ts(it) == 0, _pub_ts(it), _video_key(it)))
+    elif key == "newest_first":
+        list_items.sort(key=lambda it: (_pub_ts(it) == 0, -_pub_ts(it) if _pub_ts(it) else 0, _video_key(it)))
+    elif key == "views_tier_oldest_first":
+        def views_tier(it: Dict[str, Any]) -> int:
+            views = _metric(it, "views")
+            if views is None:
+                return 3
+            if views >= 1_000_000:
+                return 0
+            if views >= 100_000:
+                return 1
+            return 2
+
+        list_items.sort(key=lambda it: (views_tier(it), _pub_ts(it) == 0, _pub_ts(it), _video_key(it)))
+    elif key == "views_desc":
         list_items.sort(
             key=lambda it: (
-                int(it.get("effective_views") if it.get("effective_views") is not None else (it.get("views") or -1)),
-                int(it.get("effective_likes") if it.get("effective_likes") is not None else (it.get("likes") or -1)),
-                _pub_ts(it),
+                _metric(it, "views") is None,
+                -(_metric(it, "views") or 0),
+                _metric(it, "likes") is None,
+                -(_metric(it, "likes") or 0),
+                _video_key(it),
             ),
-            reverse=True,
         )
     elif key == "recent_desc":
         list_items.sort(
@@ -262,10 +293,11 @@ def sort_and_filter_videos(
     else:
         list_items.sort(
             key=lambda it: (
-                int(it.get("effective_likes") if it.get("effective_likes") is not None else (it.get("likes") or -1)),
-                int(it.get("effective_views") if it.get("effective_views") is not None else (it.get("views") or -1)),
-                _pub_ts(it),
+                _metric(it, "likes") is None,
+                -(_metric(it, "likes") or 0),
+                _metric(it, "views") is None,
+                -(_metric(it, "views") or 0),
+                _video_key(it),
             ),
-            reverse=True,
         )
     return list_items

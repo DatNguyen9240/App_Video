@@ -77,6 +77,10 @@ from creator_reup import (
     detect_platform_from_url,
     sanitize_job_config,
     verify_local_mp4_output,
+    CreatorProductionRunner,
+    DriveOutputError,
+    GoogleDriveOAuth,
+    GoogleDriveOutput,
 )
 
 _market_runtime_lock = threading.Lock()
@@ -144,6 +148,7 @@ def get_creator_reup_runtime(data_dir=None, client=None):
         if _creator_reup_runtime is None:
             store = CreatorReupStore(data_dir=data_dir)
             store.recover_interrupted_jobs()
+            resumable_queue_ids = store.recover_production_queues()
             cf_client = client or CloudflareBridgeClient(env_path=ENV_PATH)
             try:
                 poll_interval = int(os.environ.get("CREATOR_REUP_SYNC_INTERVAL_SEC", "30"))
@@ -154,11 +159,26 @@ def get_creator_reup_runtime(data_dir=None, client=None):
                 client=cf_client,
                 default_interval_sec=poll_interval,
             )
+            drive_oauth = GoogleDriveOAuth(store)
+            drive_output = GoogleDriveOutput(store, drive_oauth)
+            production_runner = CreatorProductionRunner(
+                store,
+                drive_output,
+                pipeline_loader=lambda: load_mod("reup_pipeline", "reup_pipeline.py"),
+                tracker=tracker,
+            )
+            production_runner.cleanup_uploaded_work_dirs()
             _creator_reup_runtime = {
                 "store": store,
                 "client": cf_client,
                 "sync_service": sync_service,
+                "drive_oauth": drive_oauth,
+                "drive_output": drive_output,
+                "production_runner": production_runner,
             }
+            if os.environ.get("APP_VIDEO_DISABLE_BG_WORKERS", "0") != "1":
+                for queue_id in resumable_queue_ids:
+                    production_runner.start_queue(queue_id)
         return _creator_reup_runtime
 
 
@@ -4446,14 +4466,18 @@ HTML_TEMPLATE = """
           </select>
           <input v-model="creatorCrawler.form.profileUrl" type="text"
             placeholder="Dán Profile URL (VD: https://www.douyin.com/user/MS4wLjAB... hoặc https://space.bilibili.com/12345)"
-            class="lg:col-span-5 glass-input rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-cyan-500/50">
-          <div class="lg:col-span-2 flex items-center gap-1.5">
+            class="lg:col-span-4 glass-input rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-cyan-500/50">
+          <select v-model="creatorCrawler.form.mode" class="lg:col-span-2 glass-input rounded-xl px-3 py-2.5 text-xs text-slate-200">
+            <option value="qualified_target">Đạt N video</option>
+            <option value="full_creator">Toàn bộ creator</option>
+          </select>
+          <div v-if="creatorCrawler.form.mode === 'qualified_target'" class="lg:col-span-2 flex items-center gap-1.5">
             <span class="text-[11px] text-slate-400 shrink-0">Số bài:</span>
             <input v-model.number="creatorCrawler.form.requestedCount" type="number" min="1" max="200"
               class="w-full glass-input rounded-xl px-3 py-2 text-xs text-white">
           </div>
           <button type="button" @click="createCreatorCrawlRequest" :disabled="creatorCrawler.isCreatingRequest"
-            class="lg:col-span-3 px-4 py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r from-cyan-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white shadow-lg shadow-cyan-600/20 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
+            class="lg:col-span-2 px-4 py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r from-cyan-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white shadow-lg shadow-cyan-600/20 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
             <i :class="creatorCrawler.isCreatingRequest ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-wand-magic-sparkles'"></i>
             <span>{{ creatorCrawler.isCreatingRequest ? 'Đang tạo...' : 'Tạo Request &amp; Prompt Muse' }}</span>
           </button>
@@ -4494,8 +4518,44 @@ HTML_TEMPLATE = """
             {{ creatorCrawler.driveSyncBlocker }}
           </span>
           <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] shrink-0">
-            Chống trùng Phase 1: SQLite cục bộ
+            Chống trùng: SQLite Creator Reup cục bộ
           </span>
+        </div>
+
+        <div class="grid grid-cols-2 md:grid-cols-5 gap-2 text-[11px]">
+          <div class="rounded-lg bg-slate-900 border border-slate-800 px-3 py-2 text-slate-300">Chờ: <strong>{{ creatorCrawler.summary.waiting_count || 0 }}</strong></div>
+          <div class="rounded-lg bg-blue-950/50 border border-blue-800/50 px-3 py-2 text-blue-200">Đang xử lý: <strong>{{ creatorCrawler.summary.processing_count || 0 }}</strong></div>
+          <div class="rounded-lg bg-indigo-950/50 border border-indigo-800/50 px-3 py-2 text-indigo-200">Đã render: <strong>{{ creatorCrawler.summary.rendered_count || 0 }}</strong></div>
+          <div class="rounded-lg bg-emerald-950/50 border border-emerald-800/50 px-3 py-2 text-emerald-200">Đã upload Drive: <strong>{{ creatorCrawler.summary.uploaded_count || 0 }}</strong></div>
+          <div class="rounded-lg bg-rose-950/50 border border-rose-800/50 px-3 py-2 text-rose-200">Lỗi: <strong>{{ creatorCrawler.summary.failed_count || 0 }}</strong></div>
+        </div>
+
+        <div class="p-3 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="text-slate-300">Google Drive: <strong :class="creatorCrawler.driveOutput.connected ? 'text-emerald-300' : 'text-amber-300'">{{ creatorCrawler.driveOutput.connected ? 'Đã kết nối' : (creatorCrawler.driveOutput.configured ? 'Chưa kết nối' : 'Thiếu OAuth Client ID') }}</strong></div>
+            <button v-if="!creatorCrawler.driveOutput.connected" type="button" @click="connectCreatorDrive" class="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white cursor-pointer">Kết nối Drive</button>
+            <button v-else type="button" @click="disconnectCreatorDrive" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer">Ngắt kết nối</button>
+            <div class="flex items-center gap-2 text-slate-300">
+              <span>Thứ tự production:</span>
+              <select v-model="creatorCrawler.productionSortStrategy" class="glass-input rounded-lg px-2 py-1.5 text-[11px]">
+                <option value="oldest_first">Cũ nhất trước</option>
+                <option value="newest_first">Mới nhất trước</option>
+                <option value="views_desc">Views cao nhất</option>
+                <option value="likes_desc">Likes cao nhất</option>
+                <option value="views_tier_oldest_first">Nhóm views rồi cũ nhất</option>
+              </select>
+            </div>
+          </div>
+          <div v-for="q in creatorCrawler.productionQueues" :key="q.queue_id" class="rounded-lg bg-slate-900 border border-slate-800 p-2.5 flex flex-wrap items-center gap-2">
+            <span class="font-mono text-cyan-300">{{ q.queue_id }}</span>
+            <span class="text-slate-300">{{ q.status }} · {{ q.completed_count }}/{{ q.total_jobs }} · đã upload {{ q.uploaded_count }}<span v-if="q.error_message"> · {{ q.error_message }}</span></span>
+            <div class="h-1.5 flex-1 min-w-24 rounded bg-slate-800 overflow-hidden"><div class="h-full bg-cyan-500" :style="{ width: (q.progress_percent || 0) + '%' }"></div></div>
+            <button v-if="q.status === 'queued'" @click="creatorQueueAction(q, 'start')" class="px-2 py-1 rounded bg-blue-700 text-white cursor-pointer">Bắt đầu</button>
+            <button v-if="q.status === 'running'" @click="creatorQueueAction(q, 'pause')" class="px-2 py-1 rounded bg-amber-700 text-white cursor-pointer">Tạm dừng</button>
+            <button v-if="q.status === 'paused'" @click="creatorQueueAction(q, 'resume')" class="px-2 py-1 rounded bg-blue-700 text-white cursor-pointer">Tiếp tục</button>
+            <button v-if="['queued','running','pause_requested','paused'].includes(q.status)" @click="creatorQueueAction(q, 'cancel')" class="px-2 py-1 rounded bg-rose-800 text-white cursor-pointer">Hủy</button>
+            <button v-if="q.failed_count > 0" @click="creatorQueueAction(q, 'retry')" class="px-2 py-1 rounded bg-indigo-700 text-white cursor-pointer">Retry lỗi</button>
+          </div>
         </div>
 
         <!-- Expandable Filter Thresholds Config -->
@@ -4587,7 +4647,7 @@ HTML_TEMPLATE = """
         <!-- Manual JSON Import Drawer -->
         <div v-if="creatorCrawler.showManualImport" class="p-4 rounded-xl bg-amber-950/20 border border-amber-500/35 space-y-2.5 text-xs">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="font-bold text-amber-300">Import JSON Muse (Schema 1.0 hoặc 1.1)</span>
+            <span class="font-bold text-amber-300">Import JSON Muse (Schema 1.0, 1.1 hoặc 1.2)</span>
             <div class="flex flex-wrap items-center gap-2">
               <select v-model="creatorCrawler.manualImportRequestId" class="glass-input rounded-lg px-2.5 py-1 text-[11px] text-slate-200">
                 <option value="">Tự ghép theo request_id / profile_url trong JSON</option>
@@ -4638,8 +4698,11 @@ HTML_TEMPLATE = """
               <option value="rejected">Từ chối</option>
             </select>
             <select v-model="creatorCrawler.query.sortBy" @change="loadCreatorCrawlerVideos" class="glass-input rounded-lg px-2.5 py-1.5 text-[11px] text-slate-200">
+              <option value="oldest_first">Sắp xếp: Cũ nhất</option>
+              <option value="newest_first">Sắp xếp: Mới nhất</option>
               <option value="likes_desc">Sắp xếp: Likes cao nhất</option>
               <option value="views_desc">Sắp xếp: Views cao nhất</option>
+              <option value="views_tier_oldest_first">Sắp xếp: Nhóm views rồi cũ nhất</option>
               <option value="recent_desc">Sắp xếp: Mới nhất</option>
             </select>
             <input v-model="creatorCrawler.query.search" @keyup.enter="loadCreatorCrawlerVideos" type="text"
@@ -4718,6 +4781,10 @@ HTML_TEMPLATE = """
                 <span v-if="v.dedup_status !== 'new'" class="px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-rose-300 font-semibold">
                   {{ v.dedup_status === 'duplicate_processed' ? 'Đã Reup' : 'Đang trong hàng đợi' }}
                 </span>
+                <span v-if="v.product_status === 'ready_for_publish'" class="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-semibold">Đã upload Drive</span>
+                <span v-else-if="v.production_status === 'completed'" class="px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/35 text-indigo-300 font-semibold">Đã render</span>
+                <span v-else-if="['queued','running'].includes(v.production_status)" class="px-2 py-0.5 rounded bg-blue-500/15 border border-blue-500/35 text-blue-300 font-semibold">Đang xử lý · {{ v.production_stage }}</span>
+                <span v-else-if="['failed','interrupted'].includes(v.production_status)" class="px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-rose-300 font-semibold">Lỗi production</span>
               </div>
 
               <div class="flex items-center gap-1.5">
@@ -4739,6 +4806,12 @@ HTML_TEMPLATE = """
           </div>
         </div>
       </section>
+
+      <div v-if="creatorCrawler.hasMoreVideos" class="xl:col-span-12 flex justify-center">
+        <button type="button" @click="loadCreatorCrawlerVideos(true)" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs cursor-pointer">
+          Tải thêm video Creator
+        </button>
+      </div>
 
       <!-- Left: Crawl Kênh / Playlist / Từ khóa -->
       <section class="xl:col-span-7 glass-panel rounded-2xl p-6 space-y-5 border border-rose-500/20">
@@ -5074,6 +5147,7 @@ HTML_TEMPLATE = """
             },
             form: {
               platform: 'auto',
+              mode: 'qualified_target',
               profileUrl: '',
               requestedCount: 20,
               driveFolderId: ''
@@ -5091,6 +5165,12 @@ HTML_TEMPLATE = """
               sortBy: 'likes_desc',
               search: ''
             },
+            productionSortStrategy: 'oldest_first',
+            productionQueues: [],
+            productionPollTimer: null,
+            driveOutput: { configured: false, connected: false },
+            hasMoreVideos: false,
+            videoOffset: 0,
             showFiltersConfig: false,
             showManualImport: false,
             isCreatingRequest: false,
@@ -7335,27 +7415,93 @@ HTML_TEMPLATE = """
               this.creatorCrawler.requests = data.requests || [];
               this.creatorCrawler.profiles = data.profiles || [];
               this.creatorCrawler.jobs = data.jobs || [];
+              this.creatorCrawler.productionQueues = data.production_queues || [];
+              this.creatorCrawler.driveOutput = data.drive_output || this.creatorCrawler.driveOutput;
               this.creatorCrawler.isSyncing = Boolean(data.is_syncing);
               if (data.drive_sync_blocker) this.creatorCrawler.driveSyncBlocker = data.drive_sync_blocker;
               if (data.muse_web_url) this.creatorCrawler.museWebUrl = data.muse_web_url;
             }
           } catch (e) {}
         },
-        async loadCreatorCrawlerVideos() {
+        startCreatorProductionStatusPolling() {
+          if (this.creatorCrawler.productionPollTimer) return;
+          this.creatorCrawler.productionPollTimer = setInterval(async () => {
+            await this.loadCreatorCrawlerState();
+            const active = this.creatorCrawler.productionQueues.some(q => ['queued', 'running', 'paused', 'pause_requested', 'cancel_requested'].includes(q.status));
+            if (!active) {
+              clearInterval(this.creatorCrawler.productionPollTimer);
+              this.creatorCrawler.productionPollTimer = null;
+            }
+          }, 2000);
+        },
+        async creatorQueueAction(queue, action) {
+          try {
+            const res = await fetch(`/api/creator_reup/production_queues/${encodeURIComponent(queue.queue_id)}/action`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                action,
+                browser_cookies: (this.reup.customCookiesText || '').trim() ? 'manual' : this.reup.browserCookies,
+                custom_cookies: (this.reup.customCookiesText || '').trim()
+              })
+            });
+            const data = await res.json();
+            if (!data.ok) {
+              this.notify(data.error || 'Không thực hiện được thao tác với queue.', 'error');
+              return;
+            }
+            await this.loadCreatorCrawlerAll();
+            this.startCreatorProductionStatusPolling();
+          } catch (e) {
+            this.notify('Lỗi thao tác production queue: ' + e, 'error');
+          }
+        },
+        async connectCreatorDrive() {
+          try {
+            const res = await fetch('/api/creator_reup/drive/connect', { method: 'POST' });
+            const data = await res.json();
+            if (!data.ok) {
+              this.notify(data.error || 'Không thể kết nối Google Drive.', 'error');
+              return;
+            }
+            this.notify('Đã mở Google để cấp quyền Drive. Sau khi hoàn tất, tải lại trạng thái Drive.', 'info');
+          } catch (e) {
+            this.notify('Lỗi kết nối Google Drive: ' + e, 'error');
+          }
+        },
+        async disconnectCreatorDrive() {
+          try {
+            const res = await fetch('/api/creator_reup/drive/disconnect', { method: 'POST' });
+            const data = await res.json();
+            if (data.ok) {
+              this.creatorCrawler.driveOutput = data.drive || { configured: true, connected: false };
+              this.notify('Đã ngắt kết nối Google Drive trên thiết bị này.', 'success');
+            } else this.notify(data.error || 'Không thể ngắt kết nối Google Drive.', 'error');
+          } catch (e) {
+            this.notify('Lỗi ngắt kết nối Drive: ' + e, 'error');
+          }
+        },
+        async loadCreatorCrawlerVideos(append = false) {
           try {
             const q = this.creatorCrawler.query;
+            const offset = append ? this.creatorCrawler.videoOffset : 0;
             const params = new URLSearchParams({
               platform: q.platform || 'all',
               creator_id: q.creatorId || '',
               filter_status: q.filterStatus || 'all',
               rights_status: q.rightsStatus || 'all',
               sort_by: q.sortBy || 'likes_desc',
-              search: q.search || ''
+              search: q.search || '',
+              limit: '200',
+              offset: String(offset)
             });
             const res = await fetch('/api/creator_reup/videos?' + params.toString());
             const data = await res.json();
             if (data.ok) {
-              this.creatorCrawler.videos = data.videos || [];
+              const page = data.videos || [];
+              this.creatorCrawler.videos = append ? this.creatorCrawler.videos.concat(page) : page;
+              this.creatorCrawler.videoOffset = offset + page.length;
+              this.creatorCrawler.hasMoreVideos = Boolean(data.has_more);
               if (data.summary) this.creatorCrawler.summary = data.summary;
             }
           } catch (e) {}
@@ -7377,6 +7523,7 @@ HTML_TEMPLATE = """
               body: JSON.stringify({
                 platform: this.creatorCrawler.form.platform,
                 profile_url: url,
+                mode: this.creatorCrawler.form.mode || 'qualified_target',
                 requested_count: this.creatorCrawler.form.requestedCount,
                 drive_folder_id: (this.creatorCrawler.form.driveFolderId || '').trim() || null,
                 filters: this.buildCreatorFiltersPayload()
@@ -7569,6 +7716,7 @@ HTML_TEMPLATE = """
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 video_keys: videoKeys,
+                sort_strategy: this.creatorCrawler.productionSortStrategy || 'oldest_first',
                 voice: this.reup.voice,
                 translation_mode: this.reup.translationMode,
                 frame_mode: this.reup.frameMode,
@@ -7585,9 +7733,9 @@ HTML_TEMPLATE = """
             const data = await res.json();
             if (data.ok) {
               this.creatorCrawler.selectedKeys = [];
-              this.currentTab = 'pipeline';
               await this.loadCreatorCrawlerAll();
-              this.notify(`🚀 Đã khởi chạy Reup ${data.queued} video đã duyệt quyền!`, 'success');
+              this.startCreatorProductionStatusPolling();
+              this.notify(`🚀 Đã tạo production queue ${data.queue_id} cho ${data.queued} video.`, 'success');
             } else {
               this.notify(data.error || 'Bị chặn bởi kiểm tra quyền sử dụng hoặc chống trùng.', 'error');
             }
@@ -9337,6 +9485,9 @@ def api_creator_reup_state():
         "profiles": store.list_profiles(),
         "raw_files": store.list_raw_files(limit=20),
         "jobs": store.list_reup_jobs(limit=30),
+        "production_queues": store.list_production_queues(limit=10),
+        "drive_output": rt["drive_output"].status(),
+        "production_is_running": rt["production_runner"].is_running,
         "is_syncing": rt["sync_service"].is_syncing,
         "drive_sync_blocker": CREATOR_DRIVE_SYNC_BLOCKER,
         "dedup_scope": "local_sqlite_only",
@@ -9352,12 +9503,15 @@ def api_creator_reup_create_request():
     platform = body.get("platform") or detect_platform_from_url(profile_url)
     if str(platform or "").lower() == "auto":
         platform = detect_platform_from_url(profile_url)
+    mode = str(body.get("mode") or "qualified_target").strip().lower()
     try:
         requested_count = int(body.get("requested_count") if body.get("requested_count") is not None else 20)
     except (TypeError, ValueError):
         return jsonify({"ok": False, "error": "requested_count phải là số nguyên (1–200)."}), 400
-    if requested_count < 1 or requested_count > 200:
+    if mode == "qualified_target" and (requested_count < 1 or requested_count > 200):
         return jsonify({"ok": False, "error": "requested_count phải trong khoảng 1–200."}), 400
+    if mode == "full_creator":
+        requested_count = 0
 
     try:
         spec = build_creator_crawl_prompt(
@@ -9366,6 +9520,7 @@ def api_creator_reup_create_request():
             requested_count=requested_count,
             filter_overrides=body.get("filters") if isinstance(body.get("filters"), dict) else None,
             drive_folder_id=str(body.get("drive_folder_id") or "").strip() or None,
+            mode=mode,
         )
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
@@ -9450,8 +9605,12 @@ def api_creator_reup_videos():
     rt = get_creator_reup_runtime()
     try:
         limit = int(request.args.get("limit") or 200)
+        offset = int(request.args.get("offset") or 0)
     except ValueError:
         limit = 200
+        offset = 0
+    limit = max(1, min(limit, 500))
+    offset = max(0, offset)
     videos = rt["store"].query_videos(
         platform=request.args.get("platform"),
         creator_id=request.args.get("creator_id"),
@@ -9461,9 +9620,11 @@ def api_creator_reup_videos():
         dedup_status=request.args.get("dedup_status"),
         search=request.args.get("search"),
         sort_by=request.args.get("sort_by") or "likes_desc",
-        limit=limit,
+        limit=limit + 1,
+        offset=offset,
     )
-    return jsonify({"ok": True, "videos": videos, "summary": rt["store"].get_summary()})
+    has_more = len(videos) > limit
+    return jsonify({"ok": True, "videos": videos[:limit], "offset": offset, "limit": limit, "has_more": has_more, "summary": rt["store"].get_summary()})
 
 
 @app.route("/api/creator_reup/videos/rights", methods=["POST"])
@@ -9490,161 +9651,172 @@ def api_creator_reup_video_rights():
 _creator_reup_run_lock = threading.Lock()
 
 
-@app.route("/api/creator_reup/run_selected", methods=["POST"])
-def api_creator_reup_run_selected():
-    """Kiểm tra bộ lọc + xác minh + quyền sử dụng + chống trùng atomically rồi chạy tuần tự qua Reup Pipeline."""
-    body = request.get_json(silent=True) or {}
-    video_keys = [str(k).strip() for k in (body.get("video_keys") or []) if str(k).strip()]
+def _create_creator_production_queue(body):
+    video_keys = [str(key).strip() for key in (body.get("video_keys") or []) if str(key).strip()]
     if not video_keys:
-        return jsonify({"ok": False, "error": "Chưa chọn video nào để sản xuất Reup."}), 400
+        return {"ok": False, "error": "Chưa chọn video nào để sản xuất Reup."}, 400
 
-    # Keep raw cookie credentials strictly in RAM; never write secrets to SQLite, logs, or API responses.
-    runtime_auth = {
+    auth = {
         "browser_cookies": str(body.get("browser_cookies") or ""),
         "custom_cookies": str(body.get("custom_cookies") or ""),
     }
-    safe_job_cfg = sanitize_job_config({
-        "voice": str(body.get("voice") or "nam_hai"),
-        "translation_mode": str(body.get("translation_mode") or "viral"),
-        "frame_mode": str(body.get("frame_mode") or "blur_bg"),
-        "original_volume": float(body.get("original_volume") or 0.0),
-        "mask_old_sub": bool(body.get("mask_old_sub", True)),
-        "anti_reup": bool(body.get("anti_reup", False)),
-        "mirror_video": bool(body.get("mirror_video", False)),
-        "custom_prompt": str(body.get("custom_prompt") or ""),
-        "bgm_choice": str(body.get("bgm_choice") or "random"),
-        "browser_cookies": runtime_auth["browser_cookies"],
-        "custom_cookies": runtime_auth["custom_cookies"],
-    })
+    cfg = body.get("config") if isinstance(body.get("config"), dict) else body
+    try:
+        safe_job_cfg = sanitize_job_config({
+            "voice": str(cfg.get("voice") or "nam_hai"),
+            "translation_mode": str(cfg.get("translation_mode") or "viral"),
+            "frame_mode": str(cfg.get("frame_mode") or "blur_bg"),
+            "original_volume": float(cfg.get("original_volume") or 0.0),
+            "mask_old_sub": bool(cfg.get("mask_old_sub", True)),
+            "anti_reup": bool(cfg.get("anti_reup", False)),
+            "mirror_video": bool(cfg.get("mirror_video", False)),
+            "custom_prompt": str(cfg.get("custom_prompt") or ""),
+            "bgm_choice": str(cfg.get("bgm_choice") or "random"),
+            "browser_cookies": auth["browser_cookies"],
+            "custom_cookies": auth["custom_cookies"],
+        })
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "Cấu hình Reup không hợp lệ."}, 400
 
     rt = get_creator_reup_runtime()
     store = rt["store"]
-
     with _creator_reup_run_lock:
-        if tracker.get_state().get("is_running"):
-            return jsonify({"ok": False, "error": "Hệ thống đang chạy một tiến trình render khác."}), 409
-
-        jobs, blocked = store.claim_and_create_reup_jobs(video_keys, config=safe_job_cfg)
-        if blocked:
-            has_dup = any(str(b.get("reason") or "").startswith("already_") for b in blocked)
-            has_hard_block = any(
-                not str(b.get("reason") or "").startswith("already_")
-                for b in blocked
+        if tracker.get_state().get("is_running") or rt["production_runner"].is_running:
+            return {"ok": False, "error": "Hệ thống đang chạy một tiến trình production khác."}, 409
+        try:
+            queue, blocked = store.create_production_queue(
+                video_keys,
+                sort_strategy=str(body.get("sort_strategy") or "oldest_first"),
+                config=safe_job_cfg,
             )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}, 400
+        if blocked or not queue:
+            has_dup = any(str(item.get("reason") or "").startswith("already_") for item in blocked)
+            has_hard_block = any(not str(item.get("reason") or "").startswith("already_") for item in blocked)
             status_code = 409 if has_dup and not has_hard_block else 400
-            reasons_desc = "; ".join(f"{b['video_key']}: {b['reason']}" for b in blocked)
-            return jsonify({
+            reasons = "; ".join(f"{item['video_key']}: {item['reason']}" for item in blocked)
+            return {
                 "ok": False,
-                "error": f"Video chưa đủ điều kiện bộ lọc/quyền sử dụng hoặc bị trùng lặp ({reasons_desc}).",
+                "error": f"Video chưa đủ điều kiện bộ lọc/quyền sử dụng hoặc bị trùng lặp ({reasons}).",
                 "blocked": blocked,
                 "ready_count": 0,
-            }), status_code
+            }, status_code
 
-        tracker.reset()
-        tracker.start_step("script", f"Chuẩn bị xử lý {len(jobs)} video Creator Reup...", percent=2)
-
-    all_job_ids = [j["job_id"] for j in jobs]
-
-    def _creator_batch_worker():
-        reup_mod = load_mod("reup_pipeline", "reup_pipeline.py")
-        last_ok = None
-        succeeded_count = 0
-        failures = []
-        cancelled = False
-        try:
-            tracker.log(f"🚀 Bắt đầu xử lý {len(jobs)} video Creator Reup đã duyệt quyền...")
-            for idx, job in enumerate(jobs, 1):
-                job_id = job["job_id"]
-                try:
-                    tracker.check_cancelled()
-                    ok_start, _started_job, pre_err = store.reverify_and_start_job(job_id)
-                    if not ok_start:
-                        failures.append({"job_id": job_id, "video_key": job["video_key"], "error": f"pre_run_blocked:{pre_err}"})
-                        tracker.log(f"⛔ Bỏ qua {job['video_key']} do thay đổi trạng thái trước khi chạy: {pre_err}")
-                        continue
-
-                    tracker.log(f"🎬 [{idx}/{len(jobs)}] Reup {job['video_key']}: {job['source_url']}")
-                    res = reup_mod.run_reup_pipeline(
-                        source_url=job["source_url"],
-                        voice=safe_job_cfg["voice"],
-                        translation_mode=safe_job_cfg["translation_mode"],
-                        frame_mode=safe_job_cfg["frame_mode"],
-                        mask_old_sub=safe_job_cfg["mask_old_sub"],
-                        anti_reup=safe_job_cfg["anti_reup"],
-                        mirror_video=safe_job_cfg["mirror_video"],
-                        original_volume=safe_job_cfg["original_volume"],
-                        custom_prompt=safe_job_cfg["custom_prompt"],
-                        browser_cookies=runtime_auth["browser_cookies"],
-                        bgm_choice=safe_job_cfg["bgm_choice"],
-                        custom_cookies=runtime_auth["custom_cookies"],
-                    )
-                    out_path = str(
-                        res.get("video_path")
-                        or (os.path.join(FINAL_DIR, res["video_filename"]) if res.get("video_filename") else "")
-                    )
-                    updated_job = store.update_reup_job_status(
-                        job_id,
-                        status="completed",
-                        output_filename=res.get("video_filename"),
-                        output_path=out_path,
-                        caption=res.get("caption", ""),
-                    )
-                    if updated_job and updated_job["status"] == "completed":
-                        last_ok = res
-                        succeeded_count += 1
-                    else:
-                        err_msg = (updated_job or {}).get("error_message") or "MP4 output verification failed"
-                        failures.append({"job_id": job_id, "video_key": job["video_key"], "error": err_msg})
-                        tracker.log(f"❌ {job['video_key']} không đạt kiểm tra file MP4 đầu ra: {err_msg}")
-                except Exception as exc:
-                    if "PipelineCancelledError" in type(exc).__name__:
-                        cancelled = True
-                        store.cancel_unfinished_jobs(
-                            all_job_ids[idx - 1:],
-                            status="cancelled",
-                            reason="Đã hủy bởi người dùng.",
-                        )
-                        tracker.set_error("Đã ngắt quy trình Creator Reup theo yêu cầu.")
-                        break
-                    err_txt = str(exc)
-                    failures.append({"job_id": job_id, "video_key": job["video_key"], "error": err_txt})
-                    store.update_reup_job_status(job_id, status="failed", error_message=err_txt)
-                    tracker.log(f"⚠️ Lỗi ở {job['video_key']}, tiếp tục video kế tiếp: {err_txt}")
-        finally:
-            runtime_auth["custom_cookies"] = ""
-            runtime_auth["browser_cookies"] = ""
-            # Safety net: no job in this batch may ever remain stuck in queued/running on unexpected crash.
-            store.cancel_unfinished_jobs(
-                all_job_ids,
-                status="cancelled" if cancelled else "failed",
-                reason="Đã hủy hoặc kết thúc tiến trình bất thường trước khi hoàn tất.",
-            )
-
-        if not cancelled:
-            if last_ok:
-                tracker.finish_pipeline(
-                    video_filename=last_ok["video_filename"],
-                    caption=last_ok.get("caption", ""),
-                    total_duration=last_ok.get("duration_sec", 0.0),
-                )
-            elif failures:
-                tracker.set_error(failures[0]["error"])
-            else:
-                tracker.set_error("Không có video nào được hoàn tất.")
-        return {"succeeded": succeeded_count, "failures": failures, "cancelled": cancelled}
-
+    queue_id = queue["queue_id"]
     if body.get("sync_execution"):
-        exec_summary = _creator_batch_worker()
-        return jsonify({
-            "ok": exec_summary["succeeded"] > 0 and not exec_summary.get("cancelled"),
-            "queued": len(jobs),
-            "jobs": [store.get_summary()],
-            "job_records": store.list_reup_jobs(limit=len(jobs) + 5),
-            "execution": exec_summary,
-        })
+        try:
+            final_queue = rt["production_runner"].run_queue_sync(queue_id, auth)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "queue_id": queue_id}, 500
+        failures = [
+            {"job_id": item["job_id"], "video_key": item["video_key"], "error": item.get("error_message")}
+            for item in final_queue.get("items", []) if item.get("status") == "failed"
+        ]
+        cancelled = final_queue.get("status") == "cancelled"
+        execution = {
+            "succeeded": int(final_queue.get("uploaded_count") or 0),
+            "failures": failures,
+            "cancelled": cancelled,
+        }
+        return {
+            "ok": execution["succeeded"] > 0 and not cancelled,
+            "queued": int(final_queue.get("total_jobs") or 0),
+            "queue_id": queue_id,
+            "queue": final_queue,
+            "jobs": [store.get_job(item["job_id"]) for item in final_queue.get("items", [])],
+            "job_records": store.list_reup_jobs(limit=int(final_queue.get("total_jobs") or 0) + 5),
+            "execution": execution,
+        }, 200
 
-    threading.Thread(target=_creator_batch_worker, daemon=True).start()
-    return jsonify({"ok": True, "queued": len(jobs), "jobs": jobs})
+    try:
+        rt["production_runner"].start_queue(queue_id, auth)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "queue_id": queue_id}, 409
+    return {
+        "ok": True,
+        "queued": int(queue.get("total_jobs") or 0),
+        "queue_id": queue_id,
+        "queue": queue,
+        "jobs": [store.get_job(item["job_id"]) for item in queue.get("items", [])],
+    }, 202
+
+
+@app.route("/api/creator_reup/run_selected", methods=["POST"])
+def api_creator_reup_run_selected():
+    """Create and start a rights-checked, persistent Creator Reup production queue."""
+    result, status_code = _create_creator_production_queue(request.get_json(silent=True) or {})
+    return jsonify(result), status_code
+
+
+@app.route("/api/creator_reup/production_queues", methods=["GET", "POST"])
+def api_creator_reup_production_queues():
+    rt = get_creator_reup_runtime()
+    if request.method == "GET":
+        return jsonify({"ok": True, "queues": rt["store"].list_production_queues(limit=50)})
+    result, status_code = _create_creator_production_queue(request.get_json(silent=True) or {})
+    return jsonify(result), status_code
+
+
+@app.route("/api/creator_reup/production_queues/<queue_id>", methods=["GET"])
+def api_creator_reup_production_queue(queue_id):
+    queue = get_creator_reup_runtime()["store"].get_production_queue(queue_id)
+    if not queue:
+        return jsonify({"ok": False, "error": "Không tìm thấy production queue."}), 404
+    return jsonify({"ok": True, "queue": queue})
+
+
+@app.route("/api/creator_reup/production_queues/<queue_id>/action", methods=["POST"])
+def api_creator_reup_production_queue_action(queue_id):
+    body = request.get_json(silent=True) or {}
+    action = str(body.get("action") or "").strip().lower()
+    rt = get_creator_reup_runtime()
+    runner = rt["production_runner"]
+    try:
+        if action == "start":
+            runner.start_queue(queue_id, body)
+        elif action == "pause":
+            if not runner.pause_queue(queue_id):
+                return jsonify({"ok": False, "error": "Queue không thể tạm dừng ở trạng thái hiện tại."}), 409
+        elif action == "resume":
+            runner.start_queue(queue_id, body)
+        elif action == "cancel":
+            if not runner.cancel_queue(queue_id):
+                return jsonify({"ok": False, "error": "Không tìm thấy production queue."}), 404
+        elif action == "retry":
+            retried = runner.retry_queue(queue_id, body)
+            if not retried:
+                return jsonify({"ok": False, "error": "Queue không có video lỗi để retry."}), 409
+        else:
+            return jsonify({"ok": False, "error": "action phải là start, pause, resume, cancel hoặc retry."}), 400
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except RuntimeError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 409
+    return jsonify({"ok": True, "queue": rt["store"].get_production_queue(queue_id)})
+
+
+@app.route("/api/creator_reup/drive", methods=["GET"])
+def api_creator_reup_drive_status():
+    return jsonify({"ok": True, "drive": get_creator_reup_runtime()["drive_output"].status()})
+
+
+@app.route("/api/creator_reup/drive/connect", methods=["POST"])
+def api_creator_reup_drive_connect():
+    try:
+        result = get_creator_reup_runtime()["drive_oauth"].start_authorization()
+        return jsonify({"ok": True, **result})
+    except DriveOutputError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+
+@app.route("/api/creator_reup/drive/disconnect", methods=["POST", "DELETE"])
+def api_creator_reup_drive_disconnect():
+    try:
+        get_creator_reup_runtime()["drive_oauth"].disconnect()
+        return jsonify({"ok": True, "drive": get_creator_reup_runtime()["drive_output"].status()})
+    except DriveOutputError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
 
 
 def start_studio(port=5000, auto_open=True):

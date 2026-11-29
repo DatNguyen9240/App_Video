@@ -1,4 +1,4 @@
-"""Muse Schema v1.0/v1.1 parser and Douyin discovery sample adapter."""
+"""Muse Schema v1.0/v1.1/v1.2 parser and discovery sample adapter."""
 
 import json
 import re
@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from .models import (
     CREATOR_SCHEMA_VERSION,
     CREATOR_STOP_REASONS,
+    FULL_CREATOR_SCHEMA_VERSION,
     SUPPORTED_CREATOR_SCHEMA_VERSIONS,
     SUPPORTED_PLATFORMS,
     canonicalize_video_url,
@@ -189,7 +190,7 @@ def _build_normalized_item(
         "video_url": canonical_url,
         "raw_video_url": str(raw_item.get("video_url") or raw_item.get("url") or canonical_url).strip(),
         "content_type": "video",
-        "title": (str(raw_item.get("title") or "").strip() or None),
+        "title": (str(raw_item.get("caption") or raw_item.get("title") or "").strip() or None),
         "thumbnail": (str(raw_item.get("thumbnail") or "").strip() or None),
         **metrics,
         "metrics_precision": metrics_precision,
@@ -248,13 +249,13 @@ def _normalize_creator_header(platform: str, creator: Dict[str, Any], *, strict_
 def _parse_v1_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     schema_ver = str(payload.get("schema_version") or "").strip()
     if schema_ver not in SUPPORTED_CREATOR_SCHEMA_VERSIONS:
-        raise CreatorParseError(f"schema_version không hỗ trợ: {schema_ver!r} (cần '1.0' hoặc '1.1').")
+        raise CreatorParseError(f"schema_version không hỗ trợ: {schema_ver!r} (cần '1.0', '1.1' hoặc '1.2').")
 
     platform = normalize_platform(payload.get("platform"))
     if platform not in SUPPORTED_PLATFORMS:
         raise CreatorParseError(f"platform không hỗ trợ: {payload.get('platform')!r}.")
 
-    strict_identity = schema_ver == CREATOR_SCHEMA_VERSION
+    strict_identity = schema_ver in (CREATOR_SCHEMA_VERSION, FULL_CREATOR_SCHEMA_VERSION)
     creator_meta = _normalize_creator_header(platform, payload.get("creator") or {}, strict_identity=strict_identity)
     crawl_meta = payload.get("crawl") if isinstance(payload.get("crawl"), dict) else {}
     raw_items = payload.get("items")
@@ -266,7 +267,7 @@ def _parse_v1_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     for key in ("request_id", "crawl_id"):
         if payload.get(key) and crawl_meta.get(key) and str(payload[key]).strip() != str(crawl_meta[key]).strip():
             raise CreatorParseError(f"{key} trong root và crawl không khớp.")
-    if schema_ver == CREATOR_SCHEMA_VERSION and not all(
+    if strict_identity and not all(
         isinstance(payload.get(key), str) and payload[key].strip() for key in ("request_id", "crawl_id")
     ):
         raise CreatorParseError("Schema 1.1 cần request_id và crawl_id ở root.")
@@ -289,6 +290,10 @@ def _parse_v1_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
                 invalid_excluded += 1
                 excluded_items.append({"video_id": raw_item.get("video_id"), "reason": "douyin_web_views_must_be_null"})
                 continue
+        if schema_ver == FULL_CREATOR_SCHEMA_VERSION and not parse_published_at(raw_item.get("crawled_at"), platform)[0]:
+            invalid_excluded += 1
+            excluded_items.append({"video_id": raw_item.get("video_id"), "reason": "missing_item_crawled_at"})
+            continue
         norm, exc = _build_normalized_item(
             platform=platform,
             creator_meta=creator_meta,
@@ -311,14 +316,25 @@ def _parse_v1_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     crawl_stop = crawl_meta.get("stop_reason")
     stats_stop = raw_stats.get("stop_reason")
     stop_reason = str(crawl_stop or stats_stop or payload.get("stop_reason") or "").strip() or None
-    if schema_ver == CREATOR_SCHEMA_VERSION:
+    request_mode = str(crawl_meta.get("mode") or "qualified_target").strip().lower()
+    scope_status = str(crawl_meta.get("scope_status") or "").strip().lower() or None
+    if schema_ver == FULL_CREATOR_SCHEMA_VERSION:
+        if request_mode != "full_creator":
+            raise CreatorParseError("Schema 1.2 bắt buộc crawl.mode='full_creator'.")
+        if scope_status not in ("complete", "partial"):
+            raise CreatorParseError("Schema 1.2 cần crawl.scope_status là complete hoặc partial.")
+        if stop_reason == "target_reached":
+            raise CreatorParseError("full_creator không được dừng theo target_count.")
+        if (scope_status == "complete") != (stop_reason == "profile_exhausted"):
+            raise CreatorParseError("scope_status=complete chỉ hợp lệ khi stop_reason=profile_exhausted.")
+    if strict_identity:
         if stop_reason not in CREATOR_STOP_REASONS:
             raise CreatorParseError(f"stop_reason không hợp lệ: {stop_reason!r}.")
         if crawl_stop and stats_stop and crawl_stop != stats_stop:
             raise CreatorParseError("stop_reason trong crawl và stats không khớp.")
         if not parse_published_at(crawled_at_default, platform)[0]:
             raise CreatorParseError("Schema 1.1 cần crawl.crawled_at hợp lệ.")
-        if not coerce_exact_int(raw_stats.get("target_count")):
+        if schema_ver == CREATOR_SCHEMA_VERSION and not coerce_exact_int(raw_stats.get("target_count")):
             raise CreatorParseError("Schema 1.1 cần stats.target_count là số dương.")
 
     def count(*keys: str, default: Optional[int] = None) -> Optional[int]:
@@ -337,6 +353,8 @@ def _parse_v1_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         "crawl_id": crawl_id,
         "drive_folder_id": drive_folder_id,
         "stop_reason": stop_reason,
+        "mode": request_mode,
+        "scope_status": scope_status,
         "crawl": crawl_meta,
         "reference_time": (crawled_at_default if strict_identity else crawl_meta.get("crawled_at")) or payload.get("measured_at"),
         "filters_hint": crawl_meta.get("filters") if isinstance(crawl_meta.get("filters"), dict) else {},

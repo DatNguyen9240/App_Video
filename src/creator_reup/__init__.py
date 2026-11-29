@@ -29,6 +29,8 @@ from .filters import evaluate_video_filters, sort_and_filter_videos
 from .prompt_builder import build_creator_crawl_prompt, generate_crawl_ids
 from .storage import CreatorReupStore, CreatorRequestCorrelationError
 from .sync_service import CREATOR_DRIVE_SYNC_BLOCKER, CreatorDriveSyncService
+from .drive_output import DriveOutputError, GoogleDriveOAuth, GoogleDriveOutput
+from .production import CreatorProductionRunner
 
 __all__ = [
     "CREATOR_DRIVE_SYNC_BLOCKER",
@@ -42,6 +44,10 @@ __all__ = [
     "CreatorParseError",
     "CreatorRequestCorrelationError",
     "CreatorReupStore",
+    "CreatorProductionRunner",
+    "DriveOutputError",
+    "GoogleDriveOAuth",
+    "GoogleDriveOutput",
     "build_creator_crawl_prompt",
     "canonicalize_video_url",
     "detect_platform_from_url",

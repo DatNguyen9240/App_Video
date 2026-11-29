@@ -7,7 +7,12 @@ from urllib.parse import parse_qs, urlparse
 
 
 CREATOR_SCHEMA_VERSION = "1.1"
-SUPPORTED_CREATOR_SCHEMA_VERSIONS = ("1.0", CREATOR_SCHEMA_VERSION)
+FULL_CREATOR_SCHEMA_VERSION = "1.2"
+SUPPORTED_CREATOR_SCHEMA_VERSIONS = ("1.0", CREATOR_SCHEMA_VERSION, FULL_CREATOR_SCHEMA_VERSION)
+CREATOR_REQUEST_MODES = ("qualified_target", "full_creator")
+PRODUCTION_SORT_STRATEGIES = (
+    "oldest_first", "newest_first", "views_desc", "likes_desc", "views_tier_oldest_first",
+)
 CREATOR_STOP_REASONS = (
     "target_reached", "profile_exhausted", "scan_limit_reached",
     "access_blocked", "captcha_required", "login_required", "rate_limited",

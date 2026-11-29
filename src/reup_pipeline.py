@@ -1286,10 +1286,11 @@ def run_reup_pipeline(
     browser_cookies: str = "",
     bgm_choice: str = "random",
     custom_cookies: str = "",
+    work_dir: str = "",
 ) -> Dict:
     """Chạy trọn vẹn quy trình Reup 1 video từ URL và đồng bộ tiến trình vào pipeline_tracker."""
     job_slug = f"reup_{int(time.time())}"
-    work_dir = os.path.join(REUP_WORK_DIR, job_slug)
+    work_dir = os.path.abspath(work_dir) if work_dir else os.path.join(REUP_WORK_DIR, job_slug)
     os.makedirs(work_dir, exist_ok=True)
     os.makedirs(FINAL_DIR, exist_ok=True)
 

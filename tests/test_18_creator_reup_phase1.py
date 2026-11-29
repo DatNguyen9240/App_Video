@@ -24,6 +24,7 @@ import reup_pipeline
 from creator_reup import (
     CREATOR_DRIVE_SYNC_BLOCKER,
     CreatorDriveSyncService,
+    CreatorProductionRunner,
     CreatorParseError,
     CreatorRequestCorrelationError,
     CreatorReupStore,
@@ -749,6 +750,7 @@ def test_flask_security_render_lock_recheck_cancellation_and_mp4_gate(tmp_path):
     # 3. Mid-batch rights revocation on k2 + security non-persistence + valid MP4 on k1
     real_out = _make_tiny_valid_mp4(tmp_path / "k1_out.mp4")
     received_auth = []
+    store_now = app_ui.get_creator_reup_runtime()["store"]
 
     def _mock_run_reup(**kwargs):
         received_auth.append((kwargs.get("browser_cookies"), kwargs.get("custom_cookies"), kwargs.get("anti_reup")))
@@ -762,10 +764,42 @@ def test_flask_security_render_lock_recheck_cancellation_and_mp4_gate(tmp_path):
             "duration_sec": 39.0,
         }
 
-    fake_reup_mod = types.SimpleNamespace(run_reup_pipeline=mock.MagicMock(side_effect=_mock_run_reup))
+    fake_reup_mod = types.SimpleNamespace(
+        FINAL_DIR=str(tmp_path / "creator_final"),
+        run_reup_pipeline=mock.MagicMock(side_effect=_mock_run_reup),
+    )
     real_load_mod = app_ui.load_mod
 
-    with mock.patch.object(app_ui, "load_mod", side_effect=lambda n, f: fake_reup_mod if n == "reup_pipeline" else real_load_mod(n, f)):
+    def _mock_cover(_pipeline, _video_path, cover_path):
+        Path(cover_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(cover_path).write_bytes(b"\xff\xd8" + b"x" * 600)
+
+    def _mock_drive_upload(job, _cover_path, metadata):
+        for artifact_type, file_name, mime_type in (
+            ("final_mp4", "final.mp4", "video/mp4"),
+            ("cover", "cover.jpg", "image/jpeg"),
+            ("metadata", "metadata.json", "application/json"),
+        ):
+            store_now.save_job_artifact({
+                "job_id": job["job_id"],
+                "artifact_type": artifact_type,
+                "file_id": f"test_{job['job_id']}_{artifact_type}",
+                "file_name": file_name,
+                "mime_type": mime_type,
+                "local_path": job.get("output_path") or "mocked",
+                "size_bytes": 1,
+                "sha256_checksum": "0" * 64,
+                "md5_checksum": "0" * 32,
+                "status": "verified",
+            })
+        store_now.mark_video_product_ready(job["job_id"], metadata)
+        return {"connected": True}
+
+    with (
+        mock.patch.object(app_ui, "load_mod", side_effect=lambda n, f: fake_reup_mod if n == "reup_pipeline" else real_load_mod(n, f)),
+        mock.patch.object(CreatorProductionRunner, "_create_cover", side_effect=_mock_cover),
+        mock.patch.object(app_ui.get_creator_reup_runtime()["drive_output"], "upload_product", side_effect=_mock_drive_upload),
+    ):
         run_resp = client.post(
             "/api/creator_reup/run_selected",
             json={
@@ -814,12 +848,14 @@ def test_flask_security_render_lock_recheck_cancellation_and_mp4_gate(tmp_path):
         def _cancelling_reup(**kwargs):
             raise app_ui.tracker.PipelineCancelledError("User cancelled")
 
-        fake_cancel_mod = types.SimpleNamespace(run_reup_pipeline=mock.MagicMock(side_effect=_cancelling_reup))
+        fake_cancel_mod = types.SimpleNamespace(
+            FINAL_DIR=str(tmp_path / "creator_final"),
+            run_reup_pipeline=mock.MagicMock(side_effect=_cancelling_reup),
+        )
         with mock.patch.object(app_ui, "load_mod", side_effect=lambda n, f: fake_cancel_mod if n == "reup_pipeline" else real_load_mod(n, f)):
             c_resp = client.post("/api/creator_reup/run_selected", json={"video_keys": [k2, k3], "sync_execution": True})
             assert c_resp.get_json()["execution"]["cancelled"] is True
         # BOTH interrupted k2 AND unstarted k3 must be cancelled, never wedged as duplicate_in_queue
-        store_now = app_ui.get_creator_reup_runtime()["store"]
         assert store_now.query_videos(search="7713142637636668683")[0]["dedup_status"] == "new"
         assert store_now.query_videos(search="7713142637636668684")[0]["dedup_status"] == "new"
         assert all(j["status"] not in ("queued", "running") for j in store_now.list_reup_jobs())
