@@ -50,8 +50,8 @@ def backfill_threads_analysis(db_path: str, *, apply: bool = False) -> Dict[str,
                     "SELECT id, text_content, summary_vi, extra_meta_json FROM market_items "
                     "WHERE raw_file_id = ? AND dedup_key = ?", (raw_file["file_id"], key)
                 ):
-                    merged = {**json.loads(row["extra_meta_json"] or "{}"), **source_meta}
-                    next_text = content or row["text_content"]
+                    merged = {**source_meta, **json.loads(row["extra_meta_json"] or "{}")}
+                    next_text = row["text_content"] or content
                     next_summary = row["summary_vi"] or content
                     next_meta = json.dumps(merged, ensure_ascii=False)
                     if (next_text, next_summary, next_meta) != (
@@ -67,7 +67,7 @@ def backfill_threads_analysis(db_path: str, *, apply: bool = False) -> Dict[str,
                     "SELECT id, summary_vi, extra_meta_json FROM market_item_snapshots "
                     "WHERE raw_file_id = ? AND dedup_key = ?", (raw_file["file_id"], key)
                 ):
-                    merged = {**json.loads(row["extra_meta_json"] or "{}"), **source_meta}
+                    merged = {**source_meta, **json.loads(row["extra_meta_json"] or "{}")}
                     next_summary = row["summary_vi"] or content
                     next_meta = json.dumps(merged, ensure_ascii=False)
                     if (next_summary, next_meta) != (row["summary_vi"], row["extra_meta_json"]):

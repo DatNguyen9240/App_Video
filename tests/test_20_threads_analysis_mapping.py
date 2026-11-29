@@ -70,3 +70,41 @@ def test_backfill_repairs_archived_snapshot_once_without_new_rows(tmp_path):
     assert db.execute("SELECT COUNT(*) FROM market_item_snapshots").fetchone()[0] == before
     db.close()
     assert backfill_threads_analysis(str(tmp_path / "market_intel.db"), apply=True)["snapshots"] == 0
+
+
+def test_backfill_preserves_manual_edits_and_existing_metadata(tmp_path):
+    store = MarketIntelligenceStore(data_dir=str(tmp_path))
+    raw = {
+        "run_id": "run_manual", "platform": "threads", "items": [{
+            "post_id": "post-3", "post_url": "https://www.threads.net/@example/post/post-3",
+            "content_text": "Original", "topic": "Original",
+            "analysis": {"viral_mechanism": "From source"},
+            "traffic_analysis": {"hook_structure": "From source"},
+        }],
+    }
+    store.ingest_raw_file(
+        file_id="raw_manual", file_name="threads_trend_manual.json",
+        raw_bytes=json.dumps(raw).encode(), folder_path="01_Market_Data",
+    )
+    store.close()
+    db = sqlite3.connect(tmp_path / "market_intel.db")
+    db.execute("UPDATE market_items SET text_content=?, summary_vi=?, extra_meta_json=?", (
+        "Edited body", "Edited summary", json.dumps({"analysis": {"viral_mechanism": "Edited"}, "editor_note": "Keep"}),
+    ))
+    db.execute("UPDATE market_item_snapshots SET summary_vi=?, extra_meta_json=?", (
+        "Edited snapshot", json.dumps({"analysis": {"viral_mechanism": "Edited snapshot"}, "editor_note": "Keep"}),
+    ))
+    db.commit()
+    db.close()
+
+    backfill_threads_analysis(str(tmp_path / "market_intel.db"), apply=True)
+    db = sqlite3.connect(tmp_path / "market_intel.db")
+    item = db.execute("SELECT text_content, summary_vi, extra_meta_json FROM market_items").fetchone()
+    snapshot = db.execute("SELECT summary_vi, extra_meta_json FROM market_item_snapshots").fetchone()
+    db.close()
+    assert item[:2] == ("Edited body", "Edited summary")
+    assert snapshot[0] == "Edited snapshot"
+    assert json.loads(item[2])["analysis"]["viral_mechanism"] == "Edited"
+    assert json.loads(snapshot[1])["analysis"]["viral_mechanism"] == "Edited snapshot"
+    assert json.loads(item[2])["editor_note"] == "Keep"
+    assert json.loads(item[2])["traffic_analysis"] == raw["items"][0]["traffic_analysis"]
