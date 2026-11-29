@@ -436,7 +436,7 @@ def build_mixed_audio_with_sfx(audio_sequence: list[str], output_path: str, bg_m
         if bg_volume is not None:
             bg_vol = float(bg_volume)
         else:
-            bg_vol = pacing.get("bgm_volume_normal", 0.25)
+            bg_vol = pacing.get("bgm_volume_normal", 0.60)
         bg_vol = max(0.0, min(1.0, bg_vol))
 
         duck_enabled = pacing.get("enable_bgm_ducking", True)
@@ -448,16 +448,16 @@ def build_mixed_audio_with_sfx(audio_sequence: list[str], output_path: str, bg_m
                 # Dynamic ducking qua sidechaincompress:
                 # highpass=f=80 cắt dải siêu trầm gây rung ù tai
                 # lowpass=f=9500 giữ âm sắc piano/lofi ấm áp, mộc mạc
-                # threshold=0.05: hạ êm nhạc nền và không bị giật nhả giật giũa ở khoảng ngắt nghỉ
-                # attack=30ms, release=750ms: chuyển tiếp nhịp nhàng, êm ái, triệt tiêu hoàn toàn tiếng hút âm
+                # threshold=0.08, ratio=1.8: giảm vừa phải để BGM vẫn nghe rõ ràng du dương dưới nền giọng đọc
+                # attack=30ms, release=750ms: chuyển tiếp nhịp nhàng, êm ái
                 filter_str = (
                     f"[1:a]highpass=f=80,lowpass=f=9500,volume={bg_vol:.3f}[bg];"
                     f"[0:a]asplit=2[v_main][v_side];"
-                    f"[bg][v_side]sidechaincompress=threshold=0.05:ratio=2.2:attack=30:release=750[ducked_bg];"
+                    f"[bg][v_side]sidechaincompress=threshold=0.08:ratio=1.8:attack=30:release=750[ducked_bg];"
                     f"[v_main][ducked_bg]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[out]"
                 )
             else:
-                filter_str = f"[1:a]highpass=f=80,lowpass=f=9500,volume={(bg_vol * 0.85):.3f}[bg];[0:a][bg]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[out]"
+                filter_str = f"[1:a]highpass=f=80,lowpass=f=9500,volume={(bg_vol * 0.90):.3f}[bg];[0:a][bg]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[out]"
 
             run_ffmpeg(
                 "-i", voice_sfx_merged,

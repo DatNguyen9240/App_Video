@@ -948,8 +948,8 @@ def mix_reup_audio(
     output_wav: str,
     video_duration_ms: int,
     original_volume: float = 0.0,
-    bgm_volume: float = 0.15,
-    ducking_db: float = -10.0,
+    bgm_volume: float = 0.35,
+    ducking_db: float = -7.0,
     bgm_choice: str = "random",
 ) -> str:
     """
