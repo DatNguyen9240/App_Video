@@ -87,8 +87,11 @@ def evaluate_video_filters(
 
     duration_seconds = item.get("duration_seconds")
     published_at = item.get("published_at")
-    likes_is_rounded = item.get("likes") is None and effective_likes is not None
-    views_is_rounded = item.get("views") is None and effective_views is not None
+    provenance = item.get("metric_observations") or {}
+    likes_is_rounded = (provenance.get("likes", {}).get("effective_precision") == "display_rounded"
+                        or (item.get("likes") is None and effective_likes is not None))
+    views_is_rounded = (provenance.get("views", {}).get("effective_precision") == "display_rounded"
+                        or (item.get("views") is None and effective_views is not None))
 
     exclusion_reasons: List[str] = []
     verification_reasons: List[str] = []

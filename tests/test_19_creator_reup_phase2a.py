@@ -27,6 +27,7 @@ from creator_reup import (
     parse_creator_crawl_payload,
 )
 from creator_reup.drive_input import GoogleDriveCreatorInput
+from creator_reup.sync_service import CreatorDriveSyncService
 
 
 DOUYIN_ID = "MS4wLjABAAAAgq8cb7cn9ByhZbmx-XQDdRTvFzmJeBBXOUO4QflP96M"
@@ -641,3 +642,184 @@ def test_google_drive_output_uploads_and_verifies_private_product_with_mock_api(
     assert remote_files[product["metadata_file_id"]]["name"] == "metadata.json"
     assert all(set(file["parents"]) == {store.get_state(f"drive_reup_job_folder:{job_id}")} for file in remote_files.values() if file.get("name") in {"final.mp4", "cover.jpg", "metadata.json"})
     assert output.is_file()
+
+
+def test_round3_drive_cursor_inclusive_pagination_and_resume(tmp_path):
+    store = CreatorReupStore(data_dir=str(tmp_path / "cursor"))
+    stamp = "2026-11-29T10:00:00.000Z"
+
+    class OAuth:
+        def status(self):
+            return {"configured": True, "connected": True}
+
+    drive = GoogleDriveCreatorInput(store, oauth=OAuth(), folder_id="creator_folder_123")
+    queries = []
+
+    def api(_method, path, *, query=None):
+        if path == "/files/creator_folder_123":
+            return {"id": "creator_folder_123", "mimeType": "application/vnd.google-apps.folder"}
+        queries.append(query)
+        return {"files": [{"id": "same_time", "name": "creator_crawl_bilibili_two.json",
+                           "parents": ["creator_folder_123"], "modifiedTime": stamp}],
+                "nextPageToken": "p3"}
+
+    drive._api_json = api
+    listing = drive.list_creator_files(cursor=stamp, page_token="p2")
+    assert listing["next_page_token"] == "p3"
+    assert listing["files"][0]["file_id"] == "same_time"
+    assert f"modifiedTime >= '{stamp}'" in queries[0]["q"]
+    assert queries[0]["pageToken"] == "p2"
+
+    class Client:
+        def __init__(self):
+            self.calls = []
+            self.bad = False
+            self.expired = False
+
+        def reload_config(self):
+            pass
+
+        def is_configured(self):
+            return True
+
+        def list_creator_files(self, *, cursor, limit, page_token):
+            self.calls.append((cursor, page_token))
+            if self.expired and page_token:
+                raise RuntimeError("expired Drive page token")
+            if self.bad:
+                return {"scope_folder_id": "creator_folder_123", "has_more": False,
+                        "files": [{"file_id": "bad", "name": "creator_crawl_bad.json",
+                                   "modified_time": "2026-11-29T11:00:00.000Z"}]}
+            return {"scope_folder_id": "creator_folder_123", "has_more": page_token is None,
+                    "next_page_token": "p2" if page_token is None else None,
+                    "files": [{"file_id": "f1" if page_token is None else "f2",
+                               "name": "threads_trend_skip.json", "modified_time": stamp}]}
+
+        def download_creator_file(self, _file_id):
+            return b"{broken", {}
+
+    client = Client()
+    sync = CreatorDriveSyncService(store, client, max_list_pages=1)
+    assert sync.sync_now()["status"] == "partial_error"
+    assert store.get_state("creator_drive_page_token") == "p2"
+    assert store.get_state("creator_drive_cursor") is None
+    client.expired = True
+    assert sync.sync_now()["status"] == "partial_error"
+    assert not store.get_state("creator_drive_page_token")
+    assert store.get_state("creator_drive_cursor") is None
+    client.expired = False
+    assert sync.sync_now()["status"] == "partial_error"
+    assert sync.sync_now()["status"] == "completed"
+    assert client.calls[-1] == (None, "p2")
+    assert store.get_state("creator_drive_cursor") == stamp
+    assert not store.get_state("creator_drive_page_token")
+    client.bad = True
+    assert sync.sync_now()["status"] == "partial_error"
+    assert client.calls[-1] == (stamp, None)
+    assert store.get_state("creator_drive_cursor") == stamp
+
+
+def test_round3_partial_metrics_preserve_known_values_and_provenance(tmp_path):
+    store = CreatorReupStore(data_dir=str(tmp_path / "metrics"))
+    request = _create_request(store, "bilibili")
+    payload = _full_creator_payload(platform="bilibili", count=1, request_id=request["request_id"])
+    store.ingest_creator_json(raw_payload=payload, file_name="original.json", reference_time=REFERENCE_TIME)
+    key = "bilibili:BV1A000"
+    original = store.get_video(key)
+    store.update_video_rights([key], rights_status="approved_for_reup", rights_note="Licensed test")
+
+    partial = _full_creator_payload(platform="bilibili", count=1, request_id=request["request_id"],
+                                    crawl_id="muse_partial_metrics")
+    partial["crawl_status"] = "partial"
+    partial["crawl"].update({"stop_reason": "login_required", "enumeration_status": "complete",
+                              "enrichment_status": "partial"})
+    partial["stats"].update({"stop_reason": "login_required", "enriched_count": 0,
+                              "enrichment_failed_count": 1,
+                              "enrichment_failed_ids": [partial["items"][0]["video_id"]]})
+    partial["items"][0].update({"views": None, "likes": None, "comments": None, "shares": None,
+                                 "favorites": None, "enrichment_level": "list",
+                                 "crawled_at": "2026-11-29T11:45:00+08:00"})
+    store.ingest_creator_json(raw_payload=partial, file_name="partial.json", reference_time=REFERENCE_TIME)
+    retained = store.get_video(key)
+    for field in ("views", "likes", "comments", "shares", "favorites", "effective_views", "effective_likes"):
+        assert retained[field] == original[field], field
+    assert retained["rights_status"] == "approved_for_reup"
+    assert retained["rights_note"] == "Licensed test"
+    assert retained["filter_status"] == original["filter_status"]
+    assert retained["raw_item"]["views"] is None
+    assert retained["metric_observations"]["views"]["exact_at"] == original["raw_item"]["crawled_at"]
+    assert retained["metric_observations"]["views"]["effective_precision"] == "exact"
+
+    rounded = json.loads(json.dumps(partial))
+    rounded["crawl_id"] = "muse_rounded_metrics"
+    rounded["items"][0].update({"views_display": "120K", "views_approx": 120000,
+                                 "metrics_precision": "display_rounded",
+                                 "metrics_source": "api_list",
+                                 "crawled_at": "2026-11-29T12:00:00+08:00"})
+    store.ingest_creator_json(raw_payload=rounded, file_name="rounded.json", reference_time=REFERENCE_TIME)
+    mixed = store.get_video(key)
+    assert mixed["views"] == original["views"]
+    assert mixed["effective_views"] == 120000
+    assert mixed["metric_observations"]["views"]["exact_at"] == original["raw_item"]["crawled_at"]
+    assert mixed["metric_observations"]["views"]["effective_at"] == "2026-11-29T12:00:00+08:00"
+    assert mixed["metric_observations"]["views"]["effective_precision"] == "display_rounded"
+
+    zero = _full_creator_payload(platform="bilibili", count=1, request_id=request["request_id"],
+                                 crawl_id="muse_zero_metric")
+    zero["items"][0].update({"views": None, "likes": 0, "crawled_at": "2026-11-29T12:15:00+08:00"})
+    store.ingest_creator_json(raw_payload=zero, file_name="zero.json", reference_time=REFERENCE_TIME)
+    assert store.get_video(key)["likes"] == 0
+    assert store.get_video(key)["effective_likes"] == 0
+
+
+@pytest.mark.parametrize("reason", ["login_required", "captcha_required", "error", "rate_limited"])
+def test_round3_enumeration_complete_enrichment_partial_state_matrix(reason):
+    payload = _full_creator_payload(count=2)
+    payload["crawl_status"] = "partial"
+    payload["crawl"].update({"stop_reason": reason, "enumeration_status": "complete",
+                              "enrichment_status": "partial"})
+    payload["stats"].update({"stop_reason": reason, "enriched_count": 1,
+                              "enrichment_failed_count": 1,
+                              "enrichment_failed_ids": [payload["items"][1]["video_id"]]})
+    payload["items"][1]["enrichment_level"] = "list"
+    parsed = parse_creator_crawl_payload(payload)
+    assert parsed["crawl"]["enumeration_status"] == "complete"
+    assert parsed["crawl"]["enrichment_status"] == "partial"
+    inconsistent = json.loads(json.dumps(payload))
+    inconsistent["stats"]["enriched_count"] = 2
+    with pytest.raises(CreatorParseError, match="enriched_count"):
+        parse_creator_crawl_payload(inconsistent)
+    inconsistent = json.loads(json.dumps(payload))
+    inconsistent["stats"]["enrichment_failed_ids"] = [payload["items"][0]["video_id"]]
+    with pytest.raises(CreatorParseError):
+        parse_creator_crawl_payload(inconsistent)
+
+
+def test_round3_checkpoint_sequence_and_duplicate_incremental(tmp_path):
+    store = CreatorReupStore(data_dir=str(tmp_path / "checkpoint_order"))
+    request = _create_request(store)
+    base = _full_creator_payload(count=1, request_id=request["request_id"])
+    base["crawl_status"] = "partial"
+    base["crawl"].update({"is_checkpoint": True, "checkpoint_seq": 1,
+                          "resume": {"last_video_id": base["items"][0]["video_id"]},
+                          "stop_reason": "rate_limited"})
+    base["stats"]["stop_reason"] = "rate_limited"
+    store.ingest_creator_json(raw_payload=base, file_name="ckpt1.json")
+    later = json.loads(json.dumps(base))
+    later["crawl"]["checkpoint_seq"] = 3
+    store.ingest_creator_json(raw_payload=later, file_name="ckpt3.json")
+    stale = json.loads(json.dumps(base))
+    stale["crawl"]["checkpoint_seq"] = 2
+    with pytest.raises(Exception, match="Checkpoint"):
+        store.ingest_creator_json(raw_payload=stale, file_name="ckpt2.json")
+
+    final = _full_creator_payload(count=1, request_id=request["request_id"])
+    store.ingest_creator_json(raw_payload=final, file_name="final.json")
+    after_final = json.loads(json.dumps(base))
+    after_final["crawl"]["checkpoint_seq"] = 4
+    with pytest.raises(Exception, match="Checkpoint"):
+        store.ingest_creator_json(raw_payload=after_final, file_name="ckpt4.json")
+    repeated = store.ingest_creator_json(raw_payload=final, file_id="duplicate_final",
+                                         file_name="duplicate_final.json")
+    assert repeated["videos_inserted"] == 0
+    assert len(store.query_videos()) == 1

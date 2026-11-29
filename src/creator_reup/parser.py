@@ -397,23 +397,30 @@ def _parse_v1_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
                 raise CreatorParseError("Schema 1.2 cần metrics_source và enrichment_level hợp lệ cho mỗi video.")
             if item.get("metrics_precision") == "display_rounded" and platform == "douyin" and item.get("likes") is not None:
                 raise CreatorParseError("Douyin web rounded metric không được ghi likes chính xác.")
+        detail_ids = {item["source_video_id"] for item in valid_items if item["enrichment_level"] == "detail"}
+        if counts["enriched_count"] != len(detail_ids):
+            raise CreatorParseError("enriched_count phải bằng số item enrichment_level=detail.")
+        if any(fid in detail_ids for fid in failed_ids):
+            raise CreatorParseError("Video enrich lỗi phải giữ enrichment_level=list.")
+        if counts["enrichment_failed_count"] > len(raw_items) - len(detail_ids):
+            raise CreatorParseError("enrichment_failed_count vượt số video chưa enrich.")
         normal_end = stop_reason in ("profile_exhausted", "caught_up")
-        complete = normal_end and counts["enriched_count"] == len(raw_items) and not counts["enrichment_failed_count"] and not is_checkpoint
-        if (scope_status == "complete") != complete:
-            raise CreatorParseError("crawl_status không nhất quán với stop_reason, enrichment và checkpoint.")
-        if normal_end and not is_checkpoint and not complete:
-            raise CreatorParseError("Enrichment chưa hoàn tất cần stop_reason=enrichment_incomplete.")
-        if stop_reason == "enrichment_incomplete" and not counts["enrichment_failed_count"]:
-            raise CreatorParseError("enrichment_incomplete cần enrichment_failed_count > 0.")
         enum_status = crawl_meta.get("enumeration_status")
         enrich_status = crawl_meta.get("enrichment_status")
         derived_enum = "complete" if normal_end or stop_reason == "enrichment_incomplete" else "partial"
         derived_enrich = "partial" if counts["enrichment_failed_count"] or counts["enriched_count"] < len(raw_items) else "complete"
         if enum_status not in (None, "complete", "partial") or enrich_status not in (None, derived_enrich):
             raise CreatorParseError("enumeration_status/enrichment_status không khớp trạng thái crawl.")
-        if enum_status == "complete" and stop_reason not in ("profile_exhausted", "caught_up", "enrichment_incomplete", "access_blocked", "rate_limited", "error"):
-            raise CreatorParseError("enumeration_status=complete mâu thuẫn với stop_reason.")
         derived_enum = enum_status or derived_enum
+        if normal_end and derived_enum != "complete":
+            raise CreatorParseError("Kết thúc liệt kê cần enumeration_status=complete.")
+        if stop_reason == "enrichment_incomplete" and (derived_enum != "complete" or derived_enrich != "partial"):
+            raise CreatorParseError("enrichment_incomplete cần enumeration complete và enrichment partial.")
+        if normal_end and not is_checkpoint and derived_enrich != "complete":
+            raise CreatorParseError("Enrichment chưa hoàn tất cần stop_reason=enrichment_incomplete hoặc lỗi enrich cụ thể.")
+        complete = normal_end and derived_enum == "complete" and derived_enrich == "complete" and not is_checkpoint
+        if (scope_status == "complete") != complete:
+            raise CreatorParseError("crawl_status không nhất quán với stop_reason, enrichment và checkpoint.")
         crawl_meta = {**crawl_meta, "enumeration_status": derived_enum, "enrichment_status": derived_enrich}
     if strict_identity:
         if schema_ver != FULL_CREATOR_SCHEMA_VERSION and stop_reason not in CREATOR_STOP_REASONS:

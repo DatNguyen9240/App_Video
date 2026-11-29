@@ -45,6 +45,73 @@ def _timestamp(value: Any) -> float:
         return 0.0
 
 
+def _merge_metric_observations(item: Dict[str, Any], previous: Optional[sqlite3.Row]) -> Dict[str, Any]:
+    """Keep the newest non-null observation and its own precision/source/time."""
+    old = dict(previous) if previous else {}
+    try:
+        old_raw = json.loads(old.get("raw_json") or "{}")
+        observations = json.loads(old.get("metric_observations_json") or "{}")
+    except (TypeError, json.JSONDecodeError):
+        old_raw, observations = {}, {}
+    observed_at = item.get("crawled_at")
+    old_at = old_raw.get("crawled_at")
+    source = item.get("metrics_source")
+    had_new_metrics = any(item.get(k) is not None for k in (
+        "views", "views_display", "likes", "likes_display", "comments", "shares", "favorites"
+    ))
+    for field in ("views", "likes", "comments", "shares", "favorites"):
+        meta = dict(observations.get(field) or {})
+        exact = item.get(field)
+        old_exact = old.get(field)
+        if old_exact is not None and not meta.get("exact_at"):
+            meta.update(exact_at=old_at, exact_source=old_raw.get("metrics_source"))
+        exact_at = meta.get("exact_at") or (old_at if old_exact is not None else None)
+        if exact is not None and (old_exact is None or _timestamp(observed_at) >= _timestamp(exact_at)):
+            meta.update(exact_at=observed_at, exact_source=source)
+        else:
+            item[field] = old_exact
+
+        if field in ("views", "likes"):
+            display_key = f"{field}_display"
+            old_display = old.get(display_key)
+            if old_display is not None and not meta.get("display_at"):
+                meta.update(display_at=old_at, display_source=old_raw.get("metrics_source"))
+            display_at = meta.get("display_at") or (old_at if old_display is not None else None)
+            if item.get(display_key) is not None and (
+                old_display is None or _timestamp(observed_at) >= _timestamp(display_at)
+            ):
+                meta.update(display_at=observed_at, display_source=source)
+            else:
+                item[display_key] = old_display
+
+            effective_key = f"effective_{field}"
+            incoming_effective = item.get(effective_key)
+            old_effective = old.get(effective_key)
+            if old_effective is not None and not meta.get("effective_at"):
+                meta.update(
+                    effective_at=old_at, effective_source=old_raw.get("metrics_source"),
+                    effective_precision="exact" if old_exact is not None and old_effective == old_exact else "display_rounded",
+                )
+            effective_at = meta.get("effective_at") or (old_at if old_effective is not None else None)
+            incoming_precision = "exact" if exact is not None else "display_rounded"
+            prior_precision = meta.get("effective_precision") or (
+                "exact" if old_exact is not None and old_effective == old_exact else "display_rounded"
+            )
+            newer = _timestamp(observed_at) > _timestamp(effective_at)
+            same_better = (_timestamp(observed_at) == _timestamp(effective_at)
+                           and incoming_precision == "exact" and prior_precision != "exact")
+            if incoming_effective is not None and (old_effective is None or newer or same_better):
+                meta.update(effective_at=observed_at, effective_source=source,
+                            effective_precision=incoming_precision)
+            else:
+                item[effective_key] = old_effective
+        observations[field] = meta
+    if previous and not had_new_metrics:
+        item["metrics_precision"] = old.get("metrics_precision") or item.get("metrics_precision")
+    item["metric_observations"] = observations
+    return item
+
+
 class CreatorReupStore:
     """Thread-safe isolated SQLite repository under `data/creator_reup/`.
 
@@ -305,6 +372,7 @@ class CreatorReupStore:
                 """
             )
             self._ensure_column(conn, "creator_job_artifacts", "upload_session_url", "TEXT")
+            self._ensure_column(conn, "creator_videos", "metric_observations_json", "TEXT NOT NULL DEFAULT '{}'")
             conn.executescript(
                 """
                 CREATE INDEX IF NOT EXISTS idx_cv_platform_filter
@@ -698,8 +766,7 @@ class CreatorReupStore:
         url_ph = ",".join("?" for _ in urls)
         return conn.execute(
             f"""
-            SELECT video_key, secondary_video_key, canonical_url, rights_status, rights_note,
-                   rights_updated_at, dedup_status, matched_job_id, raw_json
+            SELECT *
             FROM creator_videos
             WHERE video_key IN ({key_ph})
                OR secondary_video_key IN ({key_ph})
@@ -891,16 +958,27 @@ class CreatorReupStore:
                 else:
                     active_filter_overrides = filter_overrides
 
-                if bundle["schema_version"] == FULL_CREATOR_SCHEMA_VERSION and bundle["crawl"].get("is_checkpoint"):
+                if bundle["schema_version"] == FULL_CREATOR_SCHEMA_VERSION:
                     final = conn.execute(
-                        """SELECT 1 FROM creator_raw_files
+                        """SELECT sha256_checksum FROM creator_raw_files
                            WHERE crawl_id = ? AND status = 'synced'
                              AND json_extract(result_json, '$.crawl.is_checkpoint') = 0
                            LIMIT 1""",
                         (eff_crawl_id,),
                     ).fetchone()
-                    if final:
-                        raise CreatorRequestCorrelationError("Checkpoint đến sau kết quả cuối; từ chối ghi đè dữ liệu cuối.")
+                    if bundle["crawl"].get("is_checkpoint"):
+                        if final:
+                            raise CreatorRequestCorrelationError("Checkpoint đến sau kết quả cuối; từ chối ghi đè dữ liệu cuối.")
+                        last_seq = conn.execute(
+                            """SELECT MAX(CAST(json_extract(result_json, '$.crawl.checkpoint_seq') AS INTEGER))
+                               FROM creator_raw_files WHERE crawl_id = ? AND status = 'synced'
+                                 AND json_extract(result_json, '$.crawl.is_checkpoint') = 1""",
+                            (eff_crawl_id,),
+                        ).fetchone()[0]
+                        if last_seq is not None and bundle["crawl"]["checkpoint_seq"] <= last_seq:
+                            raise CreatorRequestCorrelationError("Checkpoint đến sai thứ tự hoặc trùng sequence.")
+                    elif final and final["sha256_checksum"] != sha256:
+                        raise CreatorRequestCorrelationError("Kết quả cuối cùng cùng crawl_id đã tồn tại với nội dung khác.")
 
                 for c in bundle["creators"]:
                     conn.execute(
@@ -950,10 +1028,6 @@ class CreatorReupStore:
                     )
                     evaluated["request_id"] = eff_req_id or evaluated.get("request_id")
                     evaluated["crawl_id"] = eff_crawl_id or evaluated.get("crawl_id")
-                    if evaluated["passed_filter"]:
-                        passed_count += 1
-                    if evaluated["needs_verification"]:
-                        needs_verification_count += 1
 
                     vkey = evaluated["video_key"]
                     sec_key = evaluated.get("secondary_video_key")
@@ -972,6 +1046,18 @@ class CreatorReupStore:
 
                     existing_video = self._find_existing_video_conn(conn, keys=alias_keys, urls=alias_urls)
                     job_row = self._find_competing_job_conn(conn, keys=alias_keys, urls=alias_urls)
+
+                    if existing_video:
+                        for key in ("duration_seconds", "published_at", "published_at_display"):
+                            if evaluated.get(key) is None:
+                                evaluated[key] = existing_video[key]
+                    evaluated = _merge_metric_observations(evaluated, existing_video)
+                    evaluated = evaluate_video_filters(
+                        evaluated, platform=platform,
+                        filter_overrides=active_filter_overrides, reference_time=ref_time,
+                    )
+                    passed_count += int(evaluated["passed_filter"])
+                    needs_verification_count += int(evaluated["needs_verification"])
 
                     dedup_status = "new"
                     matched_job_id = None
@@ -1142,6 +1228,11 @@ class CreatorReupStore:
                                 raw_item_json,
                             ),
                         )
+                    conn.execute(
+                        "UPDATE creator_videos SET metric_observations_json = ? WHERE video_key = ?",
+                        (json.dumps(evaluated["metric_observations"], ensure_ascii=False),
+                         existing_video["video_key"] if existing_video else vkey),
+                    )
                     resolved_key = existing_video["video_key"] if existing_video else vkey
                     if evaluated["filter_status"] == "passed":
                         qualified_keys.add(resolved_key)
@@ -1312,6 +1403,7 @@ class CreatorReupStore:
             ("verification_reasons_json", "verification_reasons", []),
             ("applied_filters_json", "applied_filters", {}),
             ("raw_json", "raw_item", {}),
+            ("metric_observations_json", "metric_observations", {}),
         ):
             raw_s = d.pop(src_col, None)
             try:

@@ -28,6 +28,9 @@ class GoogleDriveCreatorInput(GoogleDriveOutput):
         folder_id = str(folder_id or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9_-]{10,}", folder_id):
             raise DriveOutputError("Creator_Crawler Drive folder ID không hợp lệ.")
+        if folder_id != self.folder_id:
+            self.store.set_state("creator_drive_page_token", None)
+            self.store.set_state("creator_drive_cursor", None)
         self.folder_id = folder_id
         self.store.set_state("creator_drive_folder_id", folder_id)
 
@@ -55,10 +58,13 @@ class GoogleDriveCreatorInput(GoogleDriveOutput):
     def list_creator_files(self, *, cursor=None, limit=100, page_token=None) -> Dict[str, Any]:
         folder = self._verified_folder()
         q_folder = folder.replace("'", "\\'")
+        if cursor and not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z", str(cursor)):
+            raise DriveOutputError("Creator Drive cursor không hợp lệ.")
+        q_modified = f" and modifiedTime >= '{cursor}'" if cursor else ""
         query = {
-                "q": f"'{q_folder}' in parents and trashed = false",
+                "q": f"'{q_folder}' in parents and trashed = false{q_modified}",
                 "pageSize": min(max(1, int(limit)), 1000),
-                "fields": "nextPageToken,files(id,name,mimeType,parents,modifiedTime,md5Checksum,size)",
+                "fields": "nextPageToken,incompleteSearch,files(id,name,mimeType,parents,modifiedTime,md5Checksum,size)",
                 "orderBy": "modifiedTime asc",
         }
         if page_token:
@@ -80,6 +86,7 @@ class GoogleDriveCreatorInput(GoogleDriveOutput):
             "files": files, "scope_folder_id": folder,
             "has_more": bool(result.get("nextPageToken")),
             "next_page_token": result.get("nextPageToken"),
+            "partial_error": "Drive incompleteSearch" if result.get("incompleteSearch") else None,
         }
 
     def download_creator_file(self, file_id: str) -> Tuple[bytes, Dict[str, Any]]:

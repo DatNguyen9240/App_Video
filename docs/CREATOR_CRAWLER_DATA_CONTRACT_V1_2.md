@@ -120,3 +120,22 @@ References: [Google Drive scopes](https://developers.google.com/workspace/drive/
 [Google Drive folder listing](https://developers.google.com/workspace/drive/api/guides/search-files),
 [service account folder access](https://developers.google.com/workspace/guides/create-credentials),
 [Cloudflare Worker Secrets](https://developers.cloudflare.com/workers/configuration/secrets/).
+
+## Round 3 clarification for Muse (same v1.2 contract)
+
+- Complete requires normal enumeration end (profile_exhausted for full,
+  caught_up for incremental), complete enrichment, and a final file.
+- Enumeration may be complete while enrichment is partial. Emit partial crawl
+  status and the actual stop reason: login_required, captcha_required,
+  access_blocked, rate_limited, error, or enrichment_incomplete. A normal end
+  reason with unfinished enrichment is invalid for a final file.
+- enriched_count equals the number of detail-level items. Failed enrichment
+  IDs identify list-level items. The failed count may exceed the listed IDs
+  only when the explicit truncation flag is true.
+- Checkpoint sequence strictly increases across sessions for one crawl ID.
+  A late or out-of-order checkpoint is rejected. A final file uses sequence
+  zero and cannot be overwritten by a different final result.
+- Drive listing starts at the stored modifiedTime inclusively; files with an
+  equal timestamp are reconsidered and deduplicated by file ID/checksum.
+  Pagination resumes from the saved page token. A failed file keeps the
+  timestamp cursor unchanged for retry.

@@ -155,11 +155,16 @@ class CreatorDriveSyncService:
                 all_files: List[Dict[str, Any]] = []
                 seen_fids = set()
                 seen_page_tokens = set()
-                page_token = None
+                page_token = self.store.get_state("creator_drive_page_token") or None
                 pagination_error: Optional[str] = None
+                resume_token: Optional[str] = None
 
                 for page_idx in range(self.max_list_pages):
-                    listing = self.client.list_creator_files(cursor=cursor, limit=100, page_token=page_token)
+                    try:
+                        listing = self.client.list_creator_files(cursor=cursor, limit=100, page_token=page_token)
+                    except Exception as exc:
+                        pagination_error = f"Pagination partial_error: Drive listing failed ({type(exc).__name__})"
+                        break
                     if page_idx == 0 and listing.get("scope_folder_id"):
                         scope_folder_id = str(listing.get("scope_folder_id") or "").strip() or None
                     if listing.get("status") == "partial_error" or listing.get("partial_error"):
@@ -178,6 +183,7 @@ class CreatorDriveSyncService:
                         break
                     if page_idx >= self.max_list_pages - 1:
                         pagination_error = f"Pagination partial_error: exceeded {self.max_list_pages} pages"
+                        resume_token = next_pt
                         break
                     seen_page_tokens.add(next_pt)
                     page_token = next_pt
@@ -273,8 +279,16 @@ class CreatorDriveSyncService:
                 if pagination_error:
                     all_errors.append(pagination_error)
                 all_ok = len(all_errors) == 0
-                if all_ok and latest_mtime:
-                    self.store.set_state("creator_drive_cursor", latest_mtime)
+                if all_ok:
+                    self.store.set_state("creator_drive_page_token", None)
+                    if latest_mtime:
+                        self.store.set_state("creator_drive_cursor", latest_mtime)
+                elif resume_token and not file_errors:
+                    # Keep the old time cursor until every page is consumed. A stale
+                    # Drive page token can then safely restart at the inclusive cursor.
+                    self.store.set_state("creator_drive_page_token", resume_token)
+                else:
+                    self.store.set_state("creator_drive_page_token", None)
 
                 now_iso = utc_now_iso()
                 status = "completed" if all_ok else "partial_error"
