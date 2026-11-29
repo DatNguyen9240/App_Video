@@ -837,8 +837,8 @@ def render_visual_documentary_video(
         bgm_idx = in_idx
         in_idx += 1
         foley_filters.append(f"[{vocal_idx}:a]asplit=2[v_main][v_sc]")
-        foley_filters.append(f"[{bgm_idx}:a]volume=0.20,atrim=0:{total_duration:.2f}[a_bgm_raw]")
-        foley_filters.append("[a_bgm_raw][v_sc]sidechaincompress=threshold=0.02:ratio=4:attack=50:release=300[a_bgm]")
+        foley_filters.append(f"[{bgm_idx}:a]volume=0.45,atrim=0:{total_duration:.2f}[a_bgm_raw]")
+        foley_filters.append("[a_bgm_raw][v_sc]sidechaincompress=threshold=0.06:ratio=2.2:attack=40:release=500[a_bgm]")
         vocal_mix_label = "[v_main]"
     else:
         vocal_mix_label = f"[{vocal_idx}:a]"

@@ -481,6 +481,59 @@ def synthesize_omnivoice(text: str, output_path: str, voice: str = "nam_hai", ra
         return False
 
 
+def synthesize_edge_tts(text: str, output_path: str, voice: str = "nam_hai", rate: str = "+15%", pitch: str = "+0Hz", extra_filter: str = "") -> bool:
+    """
+    Tạo giọng đọc tiếng Việt tự nhiên qua Microsoft Edge TTS (Neural voices).
+    Hoàn toàn KHÁC giọng Google — dùng vi-VN-NamMinhNeural hoặc vi-VN-HoaiMyNeural.
+    """
+    try:
+        import asyncio
+        import edge_tts
+
+        edge_voice = resolve_voice_id(voice)
+        # Đảm bảo luôn dùng đúng Edge Neural voice tiếng Việt
+        if not edge_voice.startswith("vi-VN-"):
+            # Nếu voice không phải edge voice chuẩn, map theo gender
+            v_clean = voice.lower().strip()
+            mapped = VOICE_MAP.get(v_clean, v_clean)
+            prof = VOICE_PROFILES.get(mapped, {})
+            base = prof.get("base_voice", "")
+            if base.startswith("vi-VN-"):
+                edge_voice = base
+            else:
+                is_female = any(k in v_clean for k in ("nu", "female", "hoai", "ava", "emma", "chi", "khanh", "thu"))
+                edge_voice = "vi-VN-HoaiMyNeural" if is_female else "vi-VN-NamMinhNeural"
+
+        if os.path.exists(output_path):
+            try:
+                os.remove(output_path)
+            except OSError:
+                pass
+
+        temp_mp3 = output_path + ".edge.mp3"
+
+        async def _run():
+            communicate = edge_tts.Communicate(text, edge_voice, rate=rate, pitch=pitch)
+            await communicate.save(temp_mp3)
+
+        asyncio.run(_run())
+
+        if os.path.exists(temp_mp3) and os.path.getsize(temp_mp3) > 500:
+            shutil.move(temp_mp3, output_path)
+            print(f"  🎙️ [EDGE TTS]: {edge_voice} → {os.path.basename(output_path)}")
+            return verify_and_standardize_mp3(output_path, extra_filter=extra_filter)
+
+    except Exception as e:
+        print(f"  ⚠️ Edge TTS lỗi ({e})")
+        for tmp in [output_path + ".edge.mp3"]:
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+    return False
+
+
 def synthesize_gtts(text: str, output_path: str, extra_filter: str = "") -> bool:
     """Tạo audio qua Google Translate TTS (Chị Google chuẩn nguyên bản, deadpan meme kinh điển)."""
     try:
@@ -577,42 +630,12 @@ def text_to_speech(text: str, output_path: str,
     if extra_filter is None:
         extra_filter = get_voice_filter(voice) or ""
 
-    # 0. Thử ElevenLabs nếu yêu cầu giọng Adam hoặc chỉ định elevenlabs
-    v_lower = voice.lower().strip()
-    if v_lower in ["adam", "elevenlabs:adam"] or v_lower.startswith("elevenlabs:"):
-        eleven_id = "pNInz6obpgDQGcFmaJgB"  # Adam voice ID
-        if ":" in voice:
-            parts = voice.split(":", 1)
-            if len(parts) > 1 and parts[1].strip() != "adam":
-                eleven_id = parts[1].strip()
-        if synthesize_elevenlabs(cleaned, output_path, eleven_id):
-            return output_path
-
-    # 0b. Chỉ dùng gTTS nếu người dùng cố ý chỉ định gtts / legacy_gtts
-    if v_lower in ["gtts", "legacy_gtts", "robot_google"]:
-        print(f"     🤖 [LEGACY GTTS]: Đang tạo giọng Google TTS nguyên bản cho {os.path.basename(output_path)}...")
-        if synthesize_gtts(cleaned, output_path, extra_filter=extra_filter):
-            return output_path
-
-    # 1. Tầng chính: OmniVoice (k2-fsa/OmniVoice)
+    # BẮT BUỘC CHỈ DÙNG OMNIVOICE (Không fallback sang bất kỳ TTS nào khác)
+    print(f"  🎙️ [OMNIVOICE DEDICATED]: Đang sinh giọng đọc qua mô hình OmniVoice cho {os.path.basename(output_path)}...")
     if synthesize_omnivoice(cleaned, output_path, voice=voice, rate=rate, pitch=pitch, style=style, extra_filter=extra_filter):
         return output_path
 
-    # 2. Dự phòng gTTS tiếng Việt nếu OmniVoice gặp sự cố
-    print(f"     ⚠️ OmniVoice chưa sẵn sàng ({voice}), đang dùng dự phòng gTTS...")
-    if synthesize_gtts(cleaned, output_path, extra_filter=extra_filter):
-        return output_path
-
-    # 3. Fallback Windows SAPI5 offline
-    if synthesize_windows_sapi(cleaned, output_path, extra_filter=extra_filter):
-        return output_path
-
-    # 4. Fallback Tone
-    print("     ⚠️ Đang tạo audio placeholder bảo vệ quy trình không bị gián đoạn...")
-    if synthesize_fallback_tone(cleaned, output_path):
-        return output_path
-
-    raise RuntimeError(f"Không thể tạo audio hợp lệ cho: {output_path}")
+    raise RuntimeError(f"OmniVoice thất bại khi tạo audio cho: {output_path}. Đã tắt hoàn toàn fallback TTS theo yêu cầu.")
 
 
 def get_mp3_duration_ms(filepath: str) -> float:
