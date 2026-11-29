@@ -8,6 +8,7 @@ from .models import (
     CREATOR_SCHEMA_VERSION,
     CREATOR_STOP_REASONS,
     FULL_CREATOR_SCHEMA_VERSION,
+    FULL_CREATOR_STOP_REASONS,
     SUPPORTED_CREATOR_SCHEMA_VERSIONS,
     SUPPORTED_PLATFORMS,
     canonicalize_video_url,
@@ -198,6 +199,7 @@ def _build_normalized_item(
         "published_at": published_at,
         "published_at_display": published_at_display,
         "metrics_source": str(raw_item.get("metrics_source") or "").strip() or None,
+        "enrichment_level": str(raw_item.get("enrichment_level") or "").strip() or None,
         "registry_status": str(raw_item.get("registry_status") or "unknown").strip().lower(),
         "crawled_at": crawled_at_val or utc_now_iso(),
         "raw_item": raw_item,
@@ -319,16 +321,102 @@ def _parse_v1_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     request_mode = str(crawl_meta.get("mode") or "qualified_target").strip().lower()
     scope_status = str(crawl_meta.get("scope_status") or "").strip().lower() or None
     if schema_ver == FULL_CREATOR_SCHEMA_VERSION:
-        if request_mode != "full_creator":
-            raise CreatorParseError("Schema 1.2 bắt buộc crawl.mode='full_creator'.")
-        if scope_status not in ("complete", "partial"):
-            raise CreatorParseError("Schema 1.2 cần crawl.scope_status là complete hoặc partial.")
-        if stop_reason == "target_reached":
-            raise CreatorParseError("full_creator không được dừng theo target_count.")
-        if (scope_status == "complete") != (stop_reason == "profile_exhausted"):
-            raise CreatorParseError("scope_status=complete chỉ hợp lệ khi stop_reason=profile_exhausted.")
+        request_mode = str(payload.get("crawl_mode") or "").strip().lower()
+        scope_status = str(payload.get("crawl_status") or "").strip().lower()
+        if request_mode not in ("full", "incremental") or scope_status not in ("complete", "partial"):
+            raise CreatorParseError("Schema 1.2 cần crawl_mode=full|incremental và crawl_status=complete|partial ở root.")
+        if stop_reason not in FULL_CREATOR_STOP_REASONS:
+            raise CreatorParseError(f"stop_reason v1.2 không hợp lệ: {stop_reason!r}.")
+        if not stats_stop or not crawl_stop:
+            raise CreatorParseError("Schema 1.2 cần cùng stop_reason trong crawl và stats.")
+        if crawl_stop and stats_stop and crawl_stop != stats_stop:
+            raise CreatorParseError("stop_reason trong crawl và stats không khớp.")
+        if crawl_meta.get("filters") is not None:
+            raise CreatorParseError("Schema 1.2 không áp bộ lọc ở crawler; crawl.filters phải là null hoặc vắng mặt.")
+        is_checkpoint = crawl_meta.get("is_checkpoint")
+        checkpoint_seq = coerce_exact_int(crawl_meta.get("checkpoint_seq"))
+        if not isinstance(is_checkpoint, bool) or checkpoint_seq is None:
+            raise CreatorParseError("Schema 1.2 cần is_checkpoint boolean và checkpoint_seq nguyên không âm.")
+        if (is_checkpoint and checkpoint_seq == 0) or (not is_checkpoint and checkpoint_seq != 0):
+            raise CreatorParseError("Checkpoint cần seq > 0; file kết quả cuối cần seq = 0.")
+        resume = crawl_meta.get("resume")
+        if resume is not None and not isinstance(resume, dict):
+            raise CreatorParseError("crawl.resume phải là object hoặc null.")
+        if is_checkpoint and not resume:
+            raise CreatorParseError("Checkpoint v1.2 cần vị trí crawl.resume để tiếp tục.")
+        if isinstance(resume, dict):
+            for phase in ("enumeration", "enrichment"):
+                if phase in resume and not isinstance(resume[phase], dict):
+                    raise CreatorParseError(f"crawl.resume.{phase} phải là object.")
+        previous_id = crawl_meta.get("previous_crawl_id")
+        known_count = crawl_meta.get("known_video_ids_count")
+        if known_count is not None and coerce_exact_int(known_count) is None:
+            raise CreatorParseError("known_video_ids_count phải là số nguyên không âm hoặc null.")
+        if request_mode == "incremental" and not str(previous_id or "").strip():
+            raise CreatorParseError("Incremental cần crawl.previous_crawl_id.")
+        if request_mode == "incremental" and known_count is None:
+            raise CreatorParseError("Incremental cần known_video_ids_count từ registry.")
+        if request_mode == "full" and previous_id not in (None, ""):
+            raise CreatorParseError("Full crawl không có previous_crawl_id.")
+        if request_mode == "full" and stop_reason == "caught_up":
+            raise CreatorParseError("caught_up chỉ hợp lệ với incremental.")
+        if request_mode == "incremental" and stop_reason == "profile_exhausted":
+            raise CreatorParseError("profile_exhausted chỉ hợp lệ với full.")
+        if any(k in raw_stats for k in ("target_count", "qualified_count", "filter_excluded", "duplicates_in_registry")):
+            raise CreatorParseError("Schema 1.2 không chứa các bộ đếm lọc/target/dedup của v1.1.")
+        required_counts = ("listed_count", "video_count", "notes_count", "enriched_count", "enrichment_failed_count", "items_returned")
+        counts = {key: coerce_exact_int(raw_stats.get(key)) for key in required_counts}
+        if any(value is None for value in counts.values()):
+            raise CreatorParseError("Schema 1.2 thiếu bộ đếm stats nguyên không âm.")
+        failed_ids = raw_stats.get("enrichment_failed_ids")
+        if not isinstance(failed_ids, list) or any(not isinstance(x, str) or not x for x in failed_ids):
+            raise CreatorParseError("stats.enrichment_failed_ids phải là mảng video ID.")
+        if len(failed_ids) != len(set(failed_ids)) or len(failed_ids) > 100:
+            raise CreatorParseError("stats.enrichment_failed_ids trùng hoặc vượt 100.")
+        if counts["items_returned"] != len(raw_items) or counts["video_count"] < len(raw_items):
+            raise CreatorParseError("stats.items_returned/video_count không khớp items.")
+        if counts["listed_count"] != counts["video_count"] + counts["notes_count"]:
+            raise CreatorParseError("stats.listed_count phải bằng video_count + notes_count.")
+        if request_mode == "full" and counts["video_count"] != len(raw_items):
+            raise CreatorParseError("Full crawl cần video_count bằng số video trong items.")
+        if counts["enriched_count"] + counts["enrichment_failed_count"] > len(raw_items):
+            raise CreatorParseError("stats.enriched_count + enrichment_failed_count vượt items_returned.")
+        if counts["enrichment_failed_count"] < len(failed_ids):
+            raise CreatorParseError("enrichment_failed_count nhỏ hơn số ID lỗi.")
+        if counts["enrichment_failed_count"] > len(failed_ids) and not raw_stats.get("enrichment_failed_ids_truncated"):
+            raise CreatorParseError("Danh sách ID enrich lỗi thiếu nhưng không đánh dấu truncated.")
+        item_ids = [str(it.get("video_id") or "") for it in raw_items if isinstance(it, dict)]
+        if len(item_ids) != len(set(item_ids)) or any(fid not in item_ids for fid in failed_ids):
+            raise CreatorParseError("items có video ID trùng hoặc enrichment_failed_ids không nằm trong items.")
+        if invalid_excluded or notes_excluded:
+            raise CreatorParseError("Schema 1.2 chỉ cho items video hợp lệ; notes chỉ được đếm trong notes_count.")
+        for item in valid_items:
+            source = item.get("metrics_source")
+            level = item.get("enrichment_level")
+            if source not in ("grid", "video_page", "api_list", "api_detail") or level not in ("list", "detail"):
+                raise CreatorParseError("Schema 1.2 cần metrics_source và enrichment_level hợp lệ cho mỗi video.")
+            if item.get("metrics_precision") == "display_rounded" and platform == "douyin" and item.get("likes") is not None:
+                raise CreatorParseError("Douyin web rounded metric không được ghi likes chính xác.")
+        normal_end = stop_reason in ("profile_exhausted", "caught_up")
+        complete = normal_end and counts["enriched_count"] == len(raw_items) and not counts["enrichment_failed_count"] and not is_checkpoint
+        if (scope_status == "complete") != complete:
+            raise CreatorParseError("crawl_status không nhất quán với stop_reason, enrichment và checkpoint.")
+        if normal_end and not is_checkpoint and not complete:
+            raise CreatorParseError("Enrichment chưa hoàn tất cần stop_reason=enrichment_incomplete.")
+        if stop_reason == "enrichment_incomplete" and not counts["enrichment_failed_count"]:
+            raise CreatorParseError("enrichment_incomplete cần enrichment_failed_count > 0.")
+        enum_status = crawl_meta.get("enumeration_status")
+        enrich_status = crawl_meta.get("enrichment_status")
+        derived_enum = "complete" if normal_end or stop_reason == "enrichment_incomplete" else "partial"
+        derived_enrich = "partial" if counts["enrichment_failed_count"] or counts["enriched_count"] < len(raw_items) else "complete"
+        if enum_status not in (None, "complete", "partial") or enrich_status not in (None, derived_enrich):
+            raise CreatorParseError("enumeration_status/enrichment_status không khớp trạng thái crawl.")
+        if enum_status == "complete" and stop_reason not in ("profile_exhausted", "caught_up", "enrichment_incomplete", "access_blocked", "rate_limited", "error"):
+            raise CreatorParseError("enumeration_status=complete mâu thuẫn với stop_reason.")
+        derived_enum = enum_status or derived_enum
+        crawl_meta = {**crawl_meta, "enumeration_status": derived_enum, "enrichment_status": derived_enrich}
     if strict_identity:
-        if stop_reason not in CREATOR_STOP_REASONS:
+        if schema_ver != FULL_CREATOR_SCHEMA_VERSION and stop_reason not in CREATOR_STOP_REASONS:
             raise CreatorParseError(f"stop_reason không hợp lệ: {stop_reason!r}.")
         if crawl_stop and stats_stop and crawl_stop != stats_stop:
             raise CreatorParseError("stop_reason trong crawl và stats không khớp.")
@@ -345,6 +433,10 @@ def _parse_v1_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         return default
 
     listed_count = count("listed_count", "scanned_count", "grid_items_seen", default=len(raw_items))
+    if schema_ver == FULL_CREATOR_SCHEMA_VERSION:
+        request_mode_internal = "full_creator"
+    else:
+        request_mode_internal = request_mode
     return {
         "schema_version": schema_ver,
         "source_format": "muse_v1",
@@ -353,7 +445,8 @@ def _parse_v1_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         "crawl_id": crawl_id,
         "drive_folder_id": drive_folder_id,
         "stop_reason": stop_reason,
-        "mode": request_mode,
+        "mode": request_mode_internal,
+        "crawl_mode": request_mode if schema_ver == FULL_CREATOR_SCHEMA_VERSION else None,
         "scope_status": scope_status,
         "crawl": crawl_meta,
         "reference_time": (crawled_at_default if strict_identity else crawl_meta.get("crawled_at")) or payload.get("measured_at"),
@@ -366,7 +459,7 @@ def _parse_v1_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
             "scanned_count": listed_count,
             "listed_count": listed_count,
             "enriched_count": count("enriched_count"),
-            "qualified_count": count("qualified_count", "videos_kept", default=len(valid_items)),
+            "qualified_count": count("qualified_count", "videos_kept", default=None if schema_ver == FULL_CREATOR_SCHEMA_VERSION else len(valid_items)),
             "qualified_beyond_target": count("qualified_beyond_target"),
             "target_count": count("target_count"),
             "filter_excluded": count("filter_excluded", "below_filter_excluded"),
@@ -376,7 +469,12 @@ def _parse_v1_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
             },
             "duplicates_in_registry": count("duplicates_in_registry"),
             "valid_videos_count": len(valid_items),
-            "notes_excluded": max(count("notes_excluded", default=0), notes_excluded),
+            "notes_excluded": count("notes_count", default=0) if schema_ver == FULL_CREATOR_SCHEMA_VERSION else max(count("notes_excluded", default=0), notes_excluded),
+            "video_count": count("video_count"),
+            "notes_count": count("notes_count"),
+            "enrichment_failed_count": count("enrichment_failed_count"),
+            "enrichment_failed_ids": raw_stats.get("enrichment_failed_ids") if schema_ver == FULL_CREATOR_SCHEMA_VERSION else None,
+            "items_returned": count("items_returned"),
             "invalid_excluded": invalid_excluded,
             "grid_items_diagnostic": count("grid_items_seen", default=0),
             "stop_reason": stop_reason,

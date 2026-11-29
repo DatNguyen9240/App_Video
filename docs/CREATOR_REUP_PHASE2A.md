@@ -7,7 +7,7 @@ Phase 2A extends the existing Reup tab and `src/creator_reup/` package. It suppo
 ## Creator JSON
 
 - The current qualified-target contract remains Schema 1.1. Schema 1.0 remains accepted for backward compatibility.
-- Full creator requests use Schema 1.2, `crawl.mode=full_creator`, `scope_status=complete|partial`, and a matching `stop_reason` in `crawl` and `stats`.
+- Full creator requests use Schema 1.2 root `crawl_mode=full|incremental` and `crawl_status=complete|partial`. See [the authoritative data contract](CREATOR_CRAWLER_DATA_CONTRACT_V1_2.md) for checkpoints, counters and Muse handoff.
 - Full creator imports retain every valid video identity, even when the local quality filters fail or metadata is missing. Unavailable values remain null. Filter results can be recalculated later.
 - A complete profile crawl closes the request. A partial crawl remains awaiting continuation. Imports never grant reuse rights; every video starts with `pending_review`.
 - Reimport updates creator/video metadata and metrics while retaining rights decisions, production jobs, and dedup state. New IDs are added incrementally.
@@ -22,11 +22,12 @@ The queue records stage and job status in SQLite. On restart, a valid completed 
 
 ## API additions
 
-- `POST /api/creator_reup/requests` accepts `mode=qualified_target|full_creator`.
+- `POST /api/creator_reup/requests` accepts `mode=qualified_target|full_creator`; full creator also accepts `crawl_mode`, `previous_crawl_id` for incremental, and `safety_scan_cap`. Incremental exports known IDs to a private Drive registry JSON before generating the prompt.
 - `GET /api/creator_reup/videos` supports `limit`, `offset`, filter state, rights state, and production sort order.
 - `POST /api/creator_reup/run_selected` creates and starts a rights-checked production queue.
 - `GET|POST /api/creator_reup/production_queues`, `GET /api/creator_reup/production_queues/<queue_id>`, and `POST /api/creator_reup/production_queues/<queue_id>/action` expose queue status and start/pause/resume/cancel/retry controls.
 - `GET /api/creator_reup/drive`, `POST /api/creator_reup/drive/connect`, and `POST|DELETE /api/creator_reup/drive/disconnect` manage this device's Drive connection.
+- `GET /api/creator_reup/drive/input` and `POST /api/creator_reup/drive/input/connect` manage separate read-only OAuth for Creator_Crawler JSON. The Creator request's folder ID sets its sync scope; Market endpoints are not used.
 
 SQLite initializes the additive queue/product tables and columns automatically. There is no separate migration command.
 

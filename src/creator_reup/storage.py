@@ -112,6 +112,11 @@ class CreatorReupStore:
                     creator_id TEXT,
                     requested_count INTEGER NOT NULL DEFAULT 20,
                     request_mode TEXT NOT NULL DEFAULT 'qualified_target',
+                    crawl_mode TEXT,
+                    previous_crawl_id TEXT,
+                    known_video_ids_drive_file_id TEXT,
+                    known_video_ids_count INTEGER,
+                    safety_scan_cap INTEGER,
                     filters_json TEXT NOT NULL,
                     drive_folder_id TEXT,
                     prompt_text TEXT NOT NULL,
@@ -229,6 +234,11 @@ class CreatorReupStore:
             self._ensure_column(conn, "creator_videos", "secondary_video_key", "TEXT")
             self._ensure_column(conn, "creator_reup_jobs", "secondary_video_key", "TEXT")
             self._ensure_column(conn, "creator_crawl_requests", "request_mode", "TEXT NOT NULL DEFAULT 'qualified_target'")
+            self._ensure_column(conn, "creator_crawl_requests", "crawl_mode", "TEXT")
+            self._ensure_column(conn, "creator_crawl_requests", "previous_crawl_id", "TEXT")
+            self._ensure_column(conn, "creator_crawl_requests", "known_video_ids_drive_file_id", "TEXT")
+            self._ensure_column(conn, "creator_crawl_requests", "known_video_ids_count", "INTEGER")
+            self._ensure_column(conn, "creator_crawl_requests", "safety_scan_cap", "INTEGER")
             self._ensure_column(conn, "creator_reup_jobs", "production_queue_id", "TEXT")
             self._ensure_column(conn, "creator_reup_jobs", "production_stage", "TEXT NOT NULL DEFAULT 'queued'")
             self._ensure_column(conn, "creator_raw_files", "result_json", "TEXT")
@@ -397,9 +407,10 @@ class CreatorReupStore:
                 """
                 INSERT INTO creator_crawl_requests (
                     request_id, crawl_id, platform, profile_url, creator_id,
-                    requested_count, request_mode, filters_json, drive_folder_id, prompt_text,
+                    requested_count, request_mode, crawl_mode, previous_crawl_id,
+                    known_video_ids_drive_file_id, known_video_ids_count, safety_scan_cap, filters_json, drive_folder_id, prompt_text,
                     status, matched_file_count, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_muse', 0, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_muse', 0, ?, ?)
                 """,
                 (
                     request_spec["request_id"],
@@ -409,6 +420,11 @@ class CreatorReupStore:
                     request_spec.get("creator_id"),
                     int(request_spec.get("requested_count") if request_spec.get("requested_count") is not None else 20),
                     request_spec.get("mode") or "qualified_target",
+                    request_spec.get("crawl_mode"),
+                    request_spec.get("previous_crawl_id"),
+                    request_spec.get("known_video_ids_drive_file_id"),
+                    request_spec.get("known_video_ids_count"),
+                    request_spec.get("safety_scan_cap"),
                     filters_json,
                     request_spec.get("drive_folder_id"),
                     request_spec["prompt_text"],
@@ -424,7 +440,8 @@ class CreatorReupStore:
                 """SELECT r.*, (
                        SELECT f.result_json FROM creator_raw_files f
                        WHERE f.request_id = r.request_id AND f.result_json IS NOT NULL
-                       ORDER BY f.imported_at DESC, f.rowid DESC LIMIT 1
+                        ORDER BY CASE WHEN json_extract(f.result_json, '$.crawl.is_checkpoint') = 1 THEN 1 ELSE 0 END,
+                                 f.imported_at DESC, f.rowid DESC LIMIT 1
                    ) AS result_json FROM creator_crawl_requests r WHERE r.request_id = ?""",
                 (request_id,),
             ).fetchone()
@@ -436,7 +453,8 @@ class CreatorReupStore:
                 """SELECT r.*, (
                        SELECT f.result_json FROM creator_raw_files f
                        WHERE f.request_id = r.request_id AND f.result_json IS NOT NULL
-                       ORDER BY f.imported_at DESC, f.rowid DESC LIMIT 1
+                        ORDER BY CASE WHEN json_extract(f.result_json, '$.crawl.is_checkpoint') = 1 THEN 1 ELSE 0 END,
+                                 f.imported_at DESC, f.rowid DESC LIMIT 1
                    ) AS result_json FROM creator_crawl_requests r ORDER BY r.created_at DESC LIMIT ?""",
                 (max(1, min(int(limit), 200)),),
             ).fetchall()
@@ -747,6 +765,11 @@ class CreatorReupStore:
         effective_file_id = str(file_id or f"{source_kind}:{sha256[:24]}").strip()
 
         bundle = parse_creator_crawl_payload(raw_bytes)
+        if source_kind == "drive" and bundle["schema_version"] == FULL_CREATOR_SCHEMA_VERSION:
+            if not bundle.get("crawl_id") or bundle["crawl_id"] not in str(file_name):
+                raise CreatorParseError("Tên file Drive v1.2 phải chứa crawl_id đầy đủ.")
+            if bundle["crawl"].get("is_checkpoint") and not str(file_name).endswith(f"_ckpt{bundle['crawl']['checkpoint_seq']}.json"):
+                raise CreatorParseError("Tên file checkpoint v1.2 phải chứa _ckpt<seq>.json.")
         if source_kind == "drive" and bundle["source_format"] != "muse_v1":
             raise CreatorParseError(
                 "JSON discovery sample chỉ dùng để import thủ công, không tự đồng bộ từ Drive."
@@ -754,6 +777,8 @@ class CreatorReupStore:
         result_meta = {
             "schema_version": bundle["schema_version"],
             "crawl_id": bundle.get("crawl_id"),
+            "scope_status": bundle.get("scope_status"),
+            "crawl_mode": bundle.get("crawl_mode"),
             "stop_reason": bundle.get("stop_reason"),
             "crawl": bundle.get("crawl", {}),
             "stats": bundle["stats"],
@@ -843,6 +868,12 @@ class CreatorReupStore:
                         raise CreatorRequestCorrelationError("target_count trong JSON không khớp request.")
                     if bundle["schema_version"] == FULL_CREATOR_SCHEMA_VERSION and matched_req.get("request_mode") != "full_creator":
                         raise CreatorRequestCorrelationError("Chế độ full_creator trong JSON không khớp crawl request.")
+                    if bundle["schema_version"] == FULL_CREATOR_SCHEMA_VERSION and matched_req.get("crawl_mode") != bundle.get("crawl_mode"):
+                        raise CreatorRequestCorrelationError("crawl_mode trong JSON không khớp request.")
+                    if bundle["schema_version"] == FULL_CREATOR_SCHEMA_VERSION and matched_req.get("previous_crawl_id") != bundle["crawl"].get("previous_crawl_id"):
+                        raise CreatorRequestCorrelationError("previous_crawl_id trong JSON không khớp request.")
+                    if bundle["schema_version"] == FULL_CREATOR_SCHEMA_VERSION and matched_req.get("known_video_ids_count") != bundle["crawl"].get("known_video_ids_count"):
+                        raise CreatorRequestCorrelationError("known_video_ids_count trong JSON không khớp registry request.")
                     if bundle["schema_version"] == CREATOR_SCHEMA_VERSION and matched_req.get("request_mode") != "qualified_target":
                         raise CreatorRequestCorrelationError("Schema 1.1 chỉ khớp request qualified_target.")
                     if muse_crawl_id and source_kind == "drive" and matched_req.get("drive_folder_id") and (
@@ -859,6 +890,17 @@ class CreatorReupStore:
                             raise CreatorRequestCorrelationError("File Drive đã liên kết với kết quả crawl khác.")
                 else:
                     active_filter_overrides = filter_overrides
+
+                if bundle["schema_version"] == FULL_CREATOR_SCHEMA_VERSION and bundle["crawl"].get("is_checkpoint"):
+                    final = conn.execute(
+                        """SELECT 1 FROM creator_raw_files
+                           WHERE crawl_id = ? AND status = 'synced'
+                             AND json_extract(result_json, '$.crawl.is_checkpoint') = 0
+                           LIMIT 1""",
+                        (eff_crawl_id,),
+                    ).fetchone()
+                    if final:
+                        raise CreatorRequestCorrelationError("Checkpoint đến sau kết quả cuối; từ chối ghi đè dữ liệu cuối.")
 
                 for c in bundle["creators"]:
                     conn.execute(
@@ -1288,6 +1330,24 @@ class CreatorReupStore:
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT * FROM creator_videos WHERE video_key = ?", (str(video_key),)).fetchone()
             return self._row_to_video(row) if row else None
+
+    def known_video_ids_for_creator(self, platform: str, creator_id: str) -> List[str]:
+        """Export every known source ID, including videos below filters or without rights."""
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT source_video_id FROM creator_videos WHERE source_platform=? AND creator_id=? ORDER BY source_video_id",
+                (normalize_platform(platform), str(creator_id).strip()),
+            ).fetchall()
+        return [row[0] for row in rows]
+
+    def has_creator_crawl(self, platform: str, creator_id: str, crawl_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                """SELECT 1 FROM creator_raw_files f JOIN creator_crawl_requests r ON r.request_id=f.request_id
+                   WHERE f.crawl_id=? AND r.platform=? AND r.creator_id=? AND f.status='synced' LIMIT 1""",
+                (crawl_id, normalize_platform(platform), str(creator_id).strip()),
+            ).fetchone()
+        return row is not None
 
     def query_videos(
         self,

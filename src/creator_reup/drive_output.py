@@ -109,12 +109,13 @@ class WindowsCredentialStore:
 
 
 class GoogleDriveOAuth:
-    def __init__(self, store, *, opener=urllib.request.urlopen, credential_store=None, client_id=None, client_secret=None):
+    def __init__(self, store, *, opener=urllib.request.urlopen, credential_store=None, client_id=None, client_secret=None, scope=GOOGLE_DRIVE_SCOPE):
         self.store = store
         self.opener = opener
         self.credential_store = credential_store or WindowsCredentialStore()
         self.client_id = str(client_id or os.environ.get("GOOGLE_DRIVE_OAUTH_CLIENT_ID") or "").strip()
         self.client_secret = str(client_secret or os.environ.get("GOOGLE_DRIVE_OAUTH_CLIENT_SECRET") or "").strip()
+        self.scope = scope
         self._lock = threading.Lock()
         self._access_token = None
         self._access_expiry = 0.0
@@ -123,10 +124,10 @@ class GoogleDriveOAuth:
     def status(self) -> Dict[str, Any]:
         configured = bool(self.client_id)
         try:
-            connected = self.client_id and bool(self.credential_store.read())
+            connected = bool(self.client_id and self.credential_store.read())
         except DriveOutputError:
             connected = False
-        return {"configured": configured, "connected": connected, "scope": GOOGLE_DRIVE_SCOPE}
+        return {"configured": configured, "connected": connected, "scope": self.scope}
 
     def _form_post(self, url: str, fields: Dict[str, str]) -> Dict[str, Any]:
         body = urllib.parse.urlencode(fields).encode("utf-8")
@@ -195,7 +196,7 @@ class GoogleDriveOAuth:
             "client_id": self.client_id,
             "redirect_uri": redirect_uri,
             "response_type": "code",
-            "scope": GOOGLE_DRIVE_SCOPE,
+            "scope": self.scope,
             "access_type": "offline",
             "prompt": "consent",
             "state": state,
@@ -485,3 +486,38 @@ class GoogleDriveOutput:
             self.upload_artifact(job, "metadata", str(metadata_path), file_name="metadata.json", mime_type="application/json")
             self.store.mark_video_product_ready(job["job_id"], metadata)
             return self.status()
+
+    def upload_known_video_registry(self, platform: str, creator_id: str, request_id: str, video_ids) -> str:
+        """Upload one immutable JSON snapshot for an incremental Muse request."""
+        with self._lock:
+            parent = self._root_folder()
+            payload = {
+                "schema_version": "1.0", "kind": "creator_known_video_ids",
+                "platform": platform, "creator_id": creator_id, "request_id": request_id,
+                "generated_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
+                "known_video_ids": sorted(set(str(value) for value in video_ids)),
+            }
+            body_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            name = f"known_video_ids_{platform}_{creator_id}_{request_id}.json"
+            boundary = secrets.token_hex(16)
+            metadata = {"name": name, "mimeType": "application/json", "parents": [parent]}
+            body = (
+                f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".encode()
+                + json.dumps(metadata).encode() + b"\r\n"
+                + f"--{boundary}\r\nContent-Type: application/json\r\n\r\n".encode()
+                + body_json + b"\r\n"
+                + f"--{boundary}--\r\n".encode()
+            )
+            url = f"{GOOGLE_DRIVE_UPLOAD}/files?uploadType=multipart&fields=id,name,mimeType,parents,size,md5Checksum"
+            response = self._request("POST", url, body=body, headers={"Content-Type": f"multipart/related; boundary={boundary}"})
+            if response is None:
+                raise DriveOutputError("Drive không xác nhận registry JSON.")
+            with response:
+                result = json.loads(response.read().decode("utf-8"))
+            file_id = str(result.get("id") or "")
+            if not file_id:
+                raise DriveOutputError("Drive không trả registry file ID.")
+            verified = self._api_json("GET", f"/files/{urllib.parse.quote(file_id, safe='')}", query={"fields": "id,name,mimeType,parents,size,md5Checksum"})
+            if not verified or verified.get("name") != name or parent not in (verified.get("parents") or []) or str(verified.get("md5Checksum") or "").lower() != hashlib.md5(body_json).hexdigest():
+                raise DriveOutputError("Registry JSON chưa xác minh được checksum và thư mục.")
+            return file_id

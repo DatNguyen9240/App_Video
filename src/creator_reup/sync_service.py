@@ -5,37 +5,33 @@ import json
 import threading
 from typing import Any, Dict, List, Optional
 
-from market_intelligence.cloudflare_client import CloudflareBridgeClient
-
+from .drive_input import GoogleDriveCreatorInput
 from .models import SUPPORTED_CREATOR_SCHEMA_VERSIONS, is_creator_crawler_file_payload, is_market_filename, utc_now_iso
 from .parser import is_acceptance_sample
 from .storage import CreatorReupStore
 
 CREATOR_DRIVE_SYNC_BLOCKER = (
-    "Endpoint Worker hiện tại (/api/app/market/files) chỉ được phép đọc thư mục 01_Market_Data; "
-    "mọi thư mục Creator Crawler riêng nằm ngoài 01_Market_Data sẽ bị Worker từ chối (HTTP 403). "
-    "Phase 1 không mở rộng quyền API Market sang Reup — cần endpoint /api/reup/v1 riêng ở Phase 2. "
-    "Vui lòng dùng Import JSON thủ công nếu file Muse không nằm trong 01_Market_Data."
+    "Cần cấu hình CREATOR_CRAWLER_DRIVE_FOLDER_ID và kết nối Google Drive chỉ đọc "
+    "cho thư mục Creator_Crawler. Market Worker không được dùng cho dữ liệu Reup."
 )
 
 
 class CreatorDriveSyncService:
     """Syncs Creator Crawler JSON outputs from Google Drive (read-only) and manual JSON imports.
 
-    This service reuses CloudflareBridgeClient transport with its own cursor and SQLite
-    store (`CreatorReupStore`), strictly skipping Market Intelligence files so datasets stay isolated.
+    Uses a dedicated Drive read transport and CreatorReupStore; Market APIs remain isolated.
     """
 
     def __init__(
         self,
         store: CreatorReupStore,
-        client: Optional[CloudflareBridgeClient] = None,
+        client: Optional[GoogleDriveCreatorInput] = None,
         *,
         default_interval_sec: float = 30.0,
         max_list_pages: int = 20,
     ):
         self.store = store
-        self.client = client or CloudflareBridgeClient()
+        self.client = client or GoogleDriveCreatorInput(store)
         self.default_interval_sec = max(5.0, float(default_interval_sec))
         self.max_list_pages = max(1, int(max_list_pages))
         self._sync_lock = threading.Lock()
@@ -123,7 +119,7 @@ class CreatorDriveSyncService:
         )
 
     def sync_now(self, trigger_source: str = "manual_ui") -> Dict[str, Any]:
-        """List Worker-scoped files incrementally and ingest ONLY strict Muse v1 Creator JSONs."""
+        """List only the configured Creator_Crawler folder and import strict Muse JSONs."""
         with self._sync_lock:
             with self._state_lock:
                 self._is_syncing = True
@@ -142,7 +138,7 @@ class CreatorDriveSyncService:
 
             try:
                 if not self.client.is_configured():
-                    err = "Thiếu CLOUDFLARE_APP_TOKEN — chưa kết nối Cloudflare Worker để đọc Drive."
+                    err = "Chưa cấu hình Creator_Crawler Drive folder hoặc OAuth chỉ đọc."
                     self.store.set_state("last_sync_status", "unconfigured")
                     self.store.set_state("last_error", err)
                     return {
@@ -163,7 +159,7 @@ class CreatorDriveSyncService:
                 pagination_error: Optional[str] = None
 
                 for page_idx in range(self.max_list_pages):
-                    listing = self.client.list_market_files(cursor=cursor, limit=100, page_token=page_token)
+                    listing = self.client.list_creator_files(cursor=cursor, limit=100, page_token=page_token)
                     if page_idx == 0 and listing.get("scope_folder_id"):
                         scope_folder_id = str(listing.get("scope_folder_id") or "").strip() or None
                     if listing.get("status") == "partial_error" or listing.get("partial_error"):
@@ -224,7 +220,7 @@ class CreatorDriveSyncService:
                         continue
 
                     try:
-                        raw_bytes, dl_meta = self.client.download_market_file(fid)
+                        raw_bytes, dl_meta = self.client.download_creator_file(fid)
                         files_downloaded += 1
                         sha256 = hashlib.sha256(raw_bytes).hexdigest()
                         try:
@@ -292,7 +288,7 @@ class CreatorDriveSyncService:
                     "trigger_source": trigger_source,
                     "scope_folder_id": scope_folder_id,
                     "scoped_mismatch_requests": scoped_mismatch_requests,
-                    "blocker": CREATOR_DRIVE_SYNC_BLOCKER if (scoped_mismatch_requests or files_ingested == 0) else None,
+                    "blocker": CREATOR_DRIVE_SYNC_BLOCKER if scoped_mismatch_requests else None,
                     "files_checked": files_checked,
                     "files_downloaded": files_downloaded,
                     "files_ingested": files_ingested,

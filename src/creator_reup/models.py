@@ -17,6 +17,11 @@ CREATOR_STOP_REASONS = (
     "target_reached", "profile_exhausted", "scan_limit_reached",
     "access_blocked", "captcha_required", "login_required", "rate_limited",
 )
+FULL_CREATOR_STOP_REASONS = (
+    "profile_exhausted", "caught_up", "access_blocked", "captcha_required",
+    "login_required", "rate_limited", "scan_limit_reached",
+    "enrichment_incomplete", "error",
+)
 CREATOR_BLOCKED_STOP_REASONS = frozenset(CREATOR_STOP_REASONS[3:])
 SUPPORTED_PLATFORMS = ("douyin", "bilibili")
 

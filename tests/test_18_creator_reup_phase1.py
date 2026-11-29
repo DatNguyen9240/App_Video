@@ -503,13 +503,13 @@ def test_drive_sync_accepts_both_schema_versions_and_skips_acceptance(tmp_path):
         def is_configured(self):
             return True
 
-        def list_market_files(self, **kwargs):
+        def list_creator_files(self, **kwargs):
             return {"scope_folder_id": "scope", "files": [
                 {"file_id": key, "name": f"creator_crawl_{key}.json", "modified_time": "2026-11-28T12:00:00Z"}
                 for key in payloads
             ]}
 
-        def download_market_file(self, file_id):
+        def download_creator_file(self, file_id):
             return json.dumps(payloads[file_id]).encode(), {}
 
     service = CreatorDriveSyncService(store=store, client=FakeClient())
@@ -650,7 +650,7 @@ def test_drive_sync_blocker_scope_and_market_isolation(tmp_path):
         def is_configured(self):
             return True
 
-        def list_market_files(self, cursor=None, limit=100, page_token=None):
+        def list_creator_files(self, cursor=None, limit=100, page_token=None):
             return {
                 "ok": True,
                 "scope_folder_id": "1qJK7InQpioHTdrWAyMvoVrCuZYf2D-2s",
@@ -661,7 +661,7 @@ def test_drive_sync_blocker_scope_and_market_isolation(tmp_path):
                 ],
             }
 
-        def download_market_file(self, file_id):
+        def download_creator_file(self, file_id):
             if file_id == "f_disc":
                 return raw_disc.encode("utf-8"), {"modified_time": "2026-11-28T10:02:00Z"}
             raise AssertionError("Should skip market prefix without downloading")
@@ -695,7 +695,7 @@ def test_flask_security_render_lock_recheck_cancellation_and_mp4_gate(tmp_path):
     # State surfaces Drive blocker clearly
     st_json = client.get("/api/creator_reup/state").get_json()
     assert st_json["dedup_scope"] == "local_sqlite_only"
-    assert "01_Market_Data" in st_json["drive_sync_blocker"]
+    assert "Creator_Crawler" in st_json["drive_sync_blocker"]
 
     # Import two valid passed Douyin videos
     payload = _build_douyin_v1_payload(

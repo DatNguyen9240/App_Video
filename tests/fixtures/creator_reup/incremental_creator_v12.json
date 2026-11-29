@@ -1,0 +1,55 @@
+{
+  "schema_version": "1.2",
+  "request_id": "fixture_incremental",
+  "crawl_id": "ccr_20261129_110003_douyin_fixture_ab15",
+  "crawl_mode": "incremental",
+  "crawl_status": "complete",
+  "platform": "douyin",
+  "creator": {
+    "creator_id": "MS4wLjABAAAAgq8cb7cn9ByhZbmx-XQDdRTvFzmJeBBXOUO4QflP96M",
+    "creator_name": "Creator Test",
+    "profile_url": "https://www.douyin.com/user/MS4wLjABAAAAgq8cb7cn9ByhZbmx-XQDdRTvFzmJeBBXOUO4QflP96M"
+  },
+  "crawl": {
+    "crawled_at": "2026-11-29T11:00:00+08:00",
+    "method": "douyin_open_api",
+    "session": "public",
+    "is_checkpoint": false,
+    "checkpoint_seq": 0,
+    "resume": null,
+    "previous_crawl_id": "ccr_previous",
+    "known_video_ids_count": 100,
+    "filters": null,
+    "stop_reason": "caught_up"
+  },
+  "stats": {
+    "listed_count": 1,
+    "video_count": 1,
+    "notes_count": 0,
+    "enriched_count": 1,
+    "enrichment_failed_count": 0,
+    "enrichment_failed_ids": [],
+    "items_returned": 1,
+    "stop_reason": "caught_up"
+  },
+  "items": [
+    {
+      "video_id": "1000000000000000000",
+      "creator_id": "MS4wLjABAAAAgq8cb7cn9ByhZbmx-XQDdRTvFzmJeBBXOUO4QflP96M",
+      "video_url": "https://www.douyin.com/video/1000000000000000000",
+      "content_type": "video",
+      "caption": "Video 0",
+      "published_at": "2026-11-29T10:00:00+08:00",
+      "duration_seconds": 60,
+      "views": null,
+      "likes": 7000,
+      "comments": null,
+      "shares": null,
+      "thumbnail": null,
+      "metrics_source": "video_page",
+      "metrics_precision": "exact",
+      "enrichment_level": "detail",
+      "crawled_at": "2026-11-29T11:00:00+08:00"
+    }
+  ]
+}

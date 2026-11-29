@@ -1,5 +1,6 @@
 import json
 import hashlib
+import io
 import sys
 import threading
 import types
@@ -25,10 +26,93 @@ from creator_reup import (
     build_creator_crawl_prompt,
     parse_creator_crawl_payload,
 )
+from creator_reup.drive_input import GoogleDriveCreatorInput
 
 
 DOUYIN_ID = "MS4wLjABAAAAgq8cb7cn9ByhZbmx-XQDdRTvFzmJeBBXOUO4QflP96M"
 REFERENCE_TIME = "2026-11-29T12:00:00+08:00"
+
+
+def test_real_muse_v11_exports_remain_compatible(tmp_path):
+    fixtures = ROOT_DIR / "tests" / "fixtures" / "creator_reup"
+    store = CreatorReupStore(data_dir=str(tmp_path / "muse_samples"))
+    for name, expected in (
+        ("creator_crawl_douyin_cctvnews_20261128_1929.json", 10),
+        ("creator_crawl_bilibili_546195_20261128_1937.json", 5),
+    ):
+        bundle = parse_creator_crawl_payload((fixtures / name).read_text(encoding="utf-8"))
+        assert bundle["schema_version"] == "1.1"
+        assert len(bundle["items"]) == expected
+        result = store.ingest_creator_json(raw_payload=(fixtures / name).read_bytes(), file_name=name)
+        assert result["acceptance_only"] and result["valid_videos_count"] == expected
+    assert store.query_videos() == []
+
+
+def test_v12_contract_fixtures_full_partial_incremental_checkpoint():
+    fixtures = ROOT_DIR / "tests" / "fixtures" / "creator_reup"
+    for name, count, mode, status in (
+        ("full_creator_v12_100.json", 100, "full", "complete"),
+        ("partial_creator_v12.json", 2, "full", "partial"),
+        ("incremental_creator_v12.json", 1, "incremental", "complete"),
+        ("checkpoint_creator_v12.json", 2, "full", "partial"),
+    ):
+        bundle = parse_creator_crawl_payload((fixtures / name).read_text(encoding="utf-8"))
+        assert len(bundle["items"]) == count
+        assert bundle["crawl_mode"] == mode
+        assert bundle["scope_status"] == status
+
+
+def test_creator_drive_input_is_folder_scoped_and_keeps_market_separate(tmp_path):
+    store = CreatorReupStore(data_dir=str(tmp_path / "drive_input"))
+
+    class FakeOAuth:
+        def status(self):
+            return {"configured": True, "connected": True, "scope": "drive.readonly"}
+
+        def access_token(self):
+            return "fake_token"
+
+    drive = GoogleDriveCreatorInput(store, oauth=FakeOAuth(), folder_id="creator_folder_123")
+    drive._api_json = lambda _method, path, **_kwargs: (
+        {"id": "creator_folder_123", "mimeType": "application/vnd.google-apps.folder", "trashed": False}
+        if path == "/files/creator_folder_123" else
+        {"files": [
+            {"id": "c1", "name": "creator_crawl_douyin_1.json", "parents": ["creator_folder_123"]},
+            {"id": "m1", "name": "threads_trend_1.json", "parents": ["creator_folder_123"]},
+            {"id": "c2", "name": "creator_crawl_douyin_2.json", "parents": ["other_folder"]},
+        ]}
+    )
+    assert drive.is_configured()
+    assert [f["file_id"] for f in drive.list_creator_files()["files"]] == ["c1"]
+
+
+def test_incremental_registry_upload_is_private_and_verified(tmp_path):
+    store = CreatorReupStore(data_dir=str(tmp_path / "registry"))
+
+    class FakeOAuth:
+        def access_token(self):
+            return "fake_token"
+
+    drive = GoogleDriveOutput(store, FakeOAuth())
+    drive._root_folder = lambda: "private_reup_root"
+    sent = {}
+
+    def fake_request(method, url, **kwargs):
+        assert method == "POST" and "uploadType=multipart" in url
+        sent["body"] = kwargs["body"]
+        assert b"known_video_ids" in sent["body"]
+        return io.BytesIO(json.dumps({"id": "registry_file_1"}).encode())
+
+    def fake_api(_method, _path, **_kwargs):
+        media = sent["body"].split(b"Content-Type: application/json\r\n\r\n", 1)[1].split(b"\r\n--", 1)[0]
+        return {
+            "id": "registry_file_1", "name": "known_video_ids_douyin_creator_req1.json",
+            "parents": ["private_reup_root"], "md5Checksum": hashlib.md5(media).hexdigest(),
+        }
+
+    drive._request = fake_request
+    drive._api_json = fake_api
+    assert drive.upload_known_video_registry("douyin", "creator", "req1", ["2", "1", "1"]) == "registry_file_1"
 
 
 def _full_creator_payload(*, platform="douyin", count=1, request_id="", crawl_id="muse_crawl_1"):
@@ -59,12 +143,17 @@ def _full_creator_payload(*, platform="douyin", count=1, request_id="", crawl_id
             "comments": None,
             "shares": None,
             "thumbnail": None,
+            "metrics_source": "video_page" if platform == "douyin" else "api_detail",
+            "metrics_precision": "exact",
+            "enrichment_level": "detail",
             "crawled_at": "2026-11-29T11:00:00+08:00",
         })
     return {
         "schema_version": "1.2",
         "request_id": request_id or "manual_full_creator_request",
         "crawl_id": crawl_id,
+        "crawl_mode": "full",
+        "crawl_status": "complete",
         "platform": platform,
         "creator": {
             "creator_id": creator_id,
@@ -73,19 +162,24 @@ def _full_creator_payload(*, platform="douyin", count=1, request_id="", crawl_id
         },
         "crawl": {
             "crawled_at": "2026-11-29T11:00:00+08:00",
-            "method": "douyin_web_ui" if platform == "douyin" else "bilibili_web_ui",
-            "mode": "full_creator",
-            "scope_status": "complete",
-            "filters": {"apply_video_filters": False},
+            "method": "douyin_open_api" if platform == "douyin" else "bilibili_api",
+            "session": "public",
+            "is_checkpoint": False,
+            "checkpoint_seq": 0,
+            "resume": None,
+            "previous_crawl_id": None,
+            "known_video_ids_count": None,
+            "filters": None,
             "stop_reason": "profile_exhausted",
         },
         "stats": {
             "listed_count": count,
+            "video_count": count,
+            "notes_count": 0,
             "enriched_count": count,
-            "notes_excluded": 0,
-            "filter_excluded": 0,
-            "qualified_count": None,
-            "duplicates_in_registry": None,
+            "enrichment_failed_count": 0,
+            "enrichment_failed_ids": [],
+            "items_returned": count,
             "stop_reason": "profile_exhausted",
         },
         "items": items,
@@ -147,7 +241,18 @@ def test_full_creator_100_video_library_import_dedup_metrics_and_incremental(tmp
     assert preserved["matched_job_id"] == queue["items"][0]["job_id"]
     assert store.get_job(queue["items"][0]["job_id"])["status"] == "queued"
 
-    incremental = _full_creator_payload(count=1, request_id=request["request_id"], crawl_id="muse_crawl_3")
+    incremental_request = build_creator_crawl_prompt(
+        profile_url=f"https://www.douyin.com/user/{DOUYIN_ID}", mode="full_creator",
+        crawl_mode="incremental", previous_crawl_id="muse_crawl_1",
+        known_video_ids_drive_file_id="known_registry_file", known_video_ids_count=100,
+    )
+    store.create_crawl_request(incremental_request)
+    incremental = _full_creator_payload(count=1, request_id=incremental_request["request_id"], crawl_id="muse_crawl_3")
+    incremental["crawl_mode"] = "incremental"
+    incremental["crawl"]["previous_crawl_id"] = "muse_crawl_1"
+    incremental["crawl"]["known_video_ids_count"] = 100
+    incremental["crawl"]["stop_reason"] = "caught_up"
+    incremental["stats"]["stop_reason"] = "caught_up"
     incremental["items"][0]["video_id"] = "1999999999999999999"
     incremental["items"][0]["video_url"] = "https://www.douyin.com/video/1999999999999999999"
     added = store.ingest_creator_json(
@@ -161,19 +266,62 @@ def test_full_creator_partial_scope_does_not_close_request_and_schema_validation
     store = CreatorReupStore(data_dir=str(tmp_path / "partial"))
     request = _create_request(store)
     payload = _full_creator_payload(count=2, request_id=request["request_id"])
-    payload["crawl"].update({"scope_status": "partial", "stop_reason": "scan_limit_reached"})
+    payload["crawl_status"] = "partial"
+    payload["crawl"].update({"stop_reason": "scan_limit_reached"})
     payload["stats"]["stop_reason"] = "scan_limit_reached"
     result = store.ingest_creator_json(raw_payload=payload, file_name="partial.json", reference_time=REFERENCE_TIME)
     assert result["videos_inserted"] == 2
     assert store.get_crawl_request(request["request_id"])["status"] == "awaiting_muse"
-    assert store.get_crawl_request(request["request_id"])["last_result"]["crawl"]["scope_status"] == "partial"
+    assert store.get_crawl_request(request["request_id"])["last_result"]["scope_status"] == "partial"
 
     invalid = _full_creator_payload(count=1, request_id=request["request_id"], crawl_id="muse_crawl_bad")
-    invalid["crawl"]["scope_status"] = "complete"
+    invalid["crawl_status"] = "complete"
     invalid["crawl"]["stop_reason"] = "scan_limit_reached"
     invalid["stats"]["stop_reason"] = "scan_limit_reached"
     with pytest.raises(CreatorParseError):
         parse_creator_crawl_payload(invalid)
+
+
+def test_v12_checkpoint_resume_and_invalid_counters(tmp_path):
+    store = CreatorReupStore(data_dir=str(tmp_path / "checkpoint"))
+    req = _create_request(store)
+    payload = _full_creator_payload(count=2, request_id=req["request_id"])
+    payload["crawl_status"] = "partial"
+    payload["crawl"].update({
+        "is_checkpoint": True, "checkpoint_seq": 1,
+        "resume": {"last_video_id": payload["items"][-1]["video_id"], "last_cursor": "page:2"},
+        "stop_reason": "rate_limited", "enumeration_status": "partial", "enrichment_status": "complete",
+    })
+    payload["stats"]["stop_reason"] = "rate_limited"
+    store.ingest_creator_json(raw_payload=payload, file_name="checkpoint_1.json")
+    assert store.get_crawl_request(req["request_id"])["status"] == "awaiting_muse"
+    final = _full_creator_payload(count=3, request_id=req["request_id"])
+    store.ingest_creator_json(raw_payload=final, file_name="final.json")
+    assert store.get_crawl_request(req["request_id"])["status"] == "synced"
+    with pytest.raises(Exception, match="Checkpoint"):
+        store.ingest_creator_json(raw_payload=payload, file_id="late_checkpoint_file", file_name="late_checkpoint.json")
+    assert len(store.query_videos()) == 3
+
+    bad = _full_creator_payload(count=2)
+    bad["stats"]["items_returned"] = 1
+    with pytest.raises(CreatorParseError):
+        parse_creator_crawl_payload(bad)
+
+    unfinished = _full_creator_payload(count=2)
+    unfinished["crawl_status"] = "partial"
+    unfinished["crawl"]["stop_reason"] = "enrichment_incomplete"
+    unfinished["crawl"]["enumeration_status"] = "complete"
+    unfinished["crawl"]["enrichment_status"] = "partial"
+    unfinished["stats"].update({
+        "stop_reason": "enrichment_incomplete", "enriched_count": 1,
+        "enrichment_failed_count": 1, "enrichment_failed_ids": [unfinished["items"][1]["video_id"]],
+    })
+    unfinished["items"][1]["enrichment_level"] = "list"
+    assert parse_creator_crawl_payload(unfinished)["crawl"]["enrichment_status"] == "partial"
+    bad = _full_creator_payload(count=2)
+    bad["items"][1]["video_id"] = bad["items"][0]["video_id"]
+    with pytest.raises(CreatorParseError):
+        parse_creator_crawl_payload(bad)
 
 
 def test_manual_cookie_queue_pauses_for_reentry_without_persisting_secret(tmp_path):

@@ -74,7 +74,9 @@ from creator_reup import (
     CreatorDriveSyncService,
     DEFAULT_CREATOR_FILTERS,
     build_creator_crawl_prompt,
+    generate_crawl_ids,
     detect_platform_from_url,
+    parse_profile_identifier,
     sanitize_job_config,
     verify_local_mp4_output,
     CreatorProductionRunner,
@@ -149,14 +151,15 @@ def get_creator_reup_runtime(data_dir=None, client=None):
             store = CreatorReupStore(data_dir=data_dir)
             store.recover_interrupted_jobs()
             resumable_queue_ids = store.recover_production_queues()
-            cf_client = client or CloudflareBridgeClient(env_path=ENV_PATH)
+            from creator_reup.drive_input import GoogleDriveCreatorInput
+            creator_input = client or GoogleDriveCreatorInput(store)
             try:
                 poll_interval = int(os.environ.get("CREATOR_REUP_SYNC_INTERVAL_SEC", "30"))
             except ValueError:
                 poll_interval = 30
             sync_service = CreatorDriveSyncService(
                 store=store,
-                client=cf_client,
+                client=creator_input,
                 default_interval_sec=poll_interval,
             )
             drive_oauth = GoogleDriveOAuth(store)
@@ -170,7 +173,8 @@ def get_creator_reup_runtime(data_dir=None, client=None):
             production_runner.cleanup_uploaded_work_dirs()
             _creator_reup_runtime = {
                 "store": store,
-                "client": cf_client,
+                "client": creator_input,
+                "drive_input": creator_input,
                 "sync_service": sync_service,
                 "drive_oauth": drive_oauth,
                 "drive_output": drive_output,
@@ -4482,6 +4486,17 @@ HTML_TEMPLATE = """
             <span>{{ creatorCrawler.isCreatingRequest ? 'Đang tạo...' : 'Tạo Request &amp; Prompt Muse' }}</span>
           </button>
         </div>
+        <div v-if="creatorCrawler.form.mode === 'full_creator'" class="flex flex-wrap items-center gap-2 text-xs">
+          <select v-model="creatorCrawler.form.crawlMode" class="glass-input rounded-lg px-2.5 py-1.5 text-slate-200">
+            <option value="full">Toàn bộ danh sách</option>
+            <option value="incremental">Chỉ video mới</option>
+          </select>
+          <input v-if="creatorCrawler.form.crawlMode === 'incremental'" v-model="creatorCrawler.form.previousCrawlId" type="text" placeholder="previous_crawl_id đã nhập"
+            class="glass-input rounded-lg px-2.5 py-1.5 text-white min-w-[240px]">
+          <span class="text-slate-400">Safety cap:</span>
+          <input v-model.number="creatorCrawler.form.safetyScanCap" type="number" min="1" max="100000"
+            class="w-28 glass-input rounded-lg px-2.5 py-1.5 text-white">
+        </div>
 
         <!-- Toolbar: Filters Drawer Toggle, Drive Sync, Manual Import -->
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -4532,9 +4547,11 @@ HTML_TEMPLATE = """
 
         <div class="p-3 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2 text-xs">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="text-slate-300">Google Drive: <strong :class="creatorCrawler.driveOutput.connected ? 'text-emerald-300' : 'text-amber-300'">{{ creatorCrawler.driveOutput.connected ? 'Đã kết nối' : (creatorCrawler.driveOutput.configured ? 'Chưa kết nối' : 'Thiếu OAuth Client ID') }}</strong></div>
+            <div class="text-slate-300">Drive sản phẩm: <strong :class="creatorCrawler.driveOutput.connected ? 'text-emerald-300' : 'text-amber-300'">{{ creatorCrawler.driveOutput.connected ? 'Đã kết nối' : (creatorCrawler.driveOutput.configured ? 'Chưa kết nối' : 'Thiếu OAuth Client ID') }}</strong></div>
             <button v-if="!creatorCrawler.driveOutput.connected" type="button" @click="connectCreatorDrive" class="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white cursor-pointer">Kết nối Drive</button>
             <button v-else type="button" @click="disconnectCreatorDrive" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer">Ngắt kết nối</button>
+            <div class="text-slate-300">Drive JSON Creator: <strong :class="creatorCrawler.driveInput.connected && creatorCrawler.driveInput.scope_folder_id ? 'text-emerald-300' : 'text-amber-300'">{{ creatorCrawler.driveInput.connected && creatorCrawler.driveInput.scope_folder_id ? 'Đã kết nối' : 'Chưa sẵn sàng' }}</strong></div>
+            <button v-if="!creatorCrawler.driveInput.connected" type="button" @click="connectCreatorDriveInput" class="px-3 py-1.5 rounded-lg bg-cyan-700 hover:bg-cyan-600 text-white cursor-pointer">Kết nối JSON</button>
             <div class="flex items-center gap-2 text-slate-300">
               <span>Thứ tự production:</span>
               <select v-model="creatorCrawler.productionSortStrategy" class="glass-input rounded-lg px-2 py-1.5 text-[11px]">
@@ -5150,6 +5167,9 @@ HTML_TEMPLATE = """
               mode: 'qualified_target',
               profileUrl: '',
               requestedCount: 20,
+              crawlMode: 'full',
+              previousCrawlId: '',
+              safetyScanCap: 10000,
               driveFolderId: ''
             },
             filters: {
@@ -5169,6 +5189,7 @@ HTML_TEMPLATE = """
             productionQueues: [],
             productionPollTimer: null,
             driveOutput: { configured: false, connected: false },
+            driveInput: { configured: false, connected: false, scope_folder_id: null },
             hasMoreVideos: false,
             videoOffset: 0,
             showFiltersConfig: false,
@@ -5184,7 +5205,7 @@ HTML_TEMPLATE = """
             requests: [],
             profiles: [],
             videos: [],
-            driveSyncBlocker: 'Endpoint Market (/api/app/market/files) chỉ đọc 01_Market_Data; file Creator ngoài 01_Market_Data vui lòng dùng Import JSON thủ công.',
+            driveSyncBlocker: 'Cần chọn thư mục Creator_Crawler và kết nối Drive chỉ đọc để tự đồng bộ JSON.',
             jobs: [],
             selectedKeys: [],
             syncPollTimer: null
@@ -7417,8 +7438,9 @@ HTML_TEMPLATE = """
               this.creatorCrawler.jobs = data.jobs || [];
               this.creatorCrawler.productionQueues = data.production_queues || [];
               this.creatorCrawler.driveOutput = data.drive_output || this.creatorCrawler.driveOutput;
+              this.creatorCrawler.driveInput = data.drive_input || this.creatorCrawler.driveInput;
               this.creatorCrawler.isSyncing = Boolean(data.is_syncing);
-              if (data.drive_sync_blocker) this.creatorCrawler.driveSyncBlocker = data.drive_sync_blocker;
+              this.creatorCrawler.driveSyncBlocker = data.drive_sync_blocker || '';
               if (data.muse_web_url) this.creatorCrawler.museWebUrl = data.muse_web_url;
             }
           } catch (e) {}
@@ -7468,6 +7490,14 @@ HTML_TEMPLATE = """
           } catch (e) {
             this.notify('Lỗi kết nối Google Drive: ' + e, 'error');
           }
+        },
+        async connectCreatorDriveInput() {
+          try {
+            const res = await fetch('/api/creator_reup/drive/input/connect', { method: 'POST' });
+            const data = await res.json();
+            if (data.ok) this.notify('Hoàn tất cấp quyền đọc Drive trong trình duyệt vừa mở.', 'success');
+            else this.notify(data.error || 'Không kết nối được Drive JSON.', 'error');
+          } catch (e) { this.notify('Lỗi kết nối Drive JSON: ' + e, 'error'); }
         },
         async disconnectCreatorDrive() {
           try {
@@ -7525,6 +7555,9 @@ HTML_TEMPLATE = """
                 profile_url: url,
                 mode: this.creatorCrawler.form.mode || 'qualified_target',
                 requested_count: this.creatorCrawler.form.requestedCount,
+                crawl_mode: this.creatorCrawler.form.crawlMode,
+                previous_crawl_id: (this.creatorCrawler.form.previousCrawlId || '').trim() || null,
+                safety_scan_cap: this.creatorCrawler.form.safetyScanCap,
                 drive_folder_id: (this.creatorCrawler.form.driveFolderId || '').trim() || null,
                 filters: this.buildCreatorFiltersPayload()
               })
@@ -9487,11 +9520,12 @@ def api_creator_reup_state():
         "jobs": store.list_reup_jobs(limit=30),
         "production_queues": store.list_production_queues(limit=10),
         "drive_output": rt["drive_output"].status(),
+        "drive_input": rt["drive_input"].status() if rt.get("drive_input") else {},
         "production_is_running": rt["production_runner"].is_running,
         "is_syncing": rt["sync_service"].is_syncing,
-        "drive_sync_blocker": CREATOR_DRIVE_SYNC_BLOCKER,
+        "drive_sync_blocker": None if rt.get("drive_input") and rt["drive_input"].is_configured() else CREATOR_DRIVE_SYNC_BLOCKER,
         "dedup_scope": "local_sqlite_only",
-        "muse_web_url": rt["client"].get_public_config_summary().get("muse_web_url", "https://muse.ai/"),
+        "muse_web_url": os.environ.get("MUSE_WEB_URL") or "https://muse.ai/",
     })
 
 
@@ -9513,6 +9547,33 @@ def api_creator_reup_create_request():
     if mode == "full_creator":
         requested_count = 0
 
+    rt = get_creator_reup_runtime()
+    request_id = None
+    crawl_id = None
+    registry_file_id = None
+    known_count = None
+    crawl_mode = str(body.get("crawl_mode") or "full").strip().lower()
+    previous_crawl_id = str(body.get("previous_crawl_id") or "").strip() or None
+    try:
+        safety_scan_cap = int(body.get("safety_scan_cap", 10000))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "safety_scan_cap phải là số nguyên."}), 400
+    if mode == "full_creator" and (crawl_mode not in ("full", "incremental") or not 1 <= safety_scan_cap <= 100000):
+        return jsonify({"ok": False, "error": "crawl_mode hoặc safety_scan_cap không hợp lệ."}), 400
+    if mode == "full_creator" and crawl_mode == "incremental":
+        if detect_platform_from_url(profile_url) != platform:
+            return jsonify({"ok": False, "error": "Profile URL không khớp nền tảng nguồn."}), 400
+        creator_id = parse_profile_identifier(profile_url, platform).get("creator_id")
+        if not creator_id or not previous_crawl_id or not rt["store"].has_creator_crawl(platform, creator_id, previous_crawl_id):
+            return jsonify({"ok": False, "error": "Incremental cần previous_crawl_id đã nhập cho đúng creator."}), 400
+        request_id, crawl_id = generate_crawl_ids()
+        try:
+            known_ids = rt["store"].known_video_ids_for_creator(platform, creator_id)
+            known_count = len(known_ids)
+            registry_file_id = rt["drive_output"].upload_known_video_registry(platform, creator_id, request_id, known_ids)
+        except DriveOutputError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
     try:
         spec = build_creator_crawl_prompt(
             profile_url=profile_url,
@@ -9521,11 +9582,22 @@ def api_creator_reup_create_request():
             filter_overrides=body.get("filters") if isinstance(body.get("filters"), dict) else None,
             drive_folder_id=str(body.get("drive_folder_id") or "").strip() or None,
             mode=mode,
+            crawl_mode=crawl_mode,
+            previous_crawl_id=previous_crawl_id,
+            known_video_ids_drive_file_id=registry_file_id,
+            known_video_ids_count=known_count,
+            safety_scan_cap=safety_scan_cap,
+            request_id=request_id,
+            crawl_id=crawl_id,
         )
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
 
-    rt = get_creator_reup_runtime()
+    if spec.get("drive_folder_id"):
+        try:
+            rt["drive_input"].set_folder_id(spec["drive_folder_id"])
+        except DriveOutputError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
     req = rt["store"].create_crawl_request(spec)
     return jsonify({"ok": True, "request": req, "prompt_text": req["prompt_text"]})
 
@@ -9799,6 +9871,19 @@ def api_creator_reup_production_queue_action(queue_id):
 @app.route("/api/creator_reup/drive", methods=["GET"])
 def api_creator_reup_drive_status():
     return jsonify({"ok": True, "drive": get_creator_reup_runtime()["drive_output"].status()})
+
+
+@app.route("/api/creator_reup/drive/input", methods=["GET"])
+def api_creator_reup_drive_input_status():
+    return jsonify({"ok": True, "drive": get_creator_reup_runtime()["drive_input"].status()})
+
+
+@app.route("/api/creator_reup/drive/input/connect", methods=["POST"])
+def api_creator_reup_drive_input_connect():
+    try:
+        return jsonify({"ok": True, **get_creator_reup_runtime()["drive_input"].oauth.start_authorization()})
+    except DriveOutputError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
 
 
 @app.route("/api/creator_reup/drive/connect", methods=["POST"])

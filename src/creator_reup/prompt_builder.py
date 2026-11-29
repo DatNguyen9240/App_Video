@@ -35,6 +35,11 @@ def build_creator_crawl_prompt(
     request_id: Optional[str] = None,
     crawl_id: Optional[str] = None,
     mode: str = "qualified_target",
+    crawl_mode: str = "full",
+    previous_crawl_id: Optional[str] = None,
+    known_video_ids_drive_file_id: Optional[str] = None,
+    known_video_ids_count: Optional[int] = None,
+    safety_scan_cap: int = 10000,
 ) -> Dict[str, Any]:
     """Build structured Muse crawl request metadata and copy-ready prompt text."""
     clean_url = str(profile_url or "").strip()
@@ -44,6 +49,8 @@ def build_creator_crawl_prompt(
     plat = normalize_platform(platform) or detect_platform_from_url(clean_url)
     if plat not in ("douyin", "bilibili"):
         raise ValueError("Profile URL không thuộc Douyin hoặc Bilibili.")
+    if detect_platform_from_url(clean_url) != plat:
+        raise ValueError("Profile URL không khớp nền tảng nguồn đã chọn.")
 
     request_mode = str(mode or "qualified_target").strip().lower()
     if request_mode not in CREATOR_REQUEST_MODES:
@@ -87,34 +94,37 @@ def build_creator_crawl_prompt(
     plat_title = "Douyin" if plat == "douyin" else "Bilibili"
     id_hint = creator_id or "<creator_id>"
     if request_mode == "full_creator":
-        muse_filters = {
-            "min_likes": None,
-            "min_views": None,
-            "max_duration_seconds": None,
-            "published_within_days": None,
-            "old_video_exception": None,
-            "sort": "source_order",
-        }
+        crawl_mode = str(crawl_mode or "full").strip().lower()
+        if crawl_mode not in ("full", "incremental"):
+            raise ValueError("crawl_mode phải là full hoặc incremental.")
+        if not 1 <= int(safety_scan_cap) <= 100000:
+            raise ValueError("safety_scan_cap phải trong khoảng 1–100000.")
+        if crawl_mode == "incremental" and (not previous_crawl_id or not known_video_ids_drive_file_id):
+            raise ValueError("Incremental cần previous_crawl_id và Drive file ID của known_video_ids registry.")
         prompt_text = (
-            f"[MUSE CREATOR CRAWLER — FULL CREATOR — {plat_title.upper()}]\n"
+            f"[MUSE CREATOR CRAWLER v1.2 — {crawl_mode.upper()} — {plat_title.upper()}]\n"
             f"request_id: {request_id}\n"
-            "crawl_id: Muse tự sinh duy nhất cho lượt crawl này.\n"
+            "crawl_id: Muse sinh theo ccr_<YYYYMMDD>_<HHmmss>_<platform>_<creator>_<rand4>. Giữ cùng ID qua checkpoint.\n"
             f"platform: {plat}\n"
             f"profile_url: {clean_url}\n"
             f"{folder_note}\n"
-            "mode: full_creator\n"
+            f"crawl_mode: {crawl_mode}\n"
+            f"safety_scan_cap: {int(safety_scan_cap)} (tổng mục của chuỗi lượt; chạm cap là partial)\n"
+            f"previous_crawl_id: {previous_crawl_id or 'null'}\n"
+            f"known_video_ids_registry_drive_file_id: {known_video_ids_drive_file_id or 'null'}\n"
+            f"known_video_ids_count: {known_video_ids_count if known_video_ids_count is not None else 'null'}\n"
             "YÊU CẦU THU THẬP:\n"
-            "1. Liệt kê tất cả video của creator theo mọi trang mà nguồn cho phép truy cập. Tiếp tục tới khi profile hết video hoặc phải dừng do giới hạn/chặn truy cập. Không dừng theo số lượng video.\n"
-            "2. Không loại video theo views, likes, tuổi hoặc thời lượng. Giữ thứ tự nguồn. Chỉ loại mục không phải video theo định dạng nguồn và thống kê trong notes_excluded.\n"
-            "3. Thu thập metadata quan sát được: video_id, video_url canonical, caption, published_at, duration_seconds, views, likes, comments, shares, thumbnail, crawled_at. Thiếu trường nào ghi null. Không suy diễn số liệu.\n"
-            "4. Chỉ dùng phương thức truy cập hợp lệ đã thống nhất cho nền tảng. Dừng khi gặp login, CAPTCHA, rate limit hoặc access block. Không bypass.\n"
-            "5. crawl.scope_status chỉ là complete khi đã đọc hết danh sách profile. Nếu dừng giữa chừng, đặt partial. Ghi cùng stop_reason ở crawl và stats. target_reached không hợp lệ cho full_creator.\n"
+            "1. Liệt kê toàn bộ video theo thứ tự nguồn; incremental chỉ dừng khi gặp ID đã biết ở mốc cũ, không dừng ở một video ghim/cũ đơn lẻ. Không áp bộ lọc chất lượng hay target_count.\n"
+            "2. Items chỉ chứa video; bài note chỉ thống kê trong stats.notes_count. Thiếu metadata ghi null, không suy diễn.\n"
+            "3. Enrich từng video; giữ item mức list nếu enrich lỗi. Tách enumeration_status và enrichment_status.\n"
+            "4. Checkpoint sau tối đa 10 video; giữ cùng crawl_id, tăng checkpoint_seq, lưu resume.enumeration và resume.enrichment (hoặc các trường vị trí flat của Muse v1.2). Không dùng checkpoint thay kết quả cuối.\n"
+            "5. Chỉ dùng phương thức truy cập được phép. Gặp login/CAPTCHA/rate limit/access block thì dừng, không bypass.\n"
             "\nSCHEMA BẮT BUỘC:\n"
-            f"- schema_version: \"{FULL_CREATOR_SCHEMA_VERSION}\"; root gồm request_id, crawl_id (do Muse sinh), platform, creator, crawl, stats, items.\n"
-            "- crawl gồm crawled_at, method, session, mode=full_creator, scope_status, filters, stop_reason. filters phải ghi rõ không áp dụng bộ lọc loại video.\n"
-            "- stats gồm listed_count, enriched_count, notes_excluded, filter_excluded=0, qualified_count=null, duplicates_in_registry=null, stop_reason.\n"
-            "- Mỗi item có video_id, creator_id, video_url, content_type=video, caption (hoặc title tương thích), published_at, duration_seconds, views, likes, comments, shares, thumbnail, crawled_at. Mọi số không quan sát được là null.\n"
-            f"- Ghi request_id chính xác \"{request_id}\" ở root. Đặt tên file creator_crawl_{plat}_{id_hint}_<YYYYMMDD>_<HHmm>.json."
+            f"- schema_version=\"{FULL_CREATOR_SCHEMA_VERSION}\"; root: request_id, crawl_id, crawl_mode, crawl_status, platform, creator, crawl, stats, items.\n"
+            "- crawl: crawled_at, method, session, filters=null, stop_reason, is_checkpoint, checkpoint_seq (0 cho file cuối), resume, previous_crawl_id, known_video_ids_count, enumeration_status, enrichment_status.\n"
+            "- stats: listed_count, video_count, notes_count, enriched_count, enrichment_failed_count, enrichment_failed_ids, items_returned, stop_reason.\n"
+            "- Mỗi item: video_id, creator_id, video_url, content_type=video, title, thumbnail, published_at, duration_seconds, views, likes, comments, shares, favorites, metrics_precision, metrics_source, enrichment_level, crawled_at. Số làm tròn giữ display/approx riêng; số exact thiếu là null.\n"
+            f"- Giữ request_id=\"{request_id}\". Tên file gồm crawl_id đầy đủ: creator_crawl_{plat}_{id_hint}_<crawl_id>.json; checkpoint thêm _ckpt<seq>.json."
         )
         return {
             "request_id": request_id,
@@ -124,6 +134,11 @@ def build_creator_crawl_prompt(
             "creator_id": creator_id or None,
             "requested_count": 0,
             "mode": request_mode,
+            "crawl_mode": crawl_mode,
+            "previous_crawl_id": previous_crawl_id,
+            "known_video_ids_drive_file_id": known_video_ids_drive_file_id,
+            "known_video_ids_count": known_video_ids_count,
+            "safety_scan_cap": int(safety_scan_cap),
             "filters": {},
             "drive_folder_id": drive_folder_id or None,
             "prompt_text": prompt_text,
