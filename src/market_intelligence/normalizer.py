@@ -569,9 +569,12 @@ def normalize_record(
     )
 
     title = _clean_str(item.get("title") or item.get("product_name") or item.get("name"))
+    # `topic` in recent Threads exports may be the opening text itself. Keep it
+    # as source metadata and do not promote it to a fabricated category/title.
     summary_vi = _clean_str(item.get("content_summary_vi"))
     text_content = _clean_str(
         item.get("content_full_text")
+        or item.get("content_text")
         or summary_vi
         or item.get("content_summary")
         or item.get("text")
@@ -748,6 +751,9 @@ def normalize_record(
         "author_type",
         "hook_analysis",
         "viral_analysis",
+        "topic",
+        "analysis",
+        "commercial_assessment",
         "enrichment_status",
         "source_type",
         "metrics_source",

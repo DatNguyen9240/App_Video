@@ -503,9 +503,20 @@ HTML_TEMPLATE = """
             <!-- Thanh nhập chủ đề (Rộng rãi, dễ nhìn) -->
             <div class="relative flex items-center">
               <i class="fa-solid fa-magnifying-glass absolute left-4 text-slate-400 text-base"></i>
-              <input v-model="topicInput" @keyup.enter="generateScriptOnly" type="text"
+              <input v-model="topicInput" @input="marketStudioSource = null" @keyup.enter="generateScriptOnly" type="text"
                 placeholder="Nhập chủ đề muốn làm video (ví dụ: cú lừa 250 áo phông của nhóm Tân Phát xít Đức, công sở, phỏng vấn...)"
                 class="w-full glass-input rounded-xl pl-12 pr-4 py-3.5 text-sm focus:outline-none placeholder-slate-500 font-medium border border-slate-700/80 focus:border-indigo-500 transition shadow-inner">
+            </div>
+            <div v-if="marketStudioSource" class="p-3 rounded-xl border border-cyan-500/30 bg-cyan-950/20 text-xs space-y-1">
+              <div class="font-semibold text-cyan-200">Dữ liệu Threads để biên tập trong Studio</div>
+              <div class="text-slate-400">Phần phân tích được hiển thị để tham khảo khi biên tập.</div>
+              <div v-if="marketStudioSource.topic && marketStudioSource.topic !== marketStudioSource.content_text">Chủ đề nguồn: {{ marketStudioSource.topic }}</div>
+              <div v-if="marketStudioSource.content_text" class="whitespace-pre-wrap">Nội dung gốc: {{ marketStudioSource.content_text }}</div>
+              <div v-if="marketStudioSource.analysis?.viral_mechanism">Lý do viral: {{ marketStudioSource.analysis.viral_mechanism }}</div>
+              <div v-if="marketStudioSource.traffic_analysis?.hook_structure">Hook: {{ marketStudioSource.traffic_analysis.hook_structure }}</div>
+              <div v-if="marketStudioSource.traffic_analysis?.reusable_format || marketStudioSource.analysis?.content_format">Cấu trúc: {{ marketStudioSource.traffic_analysis?.reusable_format || marketStudioSource.analysis?.content_format }}</div>
+              <div v-if="marketStudioSource.analysis?.affiliate_angle">Affiliate: {{ marketStudioSource.analysis.affiliate_angle }}</div>
+              <div v-if="marketStudioSource.commercial_assessment">Đánh giá thương mại: {{ marketStudioSource.commercial_assessment }}</div>
             </div>
 
             <!-- TỰ ĐỘNG TÌM CHỦ ĐỀ THEO NGÀY (KHÔNG HARDCODE) -->
@@ -3757,7 +3768,8 @@ HTML_TEMPLATE = """
                         <span v-for="tg in item.extra_meta.theme_tags" :key="tg"
                           class="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">#{{ tg }}</span>
                       </div>
-                      <p class="text-slate-100 leading-relaxed">{{ item.summary_vi || item.text_content || '—' }}</p>
+                      <div v-if="item.extra_meta?.topic && item.extra_meta.topic !== (item.text_content || '').trim()" class="text-[10px] text-violet-300">Chủ đề nguồn: {{ item.extra_meta.topic }}</div>
+                      <p class="text-slate-100 leading-relaxed">{{ item.text_content || item.summary_vi || '—' }}</p>
                       <div v-if="item.url || item.evidence_url" class="text-[10px]">
                         <a :href="item.url || item.evidence_url" target="_blank" rel="noreferrer" class="text-sky-400 hover:underline break-all">🔗 Bằng chứng: {{ item.url || item.evidence_url }}</a>
                       </div>
@@ -3797,7 +3809,14 @@ HTML_TEMPLATE = """
                       </div>
                     </td>
                     <td class="px-3 py-3 align-top max-w-sm text-[11px] space-y-1">
-                      <template v-if="item.extra_meta?.viral_analysis">
+                      <template v-if="item.extra_meta?.analysis?.viral_mechanism || item.extra_meta?.analysis?.content_format || item.extra_meta?.analysis?.affiliate_angle || item.extra_meta?.traffic_analysis?.hook_structure || item.extra_meta?.traffic_analysis?.reusable_format || item.extra_meta?.commercial_assessment">
+                        <div v-if="item.extra_meta?.analysis?.viral_mechanism"><strong class="text-cyan-300">Lý do viral:</strong> {{ item.extra_meta.analysis.viral_mechanism }}</div>
+                        <div v-if="item.extra_meta?.traffic_analysis?.hook_structure"><strong class="text-amber-300">Hook:</strong> {{ item.extra_meta.traffic_analysis.hook_structure }}</div>
+                        <div v-if="item.extra_meta?.analysis?.content_format || item.extra_meta?.traffic_analysis?.reusable_format"><strong class="text-indigo-300">Cấu trúc:</strong> {{ item.extra_meta?.traffic_analysis?.reusable_format || item.extra_meta.analysis.content_format }}</div>
+                        <div v-if="item.extra_meta?.analysis?.affiliate_angle" class="p-1.5 rounded bg-emerald-950/60 border border-emerald-500/30 text-emerald-200"><strong>Cơ hội Affiliate:</strong> {{ item.extra_meta.analysis.affiliate_angle }}</div>
+                        <div v-if="item.extra_meta?.commercial_assessment"><strong class="text-emerald-300">Đánh giá thương mại:</strong> {{ item.extra_meta.commercial_assessment }}</div>
+                      </template>
+                      <template v-else-if="item.extra_meta?.viral_analysis">
                         <div v-if="item.extra_meta.viral_analysis.hook"><strong class="text-amber-300">Hook:</strong> {{ item.extra_meta.viral_analysis.hook }}</div>
                         <div v-if="item.extra_meta.viral_analysis.viral_reason"><strong class="text-cyan-300">Lý do viral:</strong> {{ item.extra_meta.viral_analysis.viral_reason }}</div>
                         <div v-if="item.extra_meta.viral_analysis.content_structure"><strong class="text-indigo-300">Cấu trúc:</strong> {{ item.extra_meta.viral_analysis.content_structure }}</div>
@@ -5244,6 +5263,7 @@ HTML_TEMPLATE = """
           marketSubTab: 'overview',
           shopeeAffiliateOnly: false,
           selectedMarketDetail: null,
+          marketStudioSource: null,
           isTestingConnection: false,
           marketConnectionNotice: null,
           crawlRequestForm: {
@@ -7077,9 +7097,17 @@ HTML_TEMPLATE = """
             const ok = confirm('⚠️ Dữ liệu này đang ở trạng thái needs_verification / chưa đủ bằng chứng xác minh.\\nBạn vẫn muốn nạp vào Studio để biên tập thủ công?');
             if (!ok) return;
           }
-          const text = item.summary_vi || item.title || item.text_content || '';
+          const text = item.text_content || item.summary_vi || item.title || '';
           if (text) {
             this.topicInput = text.slice(0, 220);
+            const meta = item.extra_meta || {};
+            this.marketStudioSource = {
+              content_text: item.text_content || null,
+              topic: meta.topic || null,
+              analysis: meta.analysis || meta.viral_analysis || null,
+              traffic_analysis: meta.traffic_analysis || meta.hook_analysis || null,
+              commercial_assessment: meta.commercial_assessment || null
+            };
             this.currentTab = 'studio';
             this.notify(isUnverified ? '⚠️ Đã nạp dữ liệu chưa xác minh vào Studio (cần kiểm chứng lại).' : '🎬 Đã nạp dữ liệu Market Intelligence vào Studio!', isUnverified ? 'warning' : 'success');
           }
