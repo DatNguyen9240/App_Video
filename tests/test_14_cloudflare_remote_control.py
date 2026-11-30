@@ -36,13 +36,14 @@ from market_intelligence import (
     RemoteCommandPoller,
     mask_secret,
 )
+from market_intelligence.cloudflare_client import MissingAppScopeError
 from market_intelligence.normalizer import is_archive_path
 
 
 class MockCloudflareTransportClient(CloudflareBridgeClient):
     """In-memory mock mimicking Worker V2 endpoints + D1 queue for deterministic local tests."""
 
-    def __init__(self, api_token: str = "test-secret-token-1234567890"):
+    def __init__(self, api_token: str = "test-secret-token-1234567890", client_id: str = "test-client"):
         self.mock_files = {}
         self.mock_commands = []
         self.mock_heartbeats = []
@@ -56,7 +57,7 @@ class MockCloudflareTransportClient(CloudflareBridgeClient):
         super().__init__(
             worker_url="https://app-video-scheduler.doctortphat.workers.dev",
             api_token=api_token,
-            client_id="test-client",
+            client_id=client_id,
         )
 
     def reload_config(self):
@@ -284,6 +285,32 @@ class TestCloudflareSyncAndRemoteControl(unittest.TestCase):
         self.assertEqual(res["status"], "failed")
         self.assertTrue(res.get("unconfigured"))
 
+    def test_remote_poller_pauses_remote_control_after_missing_scope(self):
+        heartbeat_calls = []
+        claim_calls = []
+
+        def denied_heartbeat(payload):
+            heartbeat_calls.append(payload)
+            raise MissingAppScopeError("remote_control", "heartbeat")
+
+        def denied_claim(lease_seconds=120):
+            claim_calls.append(lease_seconds)
+            raise MissingAppScopeError("remote_control", "claim_next_command")
+
+        self.client.send_heartbeat = denied_heartbeat
+        self.client.claim_next_command = denied_claim
+
+        self.assertFalse(self.poller.send_heartbeat_once())
+        self.assertFalse(self.poller.get_status()["remote_control_available"])
+        self.assertIsNone(self.poller.poll_once())
+        self.assertFalse(self.poller.send_heartbeat_once())
+        self.assertEqual(len(heartbeat_calls), 1)
+        self.assertEqual(claim_calls, [])
+        self.assertIn("remote_control", self.poller.get_status()["last_poll_error"])
+
+        self.poller.reset_remote_control_scope_state()
+        self.assertTrue(self.poller.get_status()["remote_control_available"])
+
     def test_incremental_sync_and_single_flight_lock(self):
         """Incremental sync downloads only new files and single-flight lock prevents duplicate work."""
         self.client.add_drive_file("f_poc2", "threads_crawl_poc_002.json", self.poc2_bytes, "2026-11-26T03:15:20Z", "md5_a")
@@ -318,6 +345,38 @@ class TestCloudflareSyncAndRemoteControl(unittest.TestCase):
         deadline = time.monotonic() + 3.0
         while self.sync_service.is_syncing and time.monotonic() < deadline:
             time.sleep(0.05)
+
+    def test_two_market_read_clients_sync_to_independent_local_stores(self):
+        client_a = MockCloudflareTransportClient(api_token="market-read-laptop-a", client_id="laptop-a")
+        client_b = MockCloudflareTransportClient(api_token="market-read-laptop-b", client_id="laptop-b")
+        client_a.add_drive_file("shared-drive-file", "threads_crawl_poc_002.json", self.poc2_bytes, "2026-11-26T03:15:20Z", "shared-md5")
+        client_b.add_drive_file("shared-drive-file", "threads_crawl_poc_002.json", self.poc2_bytes, "2026-11-26T03:15:20Z", "shared-md5")
+        store_a = MarketIntelligenceStore(data_dir=os.path.join(self.tmp_dir.name, "laptop-a"))
+        store_b = MarketIntelligenceStore(data_dir=os.path.join(self.tmp_dir.name, "laptop-b"))
+        sync_a = MarketSyncService(store_a, client_a, default_interval_sec=300)
+        sync_b = MarketSyncService(store_b, client_b, default_interval_sec=300)
+        try:
+            result_a = sync_a.sync_now(trigger_source="cloudflare_onboarding")
+            result_b = sync_b.sync_now(trigger_source="cloudflare_onboarding")
+
+            self.assertEqual(result_a["status"], "completed")
+            self.assertEqual(result_b["status"], "completed")
+            self.assertEqual(result_a["records_inserted"], 10)
+            self.assertEqual(result_b["records_inserted"], 10)
+            self.assertEqual(store_a.get_stats()["total_items"], 10)
+            self.assertEqual(store_b.get_stats()["total_items"], 10)
+            self.assertEqual(store_a.list_raw_files(limit=10)[0]["status"], "synced")
+            self.assertEqual(store_b.list_raw_files(limit=10)[0]["status"], "synced")
+            self.assertNotEqual(client_a.client_id, client_b.client_id)
+
+            result_b_repeat = sync_b.sync_now(trigger_source="manual_ui")
+            self.assertEqual(result_b_repeat["files_downloaded"], 0)
+            self.assertEqual(store_a.get_stats()["total_items"], 10)
+        finally:
+            sync_a.stop(timeout=1.0)
+            sync_b.stop(timeout=1.0)
+            store_a.close()
+            store_b.close()
 
     def test_telegram_offline_queue_exactly_once_and_allowlist(self):
         """Offline queued command runs once when online; network ack drop retries without re-executing; arbitrary commands rejected."""

@@ -7,10 +7,15 @@ Account keys locally and never logs raw secrets.
 """
 
 import os
+import getpass
+import re
+import socket
 import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 import requests
+
+from . import windows_credentials
 
 
 DEFAULT_WORKER_URL = "https://app-video-scheduler.doctortphat.workers.dev"
@@ -20,6 +25,14 @@ DEFAULT_MUSE_WEB_URL = "https://muse.ai/"
 
 class StaleClaimConflictError(RuntimeError):
     """Raised when the Worker rejects completion due to stale claim ownership, attempt, or expired lease (HTTP 409)."""
+
+
+class MissingAppScopeError(RuntimeError):
+    """Raised when the Worker explicitly rejects a request for a missing App_Video scope."""
+
+    def __init__(self, required_scope: str, operation: str):
+        self.required_scope = required_scope
+        super().__init__(f"{operation} requires the {required_scope} scope")
 
 
 def mask_secret(value: Optional[str]) -> str:
@@ -47,6 +60,49 @@ def _read_env_file_vars(env_path: str) -> Dict[str, str]:
     except OSError:
         pass
     return out
+
+
+def _legacy_admin_token_and_source(env_path: Optional[str] = None) -> Tuple[str, str]:
+    """Resolve the separate admin credential before the legacy environment fallback."""
+    if env_path is None:
+        base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        env_path = os.path.join(base_dir, ".env")
+    try:
+        managed = windows_credentials.read_legacy_admin_credentials() or {}
+    except Exception:
+        managed = {}
+    managed_token = str(managed.get("api_token") or "").strip()
+    if managed_token:
+        return managed_token, "windows_credential_manager"
+    process_token = str(os.environ.get("APP_VIDEO_API_TOKEN") or "").strip()
+    if process_token:
+        return process_token, "environment"
+    env_vars = _read_env_file_vars(env_path)
+    file_token = str(env_vars.get("APP_VIDEO_API_TOKEN") or "").strip()
+    return (file_token, "env_file") if file_token else ("", "unconfigured")
+
+
+def read_legacy_admin_token(env_path: Optional[str] = None) -> str:
+    """Read the admin token without using member or CLOUDFLARE_APP_TOKEN credentials."""
+    return _legacy_admin_token_and_source(env_path)[0]
+
+
+def legacy_admin_credential_status(env_path: Optional[str] = None) -> Dict[str, Any]:
+    """Return configuration state for the UI without exposing the token."""
+    token, source = _legacy_admin_token_and_source(env_path)
+    return {
+        "configured": bool(token),
+        "source": source,
+        "managed_credential_configured": source == "windows_credential_manager",
+        "credential_store_available": windows_credentials.is_available(),
+    }
+
+
+def _default_client_id() -> str:
+    """Give each local Windows user/device a stable Worker claim identity."""
+    user = re.sub(r"[^A-Za-z0-9_-]+", "-", getpass.getuser()).strip("-") or "user"
+    host = re.sub(r"[^A-Za-z0-9_-]+", "-", socket.gethostname()).strip("-") or "device"
+    return f"app-video-{user}-{host}"[:64]
 
 
 class CloudflareBridgeClient:
@@ -90,29 +146,45 @@ class CloudflareBridgeClient:
     def reload_config(self):
         with self._cfg_lock:
             env_vars = _read_env_file_vars(self.env_path)
+            try:
+                managed_credentials = windows_credentials.read_cloudflare_credentials() or {}
+            except Exception:
+                managed_credentials = {}
             self.worker_url = (
                 self._explicit_url
+                or managed_credentials.get("worker_url")
                 or os.environ.get("CLOUDFLARE_WORKER_URL")
                 or env_vars.get("CLOUDFLARE_WORKER_URL")
                 or DEFAULT_WORKER_URL
             ).rstrip("/")
-            self.api_token = (
-                self._explicit_token
-                if self._explicit_token is not None
-                else (
-                    os.environ.get("CLOUDFLARE_APP_TOKEN")
-                    or env_vars.get("CLOUDFLARE_APP_TOKEN")
-                    or os.environ.get("APP_VIDEO_API_TOKEN")
-                    or env_vars.get("APP_VIDEO_API_TOKEN")
-                    or ""
-                )
+            legacy_token = (
+                os.environ.get("CLOUDFLARE_APP_TOKEN")
+                or env_vars.get("CLOUDFLARE_APP_TOKEN")
+                or os.environ.get("APP_VIDEO_API_TOKEN")
+                or env_vars.get("APP_VIDEO_API_TOKEN")
+                or ""
             ).strip()
-            self.client_id = (
+            if self._explicit_token is not None:
+                self.api_token = str(self._explicit_token).strip()
+                self.api_token_source = "explicit"
+            elif managed_credentials.get("api_token"):
+                self.api_token = str(managed_credentials["api_token"]).strip()
+                self.api_token_source = "windows_credential_manager"
+            else:
+                self.api_token = legacy_token
+                if os.environ.get("CLOUDFLARE_APP_TOKEN") or os.environ.get("APP_VIDEO_API_TOKEN"):
+                    self.api_token_source = "environment"
+                elif env_vars.get("CLOUDFLARE_APP_TOKEN") or env_vars.get("APP_VIDEO_API_TOKEN"):
+                    self.api_token_source = "env_file"
+                else:
+                    self.api_token_source = "unconfigured"
+            configured_client_id = (
                 self._explicit_client_id
                 or os.environ.get("CLOUDFLARE_CLIENT_ID")
                 or env_vars.get("CLOUDFLARE_CLIENT_ID")
-                or DEFAULT_CLIENT_ID
+                or ""
             ).strip()
+            self.client_id = configured_client_id if configured_client_id and configured_client_id != DEFAULT_CLIENT_ID else _default_client_id()
             raw_muse_url = (
                 os.environ.get("MUSE_WEB_URL")
                 or env_vars.get("MUSE_WEB_URL")
@@ -133,8 +205,22 @@ class CloudflareBridgeClient:
                 "client_id": self.client_id,
                 "token_configured": bool(self.api_token),
                 "token_masked": mask_secret(self.api_token),
+                "auth_source": getattr(self, "api_token_source", "unconfigured"),
+                "managed_credential_configured": getattr(self, "api_token_source", "") == "windows_credential_manager",
+                "credential_store_available": windows_credentials.is_available(),
                 "muse_web_url": getattr(self, "muse_web_url", DEFAULT_MUSE_WEB_URL),
             }
+
+    def save_device_credentials(self, worker_url: str, api_token: str) -> None:
+        windows_credentials.save_cloudflare_credentials(worker_url, api_token)
+        self._explicit_url = None
+        self._explicit_token = None
+        self.reload_config()
+
+    def remove_device_credentials(self) -> bool:
+        removed = windows_credentials.delete_cloudflare_credentials()
+        self.reload_config()
+        return removed
 
     def _headers(self) -> Dict[str, str]:
         with self._cfg_lock:
@@ -144,6 +230,28 @@ class CloudflareBridgeClient:
                 "Accept": "application/json",
                 "User-Agent": "AppVideo-BridgeClient/2.4",
             }
+
+    @staticmethod
+    def _safe_worker_error(resp: requests.Response, operation: str) -> str:
+        try:
+            body = resp.json()
+            detail = str(body.get("error") or "").strip() if isinstance(body, dict) else ""
+        except Exception:
+            detail = ""
+        suffix = f" ({detail[:200]})" if detail else ""
+        return f"{operation} failed: HTTP {resp.status_code}{suffix}"
+
+    @staticmethod
+    def _raise_missing_scope(resp: requests.Response, operation: str) -> None:
+        if resp.status_code != 403:
+            return
+        try:
+            body = resp.json()
+        except Exception:
+            return
+        required_scope = str(body.get("required_scope") or "").strip() if isinstance(body, dict) else ""
+        if required_scope:
+            raise MissingAppScopeError(required_scope, operation)
 
     def _request_with_retry(
         self,
@@ -158,7 +266,7 @@ class CloudflareBridgeClient:
     ) -> requests.Response:
         with self._cfg_lock:
             if not (self.worker_url and self.api_token):
-                raise RuntimeError("Missing CLOUDFLARE_APP_TOKEN (unconfigured)")
+                raise RuntimeError("Missing Cloudflare app credential (unconfigured)")
             url = f"{self.worker_url}{path}"
             headers = {
                 "Authorization": f"Bearer {self.api_token}",
@@ -202,8 +310,10 @@ class CloudflareBridgeClient:
             return {
                 "configured": False,
                 "connected": False,
+                "authenticated": False,
+                "market_read": False,
                 "status": "unconfigured",
-                "error": "Thiếu CLOUDFLARE_APP_TOKEN trong .env hoặc biến môi trường.",
+                "error": "Thiếu credential Cloudflare trong Windows Credential Manager, .env hoặc biến môi trường; hãy thiết lập kết nối trong App_Video.",
             }
         try:
             resp = self._request_with_retry("GET", "/api/app/health", max_attempts=2)
@@ -211,34 +321,157 @@ class CloudflareBridgeClient:
                 return {
                     "configured": True,
                     "connected": False,
+                    "authenticated": False,
+                    "market_read": False,
                     "status": "auth_failed",
                     "status_code": resp.status_code,
                     "error": f"Xác thực Bearer token thất bại (HTTP {resp.status_code}).",
                 }
             if not resp.ok:
+                try:
+                    body = resp.json()
+                    worker_error = str(body.get("error") or "").strip() if isinstance(body, dict) else ""
+                except Exception:
+                    worker_error = ""
                 return {
                     "configured": True,
                     "connected": False,
+                    "authenticated": False,
+                    "market_read": False,
                     "status": "error",
                     "status_code": resp.status_code,
-                    "error": f"Worker trả về HTTP {resp.status_code}.",
+                    "error": f"Worker trả về HTTP {resp.status_code}" + (f": {worker_error[:200]}" if worker_error else "."),
                 }
             data = resp.json()
-            return {
-                "configured": True,
-                "connected": bool(data.get("ok", True)),
-                "status": "connected" if data.get("ok", True) else "degraded",
-                "status_code": resp.status_code,
-                "health": data,
-                "error": None,
-            }
+            healthy = bool(data.get("ok", True))
         except Exception as exc:
             return {
                 "configured": True,
                 "connected": False,
+                "authenticated": False,
                 "status": "unreachable",
                 "error": str(exc),
             }
+
+        try:
+            market_resp = self._request_with_retry(
+                "GET",
+                "/api/app/market/files",
+                params={"limit": 1, "max_pages": 1},
+                max_attempts=1,
+            )
+        except Exception as exc:
+            return {
+                "configured": True,
+                "connected": False,
+                "authenticated": True,
+                "market_read": False,
+                "status": "market_read_error",
+                "status_code": None,
+                "health": data,
+                "error": f"Không thể kiểm tra quyền đọc Market: {type(exc).__name__}.",
+            }
+
+        if market_resp.status_code == 401:
+            return {
+                "configured": True,
+                "connected": False,
+                "authenticated": False,
+                "market_read": False,
+                "status": "auth_failed",
+                "status_code": market_resp.status_code,
+                "health": data,
+                "error": "Xác thực Bearer token thất bại (HTTP 401).",
+            }
+        if market_resp.status_code == 403:
+            try:
+                market_error = market_resp.json()
+            except Exception:
+                market_error = {}
+            required_scope = market_error.get("required_scope") if isinstance(market_error, dict) else None
+            if required_scope == "market_read":
+                return {
+                    "configured": True,
+                    "connected": False,
+                    "authenticated": True,
+                    "market_read": False,
+                    "status": "missing_market_read",
+                    "status_code": market_resp.status_code,
+                    "health": data,
+                    "error": "Credential không có quyền đọc Market.",
+                }
+
+        if not market_resp.ok:
+            try:
+                market_error = market_resp.json()
+                worker_error = str(market_error.get("error") or "").strip() if isinstance(market_error, dict) else ""
+            except Exception:
+                worker_error = ""
+            return {
+                "configured": True,
+                "connected": False,
+                "authenticated": True,
+                "market_read": False,
+                "status": "market_read_error",
+                "status_code": market_resp.status_code,
+                "health": data,
+                "error": f"Worker không xác nhận được quyền đọc Market (HTTP {market_resp.status_code})" + (f": {worker_error[:200]}" if worker_error else "."),
+            }
+
+        try:
+            market_data = market_resp.json()
+        except Exception:
+            market_data = None
+        if not isinstance(market_data, dict) or not market_data.get("ok", True):
+            return {
+                "configured": True,
+                "connected": False,
+                "authenticated": True,
+                "market_read": False,
+                "status": "market_read_error",
+                "status_code": market_resp.status_code,
+                "health": data,
+                "error": "Worker không xác nhận được quyền đọc Market.",
+            }
+
+        return {
+            "configured": True,
+            "connected": healthy,
+            "authenticated": True,
+            "market_read": True,
+            "status": "connected" if healthy else "degraded",
+            "status_code": market_resp.status_code,
+            "health": data,
+            "error": None if healthy else "Worker đã xác thực credential và đọc được Market, nhưng D1 hoặc Drive health đang degraded.",
+        }
+
+    def create_member_credential(self, member_id: str, label: str = "", scopes: Optional[list] = None) -> Dict[str, Any]:
+        resp = self._request_with_retry(
+            "POST",
+            "/api/app/member-credentials",
+            json_body={"member_id": member_id, "label": label, "scopes": scopes},
+            max_attempts=1,
+        )
+        if not resp.ok:
+            raise RuntimeError(self._safe_worker_error(resp, "create_member_credential"))
+        return resp.json()
+
+    def list_member_credentials(self) -> Dict[str, Any]:
+        resp = self._request_with_retry("GET", "/api/app/member-credentials", max_attempts=1)
+        if not resp.ok:
+            raise RuntimeError(self._safe_worker_error(resp, "list_member_credentials"))
+        return resp.json()
+
+    def revoke_member_credential(self, credential_id: str) -> Dict[str, Any]:
+        resp = self._request_with_retry(
+            "POST",
+            f"/api/app/member-credentials/{credential_id}/revoke",
+            json_body={},
+            max_attempts=1,
+        )
+        if not resp.ok:
+            raise RuntimeError(self._safe_worker_error(resp, "revoke_member_credential"))
+        return resp.json()
 
     def list_market_files(
         self,
@@ -281,6 +514,7 @@ class CloudflareBridgeClient:
             timeout_override=self.heartbeat_timeout_sec,
         )
         if not resp.ok:
+            self._raise_missing_scope(resp, "heartbeat")
             raise RuntimeError(f"heartbeat failed: HTTP {resp.status_code}")
         return resp.json()
 
@@ -292,6 +526,7 @@ class CloudflareBridgeClient:
             max_attempts=2,
         )
         if not resp.ok:
+            self._raise_missing_scope(resp, "claim_next_command")
             raise RuntimeError(f"claim_next_command failed: HTTP {resp.status_code}")
         data = resp.json()
         return data.get("command")
@@ -324,6 +559,7 @@ class CloudflareBridgeClient:
         if resp.status_code == 409:
             raise StaleClaimConflictError(f"complete_command rejected as stale claim (HTTP 409): {resp.text[:200]}")
         if not resp.ok:
+            self._raise_missing_scope(resp, "complete_command")
             raise RuntimeError(f"complete_command failed: HTTP {resp.status_code}")
         return resp.json()
 
