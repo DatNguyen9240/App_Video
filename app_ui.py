@@ -63,7 +63,8 @@ from market_intelligence import (
     MarketSyncService,
     RemoteCommandPoller,
 )
-from market_intelligence.cloudflare_client import DEFAULT_WORKER_URL, read_legacy_admin_token
+from market_intelligence import windows_credentials
+from market_intelligence.cloudflare_client import DEFAULT_WORKER_URL, legacy_admin_credential_status, read_legacy_admin_token
 from market_intelligence.crawl_strategy import (
     THREADS_CRAWL_MODES,
     THREADS_TOPIC_PRESETS,
@@ -2648,7 +2649,22 @@ HTML_TEMPLATE = """
         <div v-if="showCloudflareCredentialAdmin" class="p-4 rounded-xl border border-amber-500/30 bg-amber-950/15 space-y-3">
           <div>
             <div class="text-sm font-bold text-amber-200">Quản lý credential thành viên</div>
-            <div class="text-[11px] text-slate-400 mt-1">Chỉ credential quản trị cũ (APP_VIDEO_API_TOKEN) được phép cấp hoặc thu hồi. Token mới chỉ hiện một lần; lưu vào kênh quản lý mật khẩu an toàn để cấp đúng thành viên.</div>
+            <div class="text-[11px] text-slate-400 mt-1">Lưu Legacy Admin Token (APP_VIDEO_API_TOKEN) trên máy này để cấp hoặc thu hồi credential thành viên. Token thành viên mới chỉ hiện một lần.</div>
+          </div>
+          <div class="p-3 rounded-lg bg-slate-950/60 border border-amber-500/20 space-y-2">
+            <div class="text-[11px] text-slate-300">
+              Admin token: {{ cloudflareAdminCredentialStatus?.source === 'windows_credential_manager' ? 'Đã lưu an toàn trên máy' : cloudflareAdminCredentialStatus?.source === 'environment' ? 'Đang dùng biến môi trường' : cloudflareAdminCredentialStatus?.source === 'env_file' ? 'Đang dùng .env' : 'Chưa cấu hình' }}
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <input v-model="cloudflareAdminTokenInput" :type="showCloudflareAdminToken ? 'text' : 'password'" autocomplete="new-password" spellcheck="false"
+                placeholder="Nhập Legacy Admin Token" class="flex-1 min-w-48 bg-slate-950/80 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 font-mono focus:border-amber-400 focus:outline-none">
+              <button @click="showCloudflareAdminToken = !showCloudflareAdminToken" type="button" class="px-3 py-2 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 text-white">{{ showCloudflareAdminToken ? 'Ẩn' : 'Hiện' }}</button>
+              <button @click="saveCloudflareAdminCredential" :disabled="isSavingCloudflareAdminCredential || !cloudflareAdminTokenInput"
+                class="px-3 py-2 rounded-lg text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white disabled:opacity-50">{{ isSavingCloudflareAdminCredential ? 'Đang kiểm tra...' : 'Kiểm tra rồi lưu / cập nhật' }}</button>
+              <button v-if="cloudflareAdminCredentialStatus?.managed_credential_configured" @click="deleteCloudflareAdminCredential"
+                class="px-3 py-2 rounded-lg text-xs bg-rose-950/50 border border-rose-500/30 text-rose-200 hover:bg-rose-900/60">Xóa token đã lưu</button>
+            </div>
+            <div class="text-[10px] text-slate-500">Token đã lưu không được đọc lại vào giao diện. Ô nhập mặc định được ẩn.</div>
           </div>
           <div class="grid grid-cols-1 md:grid-cols-[1fr_1fr_auto] gap-2">
             <input v-model.trim="cloudflareMemberId" maxlength="120" placeholder="ID thành viên (ví dụ: email hoặc username)"
@@ -5365,6 +5381,10 @@ HTML_TEMPLATE = """
           showCloudflareCredentialAdmin: false,
           isLoadingCloudflareCredentials: false,
           isCreatingCloudflareCredential: false,
+          isSavingCloudflareAdminCredential: false,
+          cloudflareAdminTokenInput: '',
+          showCloudflareAdminToken: false,
+          cloudflareAdminCredentialStatus: null,
           cloudflareMemberId: '',
           cloudflareMemberLabel: '',
           cloudflareScopeChoices: [
@@ -7255,7 +7275,60 @@ HTML_TEMPLATE = """
         },
         async toggleCloudflareCredentialAdmin() {
           this.showCloudflareCredentialAdmin = !this.showCloudflareCredentialAdmin;
-          if (this.showCloudflareCredentialAdmin) await this.loadCloudflareMemberCredentials();
+          if (!this.showCloudflareCredentialAdmin) {
+            this.cloudflareAdminTokenInput = '';
+            this.showCloudflareAdminToken = false;
+            return;
+          }
+          await this.loadCloudflareAdminCredentialStatus();
+          if (this.cloudflareAdminCredentialStatus?.configured) await this.loadCloudflareMemberCredentials();
+        },
+        async loadCloudflareAdminCredentialStatus() {
+          try {
+            const res = await fetch('/api/market/admin-credential');
+            const data = await res.json();
+            if (!res.ok || !data.success) throw new Error(data.error || 'Không đọc được trạng thái admin token.');
+            this.cloudflareAdminCredentialStatus = data.credential;
+          } catch (e) {
+            this.cloudflareCredentialAdminError = String(e.message || e);
+          }
+        },
+        async saveCloudflareAdminCredential() {
+          this.isSavingCloudflareAdminCredential = true;
+          this.cloudflareCredentialAdminError = '';
+          try {
+            const res = await fetch('/api/market/admin-credential', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ api_token: this.cloudflareAdminTokenInput })
+            });
+            const data = await res.json();
+            if (!res.ok || !data.success) throw new Error(data.error || 'Không lưu được admin token.');
+            this.cloudflareAdminTokenInput = '';
+            this.showCloudflareAdminToken = false;
+            this.cloudflareAdminCredentialStatus = data.credential;
+            await this.loadCloudflareMemberCredentials();
+          } catch (e) {
+            this.cloudflareCredentialAdminError = String(e.message || e);
+          } finally {
+            this.isSavingCloudflareAdminCredential = false;
+          }
+        },
+        async deleteCloudflareAdminCredential() {
+          if (!confirm('Xóa Legacy Admin Token đã lưu trên máy này?')) return;
+          this.cloudflareCredentialAdminError = '';
+          try {
+            const res = await fetch('/api/market/admin-credential', { method: 'DELETE' });
+            const data = await res.json();
+            if (!res.ok || !data.success) throw new Error(data.error || 'Không xóa được admin token.');
+            this.cloudflareAdminTokenInput = '';
+            this.showCloudflareAdminToken = false;
+            this.cloudflareAdminCredentialStatus = data.credential;
+            this.cloudflareMemberCredentials = [];
+            if (data.credential?.configured) await this.loadCloudflareMemberCredentials();
+          } catch (e) {
+            this.cloudflareCredentialAdminError = String(e.message || e);
+          }
         },
         async loadCloudflareMemberCredentials() {
           this.isLoadingCloudflareCredentials = true;
@@ -9085,7 +9158,7 @@ def _legacy_admin_worker_client():
     """Build a separate Worker client for privileged member-credential management."""
     admin_token = read_legacy_admin_token(ENV_PATH)
     if not admin_token:
-        raise RuntimeError("Thiếu Legacy Admin Token (APP_VIDEO_API_TOKEN) trong biến môi trường hoặc .env.")
+        raise RuntimeError("Thiếu Legacy Admin Token (APP_VIDEO_API_TOKEN) trong Credential Manager, biến môi trường hoặc .env.")
     runtime_client = get_market_runtime()["client"]
     return CloudflareBridgeClient(
         worker_url=str(getattr(runtime_client, "worker_url", "") or DEFAULT_WORKER_URL),
@@ -9210,6 +9283,40 @@ def api_market_disconnect():
         "configured_from_legacy": summary.get("token_configured", False),
         "cloudflare": summary,
     })
+
+
+@app.route("/api/market/admin-credential", methods=["GET", "PUT", "DELETE"])
+def api_market_admin_credential():
+    if not _is_local_market_onboarding_request():
+        return jsonify({"success": False, "error": "Credential administration is limited to the local App_Video UI."}), 403
+    if request.method == "GET":
+        return jsonify({"success": True, "credential": legacy_admin_credential_status(ENV_PATH)})
+    if not windows_credentials.is_available():
+        return jsonify({"success": False, "error": "Windows Credential Manager chỉ khả dụng trên Windows."}), 501
+    if request.method == "DELETE":
+        try:
+            windows_credentials.delete_legacy_admin_credentials()
+        except Exception as exc:
+            return jsonify({"success": False, "error": f"Không xóa được admin credential ({type(exc).__name__})."}), 503
+        return jsonify({"success": True, "credential": legacy_admin_credential_status(ENV_PATH)})
+
+    token = str((request.get_json(silent=True) or {}).get("api_token") or "").strip()
+    if not token or len(token) > 4096:
+        return jsonify({"success": False, "error": "Nhập Legacy Admin Token hợp lệ."}), 400
+    runtime_client = get_market_runtime()["client"]
+    worker_url = str(getattr(runtime_client, "worker_url", "") or DEFAULT_WORKER_URL)
+    candidate = CloudflareBridgeClient(worker_url=worker_url, api_token=token, env_path=ENV_PATH)
+    try:
+        candidate.list_member_credentials()
+    except RuntimeError as exc:
+        return _member_admin_error_response(exc)
+    finally:
+        candidate.close()
+    try:
+        windows_credentials.save_legacy_admin_credentials(worker_url, token)
+    except Exception as exc:
+        return jsonify({"success": False, "error": f"Không lưu được admin credential ({type(exc).__name__})."}), 503
+    return jsonify({"success": True, "credential": legacy_admin_credential_status(ENV_PATH)})
 
 
 @app.route("/api/market/member-credentials", methods=["GET", "POST"])
