@@ -6339,7 +6339,7 @@ async function handleAppApi(request, env, url) {
         const allowedScopes = new Set(["app_full", "market_read", "market_write", "remote_control", "reup_read", "reup_write"]);
         const requestedScopes = Array.isArray(body?.scopes)
             ? [...new Set(body.scopes.filter((scope) => typeof scope === "string" && allowedScopes.has(scope)))]
-            : ["market_read", "remote_control"];
+            : ["market_read"];
         if (Array.isArray(body?.scopes) && requestedScopes.length !== body.scopes.length) {
             return jsonResponse({ ok: false, error: "One or more requested credential scopes are invalid" }, 400);
         }

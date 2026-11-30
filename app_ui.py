@@ -63,7 +63,7 @@ from market_intelligence import (
     MarketSyncService,
     RemoteCommandPoller,
 )
-from market_intelligence.cloudflare_client import DEFAULT_WORKER_URL
+from market_intelligence.cloudflare_client import DEFAULT_WORKER_URL, read_legacy_admin_token
 from market_intelligence.crawl_strategy import (
     THREADS_CRAWL_MODES,
     THREADS_TOPIC_PRESETS,
@@ -3216,7 +3216,7 @@ HTML_TEMPLATE = """
             <div class="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Cập nhật & Telegram Poller</div>
             <div class="text-xs font-bold" :class="marketStatus.remote_poller?.running && marketStatus.remote_poller?.configured ? 'text-emerald-300' : 'text-amber-300'">
               <i class="fa-brands fa-telegram text-sky-400 mr-1"></i>
-              {{ marketStatus.remote_poller?.running ? (marketStatus.remote_poller?.configured ? 'Online Polling (D1)' : 'Chờ Token') : 'Offline' }}
+              {{ marketStatus.remote_poller?.running ? (marketStatus.remote_poller?.configured ? (marketStatus.remote_poller?.remote_control_available === false ? 'Đồng bộ Market (thiếu remote_control)' : 'Online Polling (D1)') : 'Chờ Token') : 'Offline' }}
             </div>
             <div class="text-[11px] text-slate-300 font-mono truncate">{{ formatIsoTime(marketStatus.stats?.last_sync_at) || 'Chưa đồng bộ' }}</div>
             <div class="text-[10px] text-slate-400">Token: {{ marketStatus.cloudflare?.token_masked || 'Chưa cấu hình' }}</div>
@@ -5374,7 +5374,7 @@ HTML_TEMPLATE = """
             { value: 'reup_read', label: 'Reup: đọc' },
             { value: 'reup_write', label: 'Reup: ghi / upload' }
           ],
-          cloudflareMemberScopes: ['market_read', 'remote_control'],
+          cloudflareMemberScopes: ['market_read'],
           cloudflareMemberCredentials: [],
           cloudflareCredentialAdminError: '',
           createdCloudflareCredential: null,
@@ -7286,7 +7286,7 @@ HTML_TEMPLATE = """
             this.createdCloudflareCredential = { ...(data.credential || {}), token: data.token };
             this.cloudflareMemberId = '';
             this.cloudflareMemberLabel = '';
-            this.cloudflareMemberScopes = ['market_read', 'market_write', 'remote_control', 'reup_read', 'reup_write'];
+            this.cloudflareMemberScopes = ['market_read'];
             await this.loadCloudflareMemberCredentials();
           } catch (e) {
             this.cloudflareCredentialAdminError = String(e.message || e);
@@ -9081,6 +9081,31 @@ def _is_local_market_onboarding_request():
     return True
 
 
+def _legacy_admin_worker_client():
+    """Build a separate Worker client for privileged member-credential management."""
+    admin_token = read_legacy_admin_token(ENV_PATH)
+    if not admin_token:
+        raise RuntimeError("Thiếu Legacy Admin Token (APP_VIDEO_API_TOKEN) trong biến môi trường hoặc .env.")
+    runtime_client = get_market_runtime()["client"]
+    return CloudflareBridgeClient(
+        worker_url=str(getattr(runtime_client, "worker_url", "") or DEFAULT_WORKER_URL),
+        api_token=admin_token,
+        client_id=getattr(runtime_client, "client_id", None),
+        env_path=ENV_PATH,
+    )
+
+
+def _member_admin_error_response(exc):
+    message = str(exc)
+    if "Missing Legacy Admin Token" in message or "Thiếu Legacy Admin Token" in message:
+        return jsonify({"success": False, "error": message}), 503
+    if "HTTP 401" in message:
+        return jsonify({"success": False, "error": "Legacy Admin Token (APP_VIDEO_API_TOKEN) không hợp lệ hoặc đã bị thu hồi."}), 401
+    if "HTTP 403" in message:
+        return jsonify({"success": False, "error": "Worker đã xác thực nhưng từ chối quyền quản trị; hãy dùng Legacy Admin Token (APP_VIDEO_API_TOKEN)."}), 403
+    return jsonify({"success": False, "error": "Không thể hoàn tất thao tác quản lý Member credential với Worker."}), 502
+
+
 @app.route("/api/market/status", methods=["GET"])
 def api_market_status():
     rt = get_market_runtime()
@@ -9133,6 +9158,10 @@ def api_market_connect():
         return jsonify({"success": False, "error": str(exc)}), 400
 
     rt = get_market_runtime()
+    configured_worker_url = str(getattr(rt["client"], "worker_url", "") or DEFAULT_WORKER_URL).strip().rstrip("/")
+    if worker_url != configured_worker_url:
+        return jsonify({"success": False, "error": "Worker URL phải khớp với Worker đã cấu hình cho App_Video này."}), 400
+
     candidate = CloudflareBridgeClient(worker_url=worker_url, api_token=api_token, env_path=ENV_PATH)
     try:
         connection = candidate.check_connection()
@@ -9141,11 +9170,19 @@ def api_market_connect():
     if not connection.get("authenticated"):
         status_code = 401 if connection.get("status") == "auth_failed" else 502
         return jsonify({"success": False, "error": connection.get("error") or "Worker chưa xác thực được credential."}), status_code
+    if not connection.get("market_read"):
+        status_code = 403 if connection.get("status") == "missing_market_read" else 502
+        return jsonify({"success": False, "error": connection.get("error") or "Credential chưa xác minh được quyền đọc Market."}), status_code
 
     try:
         rt["client"].save_device_credentials(worker_url, api_token)
     except Exception as exc:
         return jsonify({"success": False, "error": f"Không lưu được credential vào Windows Credential Manager ({type(exc).__name__})."}), 503
+
+    remote_poller = rt.get("remote_poller")
+    reset_remote_scope_state = getattr(remote_poller, "reset_remote_control_scope_state", None)
+    if callable(reset_remote_scope_state):
+        reset_remote_scope_state()
 
     sync_result = rt["sync_service"].trigger_async_sync(trigger_source="cloudflare_onboarding")
     return jsonify({
@@ -9179,38 +9216,44 @@ def api_market_disconnect():
 def api_market_member_credentials():
     if not _is_local_market_onboarding_request():
         return jsonify({"success": False, "error": "Credential administration is limited to the local App_Video UI."}), 403
-    rt = get_market_runtime()
+    admin_client = None
     try:
+        admin_client = _legacy_admin_worker_client()
         if request.method == "POST":
             data = request.get_json(silent=True) or {}
-            result = rt["client"].create_member_credential(
+            result = admin_client.create_member_credential(
                 str(data.get("member_id") or "").strip(),
                 str(data.get("label") or "").strip(),
                 data.get("scopes") if isinstance(data.get("scopes"), list) else None,
             )
         else:
-            result = rt["client"].list_member_credentials()
+            result = admin_client.list_member_credentials()
         response = jsonify({"success": True, **result})
         if request.method == "POST":
             response.headers["Cache-Control"] = "no-store"
             response.headers["Pragma"] = "no-cache"
         return response
     except RuntimeError as exc:
-        status_code = 403 if "HTTP 403" in str(exc) else (401 if "HTTP 401" in str(exc) else 502)
-        return jsonify({"success": False, "error": str(exc)}), status_code
+        return _member_admin_error_response(exc)
+    finally:
+        if admin_client is not None:
+            admin_client.close()
 
 
 @app.route("/api/market/member-credentials/<credential_id>/revoke", methods=["POST"])
 def api_market_member_credential_revoke(credential_id):
     if not _is_local_market_onboarding_request():
         return jsonify({"success": False, "error": "Credential administration is limited to the local App_Video UI."}), 403
-    rt = get_market_runtime()
+    admin_client = None
     try:
-        result = rt["client"].revoke_member_credential(credential_id)
+        admin_client = _legacy_admin_worker_client()
+        result = admin_client.revoke_member_credential(credential_id)
         return jsonify({"success": True, **result})
     except RuntimeError as exc:
-        status_code = 403 if "HTTP 403" in str(exc) else (401 if "HTTP 401" in str(exc) else 502)
-        return jsonify({"success": False, "error": str(exc)}), status_code
+        return _member_admin_error_response(exc)
+    finally:
+        if admin_client is not None:
+            admin_client.close()
 
 
 @app.route("/api/market/sync", methods=["POST"])

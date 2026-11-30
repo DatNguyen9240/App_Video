@@ -6,6 +6,16 @@ administrator access. Member credentials use the same `Authorization: Bearer`
 header, are checked against a D1 registry, and can be revoked individually.
 The Worker stores only a SHA-256 hash of each high-entropy member token.
 
+The local app keeps two credential roles separate:
+
+- Market sync uses the per-device credential in Windows Credential Manager,
+  then the legacy `CLOUDFLARE_APP_TOKEN` / `APP_VIDEO_API_TOKEN` configuration
+  as a backward-compatible fallback.
+- Listing, issuing, and revoking member credentials uses only the legacy
+  administrator token from the `APP_VIDEO_API_TOKEN` process variable or the
+  local `.env`. It never falls back to the device credential or
+  `CLOUDFLARE_APP_TOKEN`, because those can be member-scoped.
+
 ## Before onboarding members
 
 1. Review and deploy `cloudflare-worker/worker.v2.js` using the existing
@@ -22,12 +32,12 @@ No Worker deployment or D1 migration is performed by this code change.
 
 1. On the administrator's connected App_Video, open Market Intelligence and
    select **Credential thành viên**.
-2. Enter the member ID and optional label, select only the permissions the
-   member needs, then create a credential. New credentials default to
-   `market_read` plus the existing restricted remote sync/status permission;
-   grant `market_write` or Reup scopes only when that member's work requires
-   them. The
-   plaintext token is returned once and is not saved by the Worker.
+2. App_Video calls the existing Worker with `APP_VIDEO_API_TOKEN` as the
+   administrator Bearer credential. Enter the member ID and optional label,
+   select only the permissions the member needs, then create a credential.
+   New credentials default to `market_read` only; grant `remote_control`,
+   `market_write`, or Reup scopes separately when needed. The plaintext token
+   is returned once and is not saved by the Worker.
 3. Deliver it through the team's approved password manager or other secure
    credential channel. Do not put it in source code, GitHub, chat logs, or
    shared `.env` files.

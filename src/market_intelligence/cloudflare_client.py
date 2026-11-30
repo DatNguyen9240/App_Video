@@ -27,6 +27,14 @@ class StaleClaimConflictError(RuntimeError):
     """Raised when the Worker rejects completion due to stale claim ownership, attempt, or expired lease (HTTP 409)."""
 
 
+class MissingAppScopeError(RuntimeError):
+    """Raised when the Worker explicitly rejects a request for a missing App_Video scope."""
+
+    def __init__(self, required_scope: str, operation: str):
+        self.required_scope = required_scope
+        super().__init__(f"{operation} requires the {required_scope} scope")
+
+
 def mask_secret(value: Optional[str]) -> str:
     """Safely mask secret tokens for UI display or logs."""
     if not value:
@@ -52,6 +60,19 @@ def _read_env_file_vars(env_path: str) -> Dict[str, str]:
     except OSError:
         pass
     return out
+
+
+def read_legacy_admin_token(env_path: Optional[str] = None) -> str:
+    """Read only the legacy administrator token from process env or the app .env.
+
+    Device credentials and CLOUDFLARE_APP_TOKEN are intentionally excluded:
+    those may be member credentials and must never be used to administer peers.
+    """
+    if env_path is None:
+        base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        env_path = os.path.join(base_dir, ".env")
+    env_vars = _read_env_file_vars(env_path)
+    return str(os.environ.get("APP_VIDEO_API_TOKEN") or env_vars.get("APP_VIDEO_API_TOKEN") or "").strip()
 
 
 def _default_client_id() -> str:
@@ -197,6 +218,18 @@ class CloudflareBridgeClient:
         suffix = f" ({detail[:200]})" if detail else ""
         return f"{operation} failed: HTTP {resp.status_code}{suffix}"
 
+    @staticmethod
+    def _raise_missing_scope(resp: requests.Response, operation: str) -> None:
+        if resp.status_code != 403:
+            return
+        try:
+            body = resp.json()
+        except Exception:
+            return
+        required_scope = str(body.get("required_scope") or "").strip() if isinstance(body, dict) else ""
+        if required_scope:
+            raise MissingAppScopeError(required_scope, operation)
+
     def _request_with_retry(
         self,
         method: str,
@@ -210,7 +243,7 @@ class CloudflareBridgeClient:
     ) -> requests.Response:
         with self._cfg_lock:
             if not (self.worker_url and self.api_token):
-                raise RuntimeError("Missing CLOUDFLARE_APP_TOKEN (unconfigured)")
+                raise RuntimeError("Missing Cloudflare app credential (unconfigured)")
             url = f"{self.worker_url}{path}"
             headers = {
                 "Authorization": f"Bearer {self.api_token}",
@@ -255,8 +288,9 @@ class CloudflareBridgeClient:
                 "configured": False,
                 "connected": False,
                 "authenticated": False,
+                "market_read": False,
                 "status": "unconfigured",
-                "error": "Thiếu CLOUDFLARE_APP_TOKEN trong .env hoặc biến môi trường; hãy thiết lập credential trong App_Video.",
+                "error": "Thiếu credential Cloudflare trong Windows Credential Manager, .env hoặc biến môi trường; hãy thiết lập kết nối trong App_Video.",
             }
         try:
             resp = self._request_with_retry("GET", "/api/app/health", max_attempts=2)
@@ -265,6 +299,7 @@ class CloudflareBridgeClient:
                     "configured": True,
                     "connected": False,
                     "authenticated": False,
+                    "market_read": False,
                     "status": "auth_failed",
                     "status_code": resp.status_code,
                     "error": f"Xác thực Bearer token thất bại (HTTP {resp.status_code}).",
@@ -279,21 +314,13 @@ class CloudflareBridgeClient:
                     "configured": True,
                     "connected": False,
                     "authenticated": False,
+                    "market_read": False,
                     "status": "error",
                     "status_code": resp.status_code,
                     "error": f"Worker trả về HTTP {resp.status_code}" + (f": {worker_error[:200]}" if worker_error else "."),
                 }
             data = resp.json()
             healthy = bool(data.get("ok", True))
-            return {
-                "configured": True,
-                "connected": healthy,
-                "authenticated": True,
-                "status": "connected" if healthy else "degraded",
-                "status_code": resp.status_code,
-                "health": data,
-                "error": None if healthy else "Worker đã xác thực credential nhưng D1 hoặc Drive đang chưa sẵn sàng.",
-            }
         except Exception as exc:
             return {
                 "configured": True,
@@ -302,6 +329,98 @@ class CloudflareBridgeClient:
                 "status": "unreachable",
                 "error": str(exc),
             }
+
+        try:
+            market_resp = self._request_with_retry(
+                "GET",
+                "/api/app/market/files",
+                params={"limit": 1, "max_pages": 1},
+                max_attempts=1,
+            )
+        except Exception as exc:
+            return {
+                "configured": True,
+                "connected": False,
+                "authenticated": True,
+                "market_read": False,
+                "status": "market_read_error",
+                "status_code": None,
+                "health": data,
+                "error": f"Không thể kiểm tra quyền đọc Market: {type(exc).__name__}.",
+            }
+
+        if market_resp.status_code == 401:
+            return {
+                "configured": True,
+                "connected": False,
+                "authenticated": False,
+                "market_read": False,
+                "status": "auth_failed",
+                "status_code": market_resp.status_code,
+                "health": data,
+                "error": "Xác thực Bearer token thất bại (HTTP 401).",
+            }
+        if market_resp.status_code == 403:
+            try:
+                market_error = market_resp.json()
+            except Exception:
+                market_error = {}
+            required_scope = market_error.get("required_scope") if isinstance(market_error, dict) else None
+            if required_scope == "market_read":
+                return {
+                    "configured": True,
+                    "connected": False,
+                    "authenticated": True,
+                    "market_read": False,
+                    "status": "missing_market_read",
+                    "status_code": market_resp.status_code,
+                    "health": data,
+                    "error": "Credential không có quyền đọc Market.",
+                }
+
+        if not market_resp.ok:
+            try:
+                market_error = market_resp.json()
+                worker_error = str(market_error.get("error") or "").strip() if isinstance(market_error, dict) else ""
+            except Exception:
+                worker_error = ""
+            return {
+                "configured": True,
+                "connected": False,
+                "authenticated": True,
+                "market_read": False,
+                "status": "market_read_error",
+                "status_code": market_resp.status_code,
+                "health": data,
+                "error": f"Worker không xác nhận được quyền đọc Market (HTTP {market_resp.status_code})" + (f": {worker_error[:200]}" if worker_error else "."),
+            }
+
+        try:
+            market_data = market_resp.json()
+        except Exception:
+            market_data = None
+        if not isinstance(market_data, dict) or not market_data.get("ok", True):
+            return {
+                "configured": True,
+                "connected": False,
+                "authenticated": True,
+                "market_read": False,
+                "status": "market_read_error",
+                "status_code": market_resp.status_code,
+                "health": data,
+                "error": "Worker không xác nhận được quyền đọc Market.",
+            }
+
+        return {
+            "configured": True,
+            "connected": healthy,
+            "authenticated": True,
+            "market_read": True,
+            "status": "connected" if healthy else "degraded",
+            "status_code": market_resp.status_code,
+            "health": data,
+            "error": None if healthy else "Worker đã xác thực credential và đọc được Market, nhưng D1 hoặc Drive health đang degraded.",
+        }
 
     def create_member_credential(self, member_id: str, label: str = "", scopes: Optional[list] = None) -> Dict[str, Any]:
         resp = self._request_with_retry(
@@ -372,6 +491,7 @@ class CloudflareBridgeClient:
             timeout_override=self.heartbeat_timeout_sec,
         )
         if not resp.ok:
+            self._raise_missing_scope(resp, "heartbeat")
             raise RuntimeError(f"heartbeat failed: HTTP {resp.status_code}")
         return resp.json()
 
@@ -383,6 +503,7 @@ class CloudflareBridgeClient:
             max_attempts=2,
         )
         if not resp.ok:
+            self._raise_missing_scope(resp, "claim_next_command")
             raise RuntimeError(f"claim_next_command failed: HTTP {resp.status_code}")
         data = resp.json()
         return data.get("command")
@@ -415,6 +536,7 @@ class CloudflareBridgeClient:
         if resp.status_code == 409:
             raise StaleClaimConflictError(f"complete_command rejected as stale claim (HTTP 409): {resp.text[:200]}")
         if not resp.ok:
+            self._raise_missing_scope(resp, "complete_command")
             raise RuntimeError(f"complete_command failed: HTTP {resp.status_code}")
         return resp.json()
 

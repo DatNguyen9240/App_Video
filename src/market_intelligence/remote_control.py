@@ -13,7 +13,7 @@ import threading
 import time
 from typing import Any, Dict, Optional
 
-from .cloudflare_client import CloudflareBridgeClient, StaleClaimConflictError
+from .cloudflare_client import CloudflareBridgeClient, MissingAppScopeError, StaleClaimConflictError
 from .storage import MarketIntelligenceStore
 from .sync_service import MarketSyncService
 
@@ -54,6 +54,7 @@ class RemoteCommandPoller:
         self._last_crawl_check_ts = 0.0
         self._last_poll_at: Optional[str] = None
         self._last_poll_error: Optional[str] = None
+        self._remote_control_available = True
         self._lock = threading.Lock()
 
     def start(self):
@@ -89,9 +90,29 @@ class RemoteCommandPoller:
                 "heartbeat_interval_sec": self.heartbeat_interval_sec,
                 "last_poll_at": self._last_poll_at,
                 "last_poll_error": self._last_poll_error,
+                "remote_control_available": self._remote_control_available,
                 "allowed_commands": sorted(ALLOWED_COMMANDS),
                 "recent_commands": self.store.list_recent_remote_commands(limit=15),
             }
+
+    def _is_remote_control_available(self) -> bool:
+        with self._lock:
+            return self._remote_control_available
+
+    def _handle_missing_remote_control_scope(self, exc: Exception) -> bool:
+        if not isinstance(exc, MissingAppScopeError) or exc.required_scope != "remote_control":
+            return False
+        with self._lock:
+            self._remote_control_available = False
+            self._last_poll_error = f"Remote command polling paused: {exc}"
+        return True
+
+    def reset_remote_control_scope_state(self) -> None:
+        """Allow one fresh scope check after App_Video saves a replacement credential."""
+        with self._lock:
+            self._remote_control_available = True
+            if self._last_poll_error and self._last_poll_error.startswith("Remote command polling paused:"):
+                self._last_poll_error = None
 
     def _poll_loop(self):
         while not self._stop_event.is_set():
@@ -127,6 +148,8 @@ class RemoteCommandPoller:
             self._stop_event.wait(timeout=self.heartbeat_interval_sec)
 
     def send_heartbeat_once(self) -> bool:
+        if not self._is_remote_control_available():
+            return False
         hb_client = self.heartbeat_client
         hb_client.reload_config()
         if not hb_client.is_configured():
@@ -151,7 +174,12 @@ class RemoteCommandPoller:
             "sync_interval_seconds": stats.get("sync_interval_seconds", 300),
             "app_version": "2.4",
         }
-        hb_client.send_heartbeat(payload)
+        try:
+            hb_client.send_heartbeat(payload)
+        except MissingAppScopeError as exc:
+            if self._handle_missing_remote_control_scope(exc):
+                return False
+            raise
         self._last_heartbeat_ts = time.monotonic()
         return True
 
@@ -177,6 +205,10 @@ class RemoteCommandPoller:
             except StaleClaimConflictError as conflict_exc:
                 # Server rejected stale claim/attempt/lease -> retire pending_ack safely instead of infinite 409 loop
                 self.store.mark_command_superseded(cmd_id, str(conflict_exc))
+            except MissingAppScopeError as exc:
+                if self._handle_missing_remote_control_scope(exc):
+                    return
+                raise
             except Exception:
                 # Will retry on next poll cycle without re-executing command
                 break
@@ -335,6 +367,8 @@ class RemoteCommandPoller:
             with self._lock:
                 self._last_poll_error = "Missing CLOUDFLARE_APP_TOKEN (unconfigured)"
             return None
+        if not self._is_remote_control_available():
+            return None
 
         hb_bg_alive = bool(self._heartbeat_thread and self._heartbeat_thread.is_alive())
         now_mono = time.monotonic()
@@ -344,10 +378,19 @@ class RemoteCommandPoller:
             except Exception as exc:
                 with self._lock:
                     self._last_poll_error = str(exc)
+        if not self._is_remote_control_available():
+            return None
 
         self.flush_pending_acks()
+        if not self._is_remote_control_available():
+            return None
 
-        cmd = self.client.claim_next_command(lease_seconds=300)
+        try:
+            cmd = self.client.claim_next_command(lease_seconds=300)
+        except MissingAppScopeError as exc:
+            if self._handle_missing_remote_control_scope(exc):
+                return None
+            raise
         from datetime import datetime, timezone
         with self._lock:
             self._last_poll_at = datetime.now(timezone.utc).isoformat()
