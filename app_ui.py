@@ -65,6 +65,7 @@ from market_intelligence import (
 )
 from market_intelligence import windows_credentials
 from market_intelligence.cloudflare_client import DEFAULT_WORKER_URL, legacy_admin_credential_status, read_legacy_admin_token
+from market_intelligence.normalizer import normalize_threads_comments
 from market_intelligence.crawl_strategy import (
     THREADS_CRAWL_MODES,
     THREADS_TOPIC_PRESETS,
@@ -521,6 +522,15 @@ HTML_TEMPLATE = """
               <div v-if="marketStudioSource.traffic_analysis?.reusable_format || marketStudioSource.analysis?.content_format">Cấu trúc: {{ marketStudioSource.traffic_analysis?.reusable_format || marketStudioSource.analysis?.content_format }}</div>
               <div v-if="marketStudioSource.analysis?.affiliate_angle">Affiliate: {{ marketStudioSource.analysis.affiliate_angle }}</div>
               <div v-if="marketStudioSource.commercial_assessment">Đánh giá thương mại: {{ marketStudioSource.commercial_assessment }}</div>
+              <div v-if="marketStudioSource.comments_crawl?.status === 'failed'" class="text-amber-300">Không dùng bình luận vì lần crawl bình luận thất bại.</div>
+              <div v-if="marketStudioSource.comments_top?.length" class="pt-2 space-y-2">
+                <div class="font-semibold text-cyan-200">Top {{ marketStudioSource.comments_top.length }} bình luận</div>
+                <div v-for="comment in marketStudioSource.comments_top" :key="comment.comment_id || comment.rank" class="border-t border-cyan-500/20 pt-2">
+                  <div class="text-slate-300">#{{ comment.rank || '—' }} · {{ comment.username || 'Ẩn danh' }} · {{ formatMetricOrMissing(comment.likes_count) }} lượt thích · {{ comment.created_at_ts != null ? formatIsoTime(comment.created_at_ts * 1000) : 'Không rõ thời gian' }}</div>
+                  <div class="whitespace-pre-wrap text-slate-100">{{ comment.text }}</div>
+                  <a v-if="comment.permalink" :href="comment.permalink" target="_blank" rel="noopener noreferrer" class="text-cyan-300 hover:underline">Xem bình luận gốc</a>
+                </div>
+              </div>
             </div>
 
             <!-- TỰ ĐỘNG TÌM CHỦ ĐỀ THEO NGÀY (KHÔNG HARDCODE) -->
@@ -4516,6 +4526,15 @@ HTML_TEMPLATE = """
             </tbody>
           </table>
         </div>
+        <div v-if="selectedMarketDetail.extra_meta?.comments_crawl?.status === 'failed'" class="text-xs text-amber-300">Lần crawl bình luận thất bại. Nội dung bài viết vẫn được giữ.</div>
+        <div v-if="selectedMarketDetail.extra_meta?.comments_top?.length" class="p-3 rounded-xl bg-slate-900/80 border border-cyan-500/30 space-y-2 max-h-52 overflow-y-auto text-xs">
+          <div class="font-semibold text-cyan-200">Top {{ selectedMarketDetail.extra_meta.comments_top.length }} bình luận</div>
+          <div v-for="comment in selectedMarketDetail.extra_meta.comments_top" :key="comment.comment_id || comment.rank" class="border-t border-slate-700 pt-2">
+            <div class="text-slate-400">#{{ comment.rank || '—' }} · {{ comment.username || 'Ẩn danh' }} · {{ formatMetricOrMissing(comment.likes_count) }} lượt thích · {{ comment.created_at_ts != null ? formatIsoTime(comment.created_at_ts * 1000) : 'Không rõ thời gian' }}</div>
+            <div class="whitespace-pre-wrap text-slate-100">{{ comment.text }}</div>
+            <a v-if="comment.permalink" :href="comment.permalink" target="_blank" rel="noopener noreferrer" class="text-cyan-300 hover:underline">Xem bình luận gốc</a>
+          </div>
+        </div>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4 overflow-y-auto flex-1">
           <div>
             <div class="text-xs font-bold text-emerald-400 mb-1.5">Dữ liệu đã chuẩn hóa</div>
@@ -5697,6 +5716,7 @@ HTML_TEMPLATE = """
         },
         selectDailyTopic(topicText) {
           this.topicInput = topicText;
+          this.marketStudioSource = null;
           if (this.topicModeTab === 'true_story') {
             this.storyModeInput = 'true_story';
             this.setPlatform('documentary');
@@ -5913,7 +5933,8 @@ HTML_TEMPLATE = """
                 comment_count: this.commentCountInput,
                 voice: this.authorVoiceInput,
                 settings: currentSettings,
-                post: this.post
+                post: this.post,
+                source_context: this.marketStudioSource?.script_generated ? null : this.marketStudioSource
               })
             });
             const data = await res.json();
@@ -6082,6 +6103,7 @@ HTML_TEMPLATE = """
         },
         pickTopic(t) {
           this.topicInput = t;
+          this.marketStudioSource = null;
           this.generateScriptOnly();
         },
         async crawlAndRenderVideo() {
@@ -6329,12 +6351,14 @@ HTML_TEMPLATE = """
                 comment_count: this.commentCountInput,
                 voice: this.authorVoiceInput,
                 duration_mode: this.directorConfig?.ai_director?.duration_mode,
-                platform: this.settings.platform
+                platform: this.settings.platform,
+                source_context: this.marketStudioSource
               })
             });
             const data = await res.json();
             if (data.success) {
               this.post = data.post;
+              if (this.marketStudioSource) this.marketStudioSource.script_generated = true;
               this.cardTimestamp = Date.now();
               this.previewMode = 'cards';
               this.currentTab = 'studio';
@@ -7420,11 +7444,15 @@ HTML_TEMPLATE = """
             this.topicInput = text.slice(0, 220);
             const meta = item.extra_meta || {};
             this.marketStudioSource = {
+              platform: item.platform,
+              script_generated: false,
               content_text: item.text_content || null,
               topic: meta.topic || null,
               analysis: meta.analysis || meta.viral_analysis || null,
               traffic_analysis: meta.traffic_analysis || meta.hook_analysis || null,
-              commercial_assessment: meta.commercial_assessment || null
+              commercial_assessment: meta.commercial_assessment || null,
+              comments_crawl: meta.comments_crawl || null,
+              comments_top: item.platform === 'threads' && meta.comments_crawl?.status !== 'failed' ? (meta.comments_top || []) : []
             };
             this.currentTab = 'studio';
             this.notify(isUnverified ? '⚠️ Đã nạp dữ liệu chưa xác minh vào Studio (cần kiểm chứng lại).' : '🎬 Đã nạp dữ liệu Market Intelligence vào Studio!', isUnverified ? 'warning' : 'success');
@@ -8319,6 +8347,17 @@ def api_get_script():
     return jsonify({})
 
 
+def _threads_script_source_context(raw):
+    """Accept only the source caption and usable ranked Threads comments for AI."""
+    if not isinstance(raw, dict) or raw.get("platform") != "threads":
+        return None
+    caption = raw.get("content_text")
+    if not isinstance(caption, str) or not caption.strip():
+        return None
+    _, comments = normalize_threads_comments(raw)
+    return {"caption": caption, "comments": comments}
+
+
 @app.route("/api/generate_script", methods=["POST"])
 def api_generate_script():
     data = request.json or {}
@@ -8346,6 +8385,7 @@ def api_generate_script():
             target_comment_count=target_comment_count,
             platform=platform,
             story_mode=story_mode,
+            source_context=_threads_script_source_context(data.get("source_context")) if platform == "threads" else None,
             progress_cb=lambda msg, pct: tracker.update_progress(pct, msg)
         )
         if author_voice:
@@ -8560,7 +8600,17 @@ def api_create_video_one_click():
                 tracker.finish_step("script")
             else:
                 post_cmts = post_data.get("comments")
-                if post_cmts and len(post_cmts) > 0 and post_data.get("content"):
+                source_context = _threads_script_source_context(data.get("source_context"))
+                if source_context and platform == "threads":
+                    tracker.start_step("script", "AI đang tạo kịch bản từ bài viết và bình luận Threads...", 15)
+                    post = ai_mod.generate_story_with_gemini(
+                        topic=topic, platform=platform, story_mode=story_mode,
+                        source_context=source_context,
+                        progress_cb=lambda msg, pct: tracker.update_progress(pct, msg),
+                    )
+                    if author_voice:
+                        post.voice_id = author_voice
+                elif post_cmts and len(post_cmts) > 0 and post_data.get("content"):
                     tracker.start_step("script", "Đang nạp kịch bản hiện tại...", 15)
                     post = content_mod.Post(
                         username=post_data.get("username", "threads_user"),
