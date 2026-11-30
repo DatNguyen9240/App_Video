@@ -8,6 +8,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
 import { v4 as uuidv4 } from 'uuid';
 import * as path from 'path';
+import * as fs from 'fs';
 
 @Injectable()
 export class MediaService {
@@ -169,5 +170,237 @@ export class MediaService {
     await this.prisma.media.delete({ where: { id } });
 
     return { success: true, message: `Media '${media.originalName}' deleted successfully.` };
+  }
+
+  /**
+   * Scans output/final directory and returns list of rendered Studio videos with captions, thumbnails,
+   * and publication status (cross-referenced with DB publishing tasks & output/published_registry.json).
+   */
+  async getStudioVideos() {
+    const outputDir = path.resolve(process.cwd(), '../output/final');
+    const registryPath = path.resolve(process.cwd(), '../output/published_registry.json');
+
+    let localRegistry: Record<string, any> = {};
+    if (fs.existsSync(registryPath)) {
+      try {
+        localRegistry = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
+      } catch (err) {
+        localRegistry = {};
+      }
+    }
+
+    if (!fs.existsSync(outputDir)) {
+      return [];
+    }
+
+    const files = fs.readdirSync(outputDir);
+    const videoFiles = files.filter((f) => f.endsWith('.mp4'));
+
+    // Check publication in DB
+    const mediaRecords = await this.prisma.media.findMany({
+      where: {
+        originalName: { in: videoFiles },
+      },
+      include: {
+        content: {
+          include: {
+            publishingTasks: {
+              include: {
+                socialAccount: {
+                  select: {
+                    accountName: true,
+                    platform: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const dbMediaMap = new Map<string, any>();
+    for (const m of mediaRecords) {
+      dbMediaMap.set(m.originalName, m);
+    }
+
+    const result = videoFiles.map((f) => {
+      const fullPath = path.join(outputDir, f);
+      const stat = fs.statSync(fullPath);
+      const baseName = f.slice(0, -4);
+      const captionFile = path.join(outputDir, `${baseName}_caption.txt`);
+      const thumbFile = path.join(outputDir, `${baseName}_thumbnail.jpg`);
+
+      let caption = '';
+      if (fs.existsSync(captionFile)) {
+        try {
+          caption = fs.readFileSync(captionFile, 'utf8').trim();
+        } catch {
+          // ignore
+        }
+      }
+
+      const hasThumbnail = fs.existsSync(thumbFile);
+
+      // Determine publish status
+      const dbRecord = dbMediaMap.get(f);
+      const localRecord = localRegistry[f];
+
+      let isPublished = false;
+      let isScheduled = false;
+      let publishedAt: string | null = null;
+      let publishedPlatforms: string[] = [];
+      let publishedAccounts: string[] = [];
+      let postUrls: string[] = [];
+
+      if (dbRecord?.content) {
+        const tasks = dbRecord.content.publishingTasks || [];
+        const publishedTasks = tasks.filter((t: any) => t.status === 'PUBLISHED');
+        const scheduledTasks = tasks.filter((t: any) => t.status === 'PENDING' || t.status === 'PROCESSING');
+
+        if (publishedTasks.length > 0) {
+          isPublished = true;
+          publishedAt = publishedTasks[0].publishedAt;
+          publishedPlatforms = Array.from(new Set(publishedTasks.map((t: any) => t.platform)));
+          publishedAccounts = publishedTasks.map((t: any) => t.socialAccount?.accountName).filter(Boolean);
+          postUrls = publishedTasks.map((t: any) => t.externalPostUrl).filter(Boolean);
+        } else if (scheduledTasks.length > 0 || dbRecord.content.status === 'SCHEDULED') {
+          isScheduled = true;
+        }
+      }
+
+      // Merge with localRegistry if explicitly marked or modified
+      if (localRecord) {
+        if (localRecord.isPublished !== undefined) {
+          isPublished = localRecord.isPublished;
+        }
+        if (localRecord.publishedAt) {
+          publishedAt = localRecord.publishedAt;
+        }
+        if (localRecord.platforms && localRecord.platforms.length > 0) {
+          publishedPlatforms = Array.from(new Set([...publishedPlatforms, ...localRecord.platforms]));
+        }
+      }
+
+      return {
+        fileName: f,
+        fileSize: stat.size,
+        createdAt: stat.mtime,
+        videoUrl: `/output-final/${f}`,
+        thumbnailUrl: hasThumbnail ? `/output-final/${baseName}_thumbnail.jpg` : null,
+        caption,
+        isPublished,
+        isScheduled,
+        publishedAt,
+        publishedPlatforms,
+        publishedAccounts,
+        postUrls,
+      };
+    });
+
+    result.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    return result;
+  }
+
+  /**
+   * Toggles published flag for a studio video in the registry.
+   */
+  async toggleStudioVideoPublished(fileName: string, isPublished: boolean) {
+    const registryPath = path.resolve(process.cwd(), '../output/published_registry.json');
+    let localRegistry: Record<string, any> = {};
+    if (fs.existsSync(registryPath)) {
+      try {
+        localRegistry = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
+      } catch (err) {
+        localRegistry = {};
+      }
+    }
+
+    localRegistry[fileName] = {
+      ...(localRegistry[fileName] || {}),
+      isPublished,
+      publishedAt: isPublished ? (localRegistry[fileName]?.publishedAt || new Date().toISOString()) : null,
+    };
+
+    fs.writeFileSync(registryPath, JSON.stringify(localRegistry, null, 2), 'utf8');
+    return { success: true, fileName, isPublished };
+  }
+
+  /**
+   * Imports a video from output/final into MinIO/S3 and registers it in the Media library.
+   */
+  async importStudioVideo(userId: string, fileName: string) {
+    const outputDir = path.resolve(process.cwd(), '../output/final');
+    const filePath = path.join(outputDir, fileName);
+    if (!fs.existsSync(filePath)) {
+      throw new NotFoundException(`File '${fileName}' not found in output/final.`);
+    }
+
+    const baseName = fileName.slice(0, -4);
+    const captionFile = path.join(outputDir, `${baseName}_caption.txt`);
+    let caption = '';
+    if (fs.existsSync(captionFile)) {
+      try {
+        caption = fs.readFileSync(captionFile, 'utf8').trim();
+      } catch {
+        // ignore
+      }
+    }
+
+    // Check if file was already uploaded to MinIO/S3 previously to avoid re-uploading 100MB+
+    const existingMedia = await this.prisma.media.findFirst({
+      where: { originalName: fileName },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    if (existingMedia) {
+      const media = await this.prisma.media.create({
+        data: {
+          storageKey: existingMedia.storageKey,
+          originalName: fileName,
+          mimeType: 'video/mp4',
+          fileSize: existingMedia.fileSize,
+          width: existingMedia.width || 1080,
+          height: existingMedia.height || 1920,
+          duration: existingMedia.duration || 59,
+        },
+      });
+
+      return {
+        ...media,
+        url: this.storageService.getPublicUrl(media.storageKey),
+        caption,
+      };
+    }
+
+    const fileBuffer = fs.readFileSync(filePath);
+    const stat = fs.statSync(filePath);
+    const ext = path.extname(fileName) || '.mp4';
+    const sanitizedBase = path.basename(fileName, ext).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const storageKey = `media/${userId}/${uuidv4()}-${sanitizedBase}${ext}`;
+
+    const uploadResult = await this.storageService.uploadFile(
+      fileBuffer,
+      storageKey,
+      'video/mp4',
+    );
+
+    const media = await this.prisma.media.create({
+      data: {
+        storageKey: uploadResult.storageKey,
+        originalName: fileName,
+        mimeType: 'video/mp4',
+        fileSize: stat.size,
+        width: 1080,
+        height: 1920,
+        duration: 59,
+      },
+    });
+
+    return {
+      ...media,
+      url: uploadResult.publicUrl,
+      caption,
+    };
   }
 }

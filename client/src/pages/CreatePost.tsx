@@ -1,10 +1,13 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import {
   getSocialAccounts,
   createContent,
   uploadMediaFile,
+  getStudioVideos,
+  importStudioVideo,
+  toggleStudioVideoPublished,
 } from '../api/client';
 import {
   Send,
@@ -20,6 +23,12 @@ import {
   MessageCircle,
   Share,
   Play,
+  Film,
+  Sparkles,
+  Loader2,
+  CheckCircle2,
+  Clock,
+  RotateCcw,
 } from 'lucide-react';
 
 export const CreatePost: React.FC = () => {
@@ -40,6 +49,32 @@ export const CreatePost: React.FC = () => {
   // Media State
   const [uploadedMedia, setUploadedMedia] = useState<any[]>([]);
   const [isUploading, setIsUploading] = useState(false);
+  const [isStudioModalOpen, setIsStudioModalOpen] = useState(false);
+  const [importingFileName, setImportingFileName] = useState<string | null>(null);
+
+  // Studio generated videos query
+  const [studioFilterTab, setStudioFilterTab] = useState<'UNPUBLISHED' | 'PUBLISHED' | 'ALL'>('UNPUBLISHED');
+  const { data: studioVideos, isLoading: isLoadingStudio } = useQuery({
+    queryKey: ['studio-videos'],
+    queryFn: getStudioVideos,
+  });
+
+  const togglePublishMutation = useMutation({
+    mutationFn: ({ fileName, isPublished }: { fileName: string; isPublished: boolean }) =>
+      toggleStudioVideoPublished(fileName, isPublished),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['studio-videos'] });
+    },
+  });
+
+  const unpublishedCount = (studioVideos || []).filter((v: any) => !v.isPublished).length;
+  const publishedCount = (studioVideos || []).filter((v: any) => v.isPublished).length;
+
+  const filteredStudioVideos = (studioVideos || []).filter((v: any) => {
+    if (studioFilterTab === 'UNPUBLISHED') return !v.isPublished;
+    if (studioFilterTab === 'PUBLISHED') return v.isPublished;
+    return true;
+  });
 
   // Preview Tab
   const [previewTab, setPreviewTab] = useState<'FACEBOOK' | 'YOUTUBE' | 'TIKTOK'>('FACEBOOK');
@@ -77,6 +112,87 @@ export const CreatePost: React.FC = () => {
     }
   };
 
+  const [hasAutoLoaded, setHasAutoLoaded] = useState(false);
+
+  const handleSelectStudioVideo = async (videoItem: any) => {
+    // 1. Immediately prefill Title, Caption, Hashtags from video metadata (0ms delay)
+    if (videoItem.caption) {
+      let extractedTitle = '';
+      let extractedCaption = videoItem.caption;
+      let extractedHashtags = '';
+
+      const titleMatch = videoItem.caption.match(/🎬\s*TIÊU ĐỀ:\s*([^\r\n]+)/i);
+      if (titleMatch) {
+        extractedTitle = titleMatch[1].trim();
+      }
+
+      const captionMatch = videoItem.caption.match(/📝\s*CAPTION[^\r\n:]*:\s*([\s\S]*?)(?=🏷️\s*HASHTAGS:|$)/i);
+      if (captionMatch && captionMatch[1].trim()) {
+        extractedCaption = captionMatch[1].trim();
+      }
+
+      const tagMatch = videoItem.caption.match(/🏷️\s*HASHTAGS:\s*([\s\S]*)/i);
+      if (tagMatch && tagMatch[1].trim()) {
+        extractedHashtags = tagMatch[1].trim().replace(/[\r\n]+/g, ' ');
+      }
+
+      if (extractedTitle) {
+        setTitle(extractedTitle.slice(0, 100));
+      } else {
+        setTitle(videoItem.fileName.replace(/\.mp4$/i, '').replace(/_/g, ' ').slice(0, 100));
+      }
+
+      if (extractedCaption) {
+        setCaption(extractedCaption);
+        if (syncDescriptionWithCaption) {
+          setDescription(extractedCaption);
+        }
+      }
+
+      if (extractedHashtags) {
+        setHashtags(extractedHashtags);
+      }
+    } else {
+      setTitle(videoItem.fileName.replace(/\.mp4$/i, '').replace(/_/g, ' ').slice(0, 100));
+    }
+
+    // Set immediate preview media so preview and thumbnail show without waiting
+    const tempMedia = {
+      id: '',
+      isPendingImport: true,
+      originalName: videoItem.fileName,
+      mimeType: 'video/mp4',
+      fileSize: videoItem.fileSize || 0,
+      url: videoItem.videoUrl,
+      thumbnailUrl: videoItem.thumbnailUrl,
+    };
+    setUploadedMedia([tempMedia]);
+    setIsStudioModalOpen(false);
+
+    // 2. Perform fast background registration to attach valid Media ID for publishing
+    setImportingFileName(videoItem.fileName);
+    try {
+      const media = await importStudioVideo(videoItem.fileName);
+      setUploadedMedia([media]);
+    } catch (err: any) {
+      alert(`Lỗi chuẩn bị video: ${err.response?.data?.message || err.message}`);
+      setUploadedMedia([]);
+    } finally {
+      setImportingFileName(null);
+    }
+  };
+
+  // Auto-load latest unpublished video on first load if form is empty
+  useEffect(() => {
+    if (!hasAutoLoaded && studioVideos && studioVideos.length > 0) {
+      const targetVideo = studioVideos.find((v: any) => !v.isPublished) || studioVideos[0];
+      if (targetVideo && uploadedMedia.length === 0 && !title && !caption) {
+        setHasAutoLoaded(true);
+        handleSelectStudioVideo(targetVideo);
+      }
+    }
+  }, [studioVideos, hasAutoLoaded]);
+
   const togglePlatform = (p: string) => {
     setSelectedPlatforms((prev) =>
       prev.includes(p) ? prev.filter((item) => item !== p) : [...prev, p],
@@ -97,13 +213,24 @@ export const CreatePost: React.FC = () => {
   };
 
   const handleSubmit = (action: 'publish' | 'schedule' | 'draft') => {
+    if (importingFileName) {
+      alert('Video đang được chuẩn bị và đồng bộ. Vui lòng đợi trong giây lát rồi bấm lại.');
+      return;
+    }
+
+    const validMedia = uploadedMedia.filter((m) => m.id && !m.isPendingImport);
+    if (validMedia.length === 0) {
+      alert('Vui lòng chọn hoặc đợi video gắn hoàn tất trước khi đăng.');
+      return;
+    }
+
     if (selectedPlatforms.length === 0) {
-      alert('Please select at least one target platform (Facebook or YouTube).');
+      alert('Vui lòng chọn ít nhất một nền tảng muốn đăng (Facebook hoặc YouTube).');
       return;
     }
 
     if (action === 'schedule' && !scheduledAt) {
-      alert('Please choose a future date and time for scheduled publishing.');
+      alert('Vui lòng chọn thời gian hẹn giờ trong tương lai.');
       return;
     }
 
@@ -114,7 +241,7 @@ export const CreatePost: React.FC = () => {
       hashtags,
       targetPlatforms: selectedPlatforms,
       targetAccountIds: selectedAccountIds.length > 0 ? selectedAccountIds : undefined,
-      mediaIds: uploadedMedia.map((m) => m.id),
+      mediaIds: validMedia.map((m) => m.id),
       scheduledAt: action === 'schedule' ? scheduledAt : undefined,
       publishImmediately: action === 'publish',
     });
@@ -147,6 +274,37 @@ export const CreatePost: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* ─── LEFT: FORM EDITOR (7 COLS) ─────────────────────────────────── */}
         <div className="lg:col-span-7 bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-6">
+          {/* Quick Studio Sync Banner */}
+          <div className="p-4 rounded-xl border border-indigo-200/90 bg-gradient-to-r from-indigo-50/90 via-purple-50/60 to-slate-50 flex items-center justify-between gap-3 shadow-xs">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                <Film className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold text-slate-900 truncate">
+                    {activeMedia?.originalName ? activeMedia.originalName : 'Tự động lấy video từ Studio'}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold shrink-0">
+                    {unpublishedCount} video chưa đăng
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                  {title ? `Tiêu đề: ${title}` : 'Đã tự động điền Tiêu đề, Caption và Video'}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setIsStudioModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition-colors shrink-0"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Đổi video khác ({studioVideos?.length ?? 0})</span>
+            </button>
+          </div>
+
           {/* Target Platforms */}
           <div>
             <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-2.5">
@@ -222,27 +380,60 @@ export const CreatePost: React.FC = () => {
           {/* Account Selector */}
           {accounts && accounts.length > 0 && (
             <div>
-              <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-2">
-                Target Accounts ({accounts.filter((a: any) => selectedPlatforms.includes(a.platform)).length} available)
-              </label>
+              <div className="flex items-center justify-between mb-2">
+                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider">
+                  Target Accounts ({accounts.filter((a: any) => selectedPlatforms.includes(a.platform)).length} available)
+                </label>
+                <span className="text-[11px] text-slate-400">Bấm để chọn/bỏ chọn tài khoản</span>
+              </div>
               <div className="flex flex-wrap gap-2">
                 {accounts
                   .filter((a: any) => selectedPlatforms.includes(a.platform))
                   .map((acc: any) => {
                     const isSelected = selectedAccountIds.includes(acc.id) || selectedAccountIds.length === 0;
+                    const isFB = acc.platform === 'FACEBOOK';
+                    const isYT = acc.platform === 'YOUTUBE';
+                    const isTikTok = acc.platform === 'TIKTOK';
                     return (
                       <button
                         key={acc.id}
                         type="button"
                         onClick={() => toggleAccount(acc.id)}
-                        className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium border transition-all ${
+                        className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${
                           isSelected
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                            ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                            : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-50 opacity-60'
                         }`}
                       >
-                        <img src={acc.avatarUrl} alt="" className="w-4 h-4 rounded-full" />
-                        <span>{acc.accountName}</span>
+                        <span
+                          className={`w-4 h-4 rounded text-[9px] font-black flex items-center justify-center shrink-0 ${
+                            isFB
+                              ? 'bg-[#1877F2] text-white'
+                              : isYT
+                              ? 'bg-[#FF0000] text-white'
+                              : isTikTok
+                              ? 'bg-black text-[#00f2fe]'
+                              : 'bg-slate-700 text-white'
+                          }`}
+                        >
+                          {isFB ? 'f' : isYT ? '▶' : isTikTok ? '♪' : '@'}
+                        </span>
+                        <img src={acc.avatarUrl} alt="" className="w-4 h-4 rounded-full object-cover" />
+                        <span className="font-semibold">{acc.accountName}</span>
+                        <span
+                          className={`text-[9px] px-1.5 py-0.5 rounded font-bold uppercase tracking-wider ${
+                            isSelected
+                              ? isFB
+                                ? 'bg-blue-600/60 text-blue-100'
+                                : isYT
+                                ? 'bg-red-600/60 text-red-100'
+                                : 'bg-slate-700 text-slate-200'
+                              : 'bg-slate-100 text-slate-500'
+                          }`}
+                        >
+                          {isFB ? 'Facebook Page' : isYT ? 'YouTube Channel' : acc.platform}
+                        </span>
+                        {isSelected && <Check className="w-3.5 h-3.5 ml-1 text-emerald-400 shrink-0" />}
                       </button>
                     );
                   })}
@@ -330,6 +521,35 @@ export const CreatePost: React.FC = () => {
               Media Attachment <span className="text-slate-400 font-normal">(Images or Video - stored in S3/MinIO)</span>
             </label>
 
+            {/* Quick Pick from Studio Videos */}
+            {uploadedMedia.length === 0 && (
+              <div className="mb-3">
+                <button
+                  type="button"
+                  onClick={() => setIsStudioModalOpen(true)}
+                  className="w-full flex items-center justify-between p-3.5 rounded-xl border border-indigo-200 bg-gradient-to-r from-indigo-50/80 to-purple-50/80 hover:from-indigo-100/90 hover:to-purple-100/90 transition-all shadow-xs text-left group"
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-lg bg-indigo-600 text-white flex items-center justify-center shadow-xs">
+                      <Film className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold text-indigo-950">Chọn video đã tạo từ Studio</span>
+                        <span className="px-2 py-0.5 rounded-full bg-indigo-200/70 text-indigo-800 text-[10px] font-bold">
+                          {studioVideos?.length ?? 0} video có sẵn
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Tự động điền Tiêu đề, Caption và gắn Video từ thư mục output/final
+                      </p>
+                    </div>
+                  </div>
+                  <Sparkles className="w-4 h-4 text-indigo-600 group-hover:scale-110 transition-transform" />
+                </button>
+              </div>
+            )}
+
             {uploadedMedia.length === 0 ? (
               <label className="border-2 border-dashed border-slate-200 rounded-xl p-8 flex flex-col items-center justify-center text-center cursor-pointer hover:border-indigo-400 hover:bg-indigo-50/20 transition-all">
                 <UploadCloud className="w-8 h-8 text-slate-400 mb-2" />
@@ -357,7 +577,14 @@ export const CreatePost: React.FC = () => {
                 <div className="truncate flex-1">
                   <p className="text-xs font-semibold text-slate-800 truncate">{activeMedia.originalName}</p>
                   <p className="text-[11px] text-slate-400">
-                    {(activeMedia.fileSize / 1024 / 1024).toFixed(2)} MB • {activeMedia.mimeType}
+                    {activeMedia.isPendingImport || importingFileName ? (
+                      <span className="text-amber-600 font-semibold flex items-center gap-1.5 animate-pulse">
+                        <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                        Đang chuẩn bị & đồng bộ video...
+                      </span>
+                    ) : (
+                      `${((activeMedia.fileSize || 0) / 1024 / 1024).toFixed(2)} MB • ${activeMedia.mimeType}`
+                    )}
                   </p>
                 </div>
                 <button
@@ -403,8 +630,8 @@ export const CreatePost: React.FC = () => {
             <button
               type="button"
               onClick={() => handleSubmit('draft')}
-              disabled={createMutation.isPending}
-              className="px-4 py-2 rounded-lg border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-all flex items-center gap-1.5"
+              disabled={createMutation.isPending || !!importingFileName}
+              className="px-4 py-2 rounded-lg border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-all flex items-center gap-1.5 disabled:opacity-50"
             >
               <Save className="w-3.5 h-3.5" />
               Save Draft
@@ -415,21 +642,49 @@ export const CreatePost: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => handleSubmit('schedule')}
-                  disabled={createMutation.isPending}
-                  className="px-5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shadow-sm transition-all flex items-center gap-1.5 shadow-amber-500/20"
+                  disabled={
+                    createMutation.isPending ||
+                    !!importingFileName ||
+                    uploadedMedia.length === 0 ||
+                    uploadedMedia.some((m) => m.isPendingImport)
+                  }
+                  className="px-5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shadow-sm transition-all flex items-center gap-1.5 shadow-amber-500/20 disabled:opacity-50"
                 >
-                  <Calendar className="w-3.5 h-3.5" />
-                  Schedule Post
+                  {importingFileName ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Đang chuẩn bị video...
+                    </>
+                  ) : (
+                    <>
+                      <Calendar className="w-3.5 h-3.5" />
+                      Schedule Post
+                    </>
+                  )}
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => handleSubmit('publish')}
-                  disabled={createMutation.isPending}
-                  className="px-5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm transition-all flex items-center gap-1.5 shadow-indigo-500/20"
+                  disabled={
+                    createMutation.isPending ||
+                    !!importingFileName ||
+                    uploadedMedia.length === 0 ||
+                    uploadedMedia.some((m) => m.isPendingImport)
+                  }
+                  className="px-5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm transition-all flex items-center gap-1.5 shadow-indigo-500/20 disabled:opacity-50"
                 >
-                  <Send className="w-3.5 h-3.5" />
-                  Publish Now
+                  {importingFileName ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Đang gắn video...
+                    </>
+                  ) : (
+                    <>
+                      <Send className="w-3.5 h-3.5" />
+                      Publish Now
+                    </>
+                  )}
                 </button>
               )}
             </div>
@@ -678,6 +933,213 @@ export const CreatePost: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* ─── STUDIO VIDEOS PICKER MODAL ────────────────────────────────────── */}
+      {isStudioModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-4xl w-full max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+              <div>
+                <h3 className="font-bold text-base text-slate-900 flex items-center gap-2">
+                  <Film className="w-5 h-5 text-indigo-600" />
+                  Kho Video Đã Tạo Từ Studio (output/final)
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Phân loại rõ ràng video Đã đăng và Chưa đăng để chọn nhanh không bị trùng lặp
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsStudioModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Filter Tabs */}
+            <div className="px-6 py-2.5 bg-slate-100/70 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setStudioFilterTab('UNPUBLISHED')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                    studioFilterTab === 'UNPUBLISHED'
+                      ? 'bg-amber-500 text-white shadow-xs'
+                      : 'bg-white text-slate-600 hover:bg-slate-200 border border-slate-200'
+                  }`}
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>Chưa đăng ({unpublishedCount})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStudioFilterTab('PUBLISHED')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                    studioFilterTab === 'PUBLISHED'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'bg-white text-slate-600 hover:bg-slate-200 border border-slate-200'
+                  }`}
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Đã đăng ({publishedCount})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStudioFilterTab('ALL')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                    studioFilterTab === 'ALL'
+                      ? 'bg-slate-900 text-white shadow-xs'
+                      : 'bg-white text-slate-600 hover:bg-slate-200 border border-slate-200'
+                  }`}
+                >
+                  Tất cả ({studioVideos?.length ?? 0})
+                </button>
+              </div>
+            </div>
+
+            <div className="p-6 overflow-y-auto flex-1">
+              {isLoadingStudio ? (
+                <div className="py-20 text-center text-slate-400 text-sm flex flex-col items-center gap-3">
+                  <Loader2 className="w-8 h-8 animate-spin text-indigo-600" />
+                  <span>Đang tải danh sách video từ thư mục output/final...</span>
+                </div>
+              ) : !filteredStudioVideos || filteredStudioVideos.length === 0 ? (
+                <div className="py-16 text-center text-slate-400">
+                  <Film className="w-12 h-12 text-slate-300 mx-auto mb-2" />
+                  <p className="font-medium text-slate-600 text-sm">
+                    {studioFilterTab === 'UNPUBLISHED'
+                      ? 'Tuyệt vời! Toàn bộ video trong máy đều đã được đăng.'
+                      : studioFilterTab === 'PUBLISHED'
+                      ? 'Chưa có video nào được ghi nhận đã đăng.'
+                      : 'Chưa có video nào trong output/final.'}
+                  </p>
+                  <p className="text-xs mt-1">
+                    {studioFilterTab === 'UNPUBLISHED'
+                      ? 'Bạn có thể chuyển sang tab "Đã đăng" để kiểm tra hoặc tạo thêm video mới từ Studio.'
+                      : 'Hãy render thêm video mới từ Studio (port 5000) hoặc chọn video để đăng.'}
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {filteredStudioVideos.map((item: any) => {
+                    const isImporting = importingFileName === item.fileName;
+                    return (
+                      <div
+                        key={item.fileName}
+                        className={`rounded-xl border p-3.5 transition-all bg-white flex flex-col justify-between space-y-3 ${
+                          item.isPublished
+                            ? 'border-emerald-200 bg-emerald-50/20 shadow-xs'
+                            : 'border-slate-200 hover:border-indigo-300 hover:shadow-md'
+                        }`}
+                      >
+                        <div className="flex gap-3">
+                          <div className="w-24 h-32 rounded-lg bg-slate-900 shrink-0 overflow-hidden relative border border-slate-200">
+                            {item.thumbnailUrl ? (
+                              <img
+                                src={item.thumbnailUrl}
+                                alt=""
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <video
+                                src={item.videoUrl}
+                                className="w-full h-full object-cover"
+                              />
+                            )}
+                            <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/70 text-white text-[9px] font-bold">
+                              {(item.fileSize / 1024 / 1024).toFixed(1)}MB
+                            </span>
+                          </div>
+
+                          <div className="flex-1 min-w-0 flex flex-col justify-between">
+                            <div>
+                              <div className="flex items-center justify-between gap-1 mb-1">
+                                {item.isPublished ? (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                    <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                                    Đã đăng
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                    <Clock className="w-3 h-3 text-amber-600" />
+                                    Chưa đăng
+                                  </span>
+                                )}
+
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    togglePublishMutation.mutate({
+                                      fileName: item.fileName,
+                                      isPublished: !item.isPublished,
+                                    })
+                                  }
+                                  className="text-[10px] text-slate-400 hover:text-indigo-600 underline"
+                                  title="Đổi trạng thái thủ công"
+                                >
+                                  {item.isPublished ? 'Đổi sang Chưa đăng' : 'Đánh dấu Đã đăng'}
+                                </button>
+                              </div>
+
+                              <h4
+                                className="font-bold text-xs text-slate-900 truncate"
+                                title={item.fileName}
+                              >
+                                {item.fileName}
+                              </h4>
+                              <p className="text-[10px] text-slate-400 mt-0.5">
+                                Tạo: {new Date(item.createdAt).toLocaleString('vi-VN')}
+                              </p>
+                              {item.publishedPlatforms?.length > 0 && (
+                                <p className="text-[10px] text-emerald-700 font-semibold mt-0.5">
+                                  Kênh: {item.publishedPlatforms.join(', ')}
+                                </p>
+                              )}
+                              {item.caption && (
+                                <p className="text-[11px] text-slate-600 line-clamp-3 mt-1.5 bg-slate-50 p-1.5 rounded border border-slate-100">
+                                  {item.caption}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handleSelectStudioVideo(item)}
+                          disabled={isImporting}
+                          className={`w-full py-2 px-3 rounded-lg text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm transition-colors ${
+                            item.isPublished
+                              ? 'bg-slate-700 hover:bg-slate-800'
+                              : 'bg-indigo-600 hover:bg-indigo-700'
+                          }`}
+                        >
+                          {isImporting ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>Đang nạp video...</span>
+                            </>
+                          ) : (
+                            <>
+                              <Check className="w-3.5 h-3.5" />
+                              <span>
+                                {item.isPublished
+                                  ? 'Đăng lại video này'
+                                  : 'Chọn video & Điền nội dung tự động'}
+                              </span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

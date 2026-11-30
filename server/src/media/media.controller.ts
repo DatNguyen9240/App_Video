@@ -33,6 +33,31 @@ export class MediaController {
     return this.mediaService.uploadMedia(file, userId, contentId);
   }
 
+  @Get('studio-videos')
+  @ApiOperation({ summary: 'List all rendered videos from output/final with metadata and captions' })
+  async getStudioVideos() {
+    return this.mediaService.getStudioVideos();
+  }
+
+  @Post('import-studio-video')
+  @ApiOperation({ summary: 'Import a video from output/final into S3/MinIO media library' })
+  async importStudioVideo(
+    @Body('fileName') fileName: string,
+    @Headers('x-user-id') userIdHeader?: string,
+  ) {
+    const userId = userIdHeader || DEFAULT_USER_ID;
+    return this.mediaService.importStudioVideo(userId, fileName);
+  }
+
+  @Post('toggle-studio-video-published')
+  @ApiOperation({ summary: 'Toggle published status for a studio video' })
+  async toggleStudioVideoPublished(
+    @Body('fileName') fileName: string,
+    @Body('isPublished') isPublished: boolean,
+  ) {
+    return this.mediaService.toggleStudioVideoPublished(fileName, isPublished);
+  }
+
   @Get()
   @ApiOperation({ summary: 'List uploaded media assets' })
   async getList(

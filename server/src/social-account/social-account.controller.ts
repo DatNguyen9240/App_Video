@@ -68,6 +68,16 @@ export class SocialAccountController {
     }
   }
 
+  @Post('facebook/manual-token')
+  @ApiOperation({ summary: 'Connect Facebook Page via direct Page Access Token' })
+  async connectFacebookManual(
+    @Body('token') token: string,
+    @Headers('x-user-id') userIdHeader?: string,
+  ) {
+    const userId = userIdHeader || DEFAULT_USER_ID;
+    return this.socialAccountService.connectFacebookWithToken(userId, token);
+  }
+
   @Get('youtube/connect')
   @ApiOperation({ summary: 'Initiate Google YouTube OAuth flow' })
   async connectYouTube(

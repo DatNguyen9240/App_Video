@@ -40,6 +40,7 @@ export const getUpcomingQueue = (limit = 10) =>
 
 export const getSocialAccounts = () => api.get('/social-accounts').then((r) => r.data);
 export const getFacebookAuthUrl = () => api.get('/social-accounts/facebook/connect').then((r) => r.data);
+export const connectFacebookManualToken = (token: string) => api.post('/social-accounts/facebook/manual-token', { token }).then((r) => r.data);
 export const getYouTubeAuthUrl = () => api.get('/social-accounts/youtube/connect').then((r) => r.data);
 export const getThreadsAuthUrl = () => api.get('/social-accounts/threads/connect').then((r) => r.data);
 export const connectThreadsManualToken = (token: string) => api.post('/social-accounts/threads/manual-token', { token }).then((r) => r.data);
@@ -67,6 +68,11 @@ export const reschedulePublishingTask = (taskId: string, scheduledAt: string) =>
 
 export const getMediaList = (params?: { page?: number; limit?: number }) =>
   api.get('/media', { params }).then((r) => r.data);
+export const getStudioVideos = () => api.get('/media/studio-videos').then((r) => r.data);
+export const importStudioVideo = (fileName: string) =>
+  api.post('/media/import-studio-video', { fileName }).then((r) => r.data);
+export const toggleStudioVideoPublished = (fileName: string, isPublished: boolean) =>
+  api.post('/media/toggle-studio-video-published', { fileName, isPublished }).then((r) => r.data);
 export const uploadMediaFile = (file: File, contentId?: string) => {
   const formData = new FormData();
   formData.append('file', file);

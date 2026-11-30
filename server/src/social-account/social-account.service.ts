@@ -143,7 +143,7 @@ export class SocialAccountService {
 
     const url = `https://www.facebook.com/${apiVersion}/dialog/oauth?client_id=${appId}&redirect_uri=${encodeURIComponent(
       redirectUri,
-    )}&state=${state}&scope=${encodeURIComponent(scopes)}&response_type=code`;
+    )}&state=${state}&scope=${encodeURIComponent(scopes)}&response_type=code&auth_type=rerequest`;
 
     return { url, state };
   }
@@ -183,6 +183,20 @@ export class SocialAccountService {
       });
       const longLivedUserToken = longLivedRes.data.access_token;
 
+      // Debug user profile & granted permissions
+      try {
+        const meRes = await axios.get(`https://graph.facebook.com/${apiVersion}/me`, {
+          params: { access_token: longLivedUserToken, fields: 'id,name' },
+        });
+        const permRes = await axios.get(`https://graph.facebook.com/${apiVersion}/me/permissions`, {
+          params: { access_token: longLivedUserToken },
+        });
+        this.logger.log(`Facebook OAuth User: ${meRes.data.name} (ID: ${meRes.data.id})`);
+        this.logger.log(`Facebook OAuth Permissions: ${JSON.stringify(permRes.data.data)}`);
+      } catch (debugErr) {
+        this.logger.warn(`Failed to inspect user profile/permissions: ${debugErr.message}`);
+      }
+
       // 3. Query all Facebook Pages managed by user (with long-lived page access tokens)
       const pagesRes = await axios.get(`https://graph.facebook.com/${apiVersion}/me/accounts`, {
         params: {
@@ -191,9 +205,13 @@ export class SocialAccountService {
         },
       });
 
-      const pages = pagesRes.data.data || [];
+      let pages = pagesRes.data.data || [];
+      this.logger.log(`Facebook /me/accounts returned ${pages.length} pages: ${JSON.stringify(pagesRes.data)}`);
+
       if (pages.length === 0) {
-        throw new BadRequestException('No Facebook Pages found for this account. Please ensure you are an admin of at least one Facebook Page.');
+        throw new BadRequestException(
+          'Không tìm thấy Fanpage nào được cấp quyền. Khi cửa sổ Facebook hiện ra, bạn cần bấm "Chỉnh sửa cài đặt trước đó" và ĐÁNH DẤU CHỌN vào Fanpage bạn muốn cấp quyền cho ứng dụng.',
+        );
       }
 
       const connectedAccounts = [];
@@ -294,7 +312,7 @@ export class SocialAccountService {
 
     const url = oauth2Client.generateAuthUrl({
       access_type: 'offline', // Critical for receiving refresh_token
-      prompt: 'consent',     // Guarantees refresh_token is returned
+      prompt: 'select_account consent', // Guarantees account selection & refresh_token is returned
       scope: scopes,
       state,
     });
@@ -883,6 +901,129 @@ export class SocialAccountService {
       const msg = err.response?.data?.error?.message || err.message;
       this.logger.error(`Threads Token Error: ${msg}`);
       throw new BadRequestException(`Threads token verification failed: ${msg}`);
+    }
+  }
+
+  /**
+   * Connects Facebook Page(s) directly using a Page Access Token or User Access Token.
+   */
+  async connectFacebookWithToken(userId: string, token: string) {
+    const cleanToken = token.trim();
+    const apiVersion = this.configService.get<string>('META_API_VERSION', 'v21.0');
+
+    try {
+      const meRes = await axios.get(`https://graph.facebook.com/${apiVersion}/me`, {
+        params: {
+          access_token: cleanToken,
+          fields: 'id,name,picture',
+        },
+      });
+
+      const meData = meRes.data;
+      if (!meData || !meData.id) {
+        throw new BadRequestException('Invalid Facebook Token or unable to retrieve account info.');
+      }
+
+      let pages: any[] = [];
+      try {
+        const pagesRes = await axios.get(`https://graph.facebook.com/${apiVersion}/me/accounts`, {
+          params: {
+            access_token: cleanToken,
+            fields: 'id,name,access_token,category,tasks,picture',
+          },
+        });
+        if (pagesRes.data?.data && pagesRes.data.data.length > 0) {
+          pages = pagesRes.data.data;
+        }
+      } catch (err) {
+        // Fallback: check if token itself is a direct Page token
+      }
+
+      if (pages.length === 0) {
+        // Verify if meData is truly a Page
+        try {
+          const pageCheck = await axios.get(`https://graph.facebook.com/${apiVersion}/${meData.id}`, {
+            params: {
+              access_token: cleanToken,
+              fields: 'category,name,picture',
+            },
+          });
+          if (pageCheck.data?.category) {
+            pages.push({
+              id: meData.id,
+              name: meData.name,
+              access_token: cleanToken,
+              category: pageCheck.data.category,
+              picture: pageCheck.data.picture || meData.picture,
+            });
+          }
+        } catch {
+          // not a page
+        }
+      }
+
+      if (pages.length === 0) {
+        throw new BadRequestException(
+          'Mã token bạn dán là User Token (tài khoản cá nhân), không chứa Fanpage nào. Tại trang Graph API Explorer, mục "User or Page", bạn cần bấm chọn Tên Fanpage của bạn rồi bấm Generate Access Token để lấy đúng Page Token.',
+        );
+      }
+
+      const connectedAccounts = [];
+      for (const page of pages) {
+        const pageId = String(page.id);
+        const pageName = page.name || 'Facebook Page';
+        const pageToken = page.access_token || cleanToken;
+        const avatarUrl =
+          page.picture?.data?.url ||
+          `https://graph.facebook.com/${apiVersion}/${pageId}/picture?type=large`;
+        const accessTokenEncrypted = this.encryptionService.encrypt(pageToken);
+
+        const account = await this.prisma.socialAccount.upsert({
+          where: {
+            userId_platform_platformAccountId: {
+              userId,
+              platform: Platform.FACEBOOK,
+              platformAccountId: pageId,
+            },
+          },
+          create: {
+            userId,
+            platform: Platform.FACEBOOK,
+            platformAccountId: pageId,
+            accountName: pageName,
+            avatarUrl,
+            accessTokenEncrypted,
+            status: AccountStatus.CONNECTED,
+            scopes: 'pages_manage_posts,pages_read_engagement',
+            metadata: {
+              category: page.category,
+              tasks: page.tasks,
+            },
+          },
+          update: {
+            accountName: pageName,
+            avatarUrl,
+            accessTokenEncrypted,
+            status: AccountStatus.CONNECTED,
+            updatedAt: new Date(),
+          },
+        });
+
+        connectedAccounts.push({
+          id: account.id,
+          platform: account.platform,
+          platformAccountId: account.platformAccountId,
+          accountName: account.accountName,
+          status: account.status,
+        });
+      }
+
+      this.logger.log(`Successfully connected ${connectedAccounts.length} Facebook account(s) via manual token`);
+      return { success: true, count: connectedAccounts.length, accounts: connectedAccounts };
+    } catch (err: any) {
+      const msg = err.response?.data?.error?.message || err.message;
+      this.logger.error(`Facebook Manual Token error: ${msg}`);
+      throw new BadRequestException(`Meta Graph API token error: ${msg}`);
     }
   }
 

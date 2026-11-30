@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   getSocialAccounts,
   getFacebookAuthUrl,
+  connectFacebookManualToken,
   getYouTubeAuthUrl,
   getThreadsAuthUrl,
   connectThreadsManualToken,
@@ -19,10 +20,32 @@ import {
   AlertCircle,
   ExternalLink,
   ShieldCheck,
+  X,
 } from 'lucide-react';
 
 export const ConnectedAccounts: React.FC = () => {
   const queryClient = useQueryClient();
+  const [notification, setNotification] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const status = params.get('status');
+    const msg = params.get('message');
+    const platform = params.get('platform');
+    if (status === 'error') {
+      setNotification({
+        type: 'error',
+        message: msg ? decodeURIComponent(msg) : `Kết nối ${platform || 'tài khoản'} thất bại. Vui lòng kiểm tra quyền hoặc tài khoản.`,
+      });
+      window.history.replaceState({}, '', window.location.pathname);
+    } else if (status === 'success') {
+      setNotification({
+        type: 'success',
+        message: `🎉 Kết nối ${platform || 'tài khoản'} thành công!`,
+      });
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, []);
 
   const { data: accounts, isLoading } = useQuery({
     queryKey: ['social-accounts'],
@@ -40,6 +63,26 @@ export const ConnectedAccounts: React.FC = () => {
   });
 
   const handleConnectFacebook = async () => {
+    const manualToken = prompt(
+      'Dán Facebook Page Access Token (hoặc User Access Token) để kết nối trực tiếp không lo lỗi quyền,\nhoặc bấm Cancel để mở popup đăng nhập Facebook OAuth:',
+    );
+    if (manualToken && manualToken.trim()) {
+      try {
+        await connectFacebookManualToken(manualToken.trim());
+        queryClient.invalidateQueries({ queryKey: ['social-accounts'] });
+        setNotification({
+          type: 'success',
+          message: '🎉 Kết nối Facebook Page thành công!',
+        });
+        return;
+      } catch (err: any) {
+        setNotification({
+          type: 'error',
+          message: `Lỗi kết nối Facebook: ${err.response?.data?.message || err.message}`,
+        });
+        return;
+      }
+    }
     try {
       const res = await getFacebookAuthUrl();
       if (res.url) window.location.href = res.url;
@@ -141,6 +184,35 @@ export const ConnectedAccounts: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* ─── NOTIFICATION BANNER ─────────────────────────────────────────── */}
+      {notification && (
+        <div
+          className={`flex items-start justify-between gap-3 p-4 rounded-xl border text-sm font-medium ${
+            notification.type === 'error'
+              ? 'bg-rose-50 border-rose-200 text-rose-800'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            {notification.type === 'error' ? (
+              <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+            ) : (
+              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+            )}
+            <div>
+              <p className="font-semibold">{notification.type === 'error' ? 'Lỗi kết nối' : 'Thành công'}</p>
+              <p className="text-xs mt-0.5 opacity-90">{notification.message}</p>
+            </div>
+          </div>
+          <button
+            onClick={() => setNotification(null)}
+            className="p-1 rounded-md hover:bg-black/5 text-slate-500"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* ─── ACCOUNTS LIST ────────────────────────────────────────────────── */}
       <div className="bg-white rounded-xl border border-slate-200/80 shadow-sm overflow-hidden">

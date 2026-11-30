@@ -5,6 +5,7 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { GlobalHttpExceptionFilter } from './common/filters/http-exception.filter';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import * as path from 'path';
+import * as fs from 'fs';
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
@@ -33,6 +34,11 @@ async function bootstrap() {
   // Serve static files from local uploads folder if needed
   const uploadsDir = path.resolve(process.cwd(), 'uploads');
   app.useStaticAssets(uploadsDir, { prefix: '/uploads/' });
+
+  const outputFinalDir = path.resolve(process.cwd(), '../output/final');
+  if (fs.existsSync(outputFinalDir)) {
+    app.useStaticAssets(outputFinalDir, { prefix: '/output-final/' });
+  }
 
   // Swagger OpenAPI Documentation
   const swaggerConfig = new DocumentBuilder()
