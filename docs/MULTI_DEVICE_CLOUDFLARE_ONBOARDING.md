@@ -12,8 +12,8 @@ The local app keeps two credential roles separate:
   then the legacy `CLOUDFLARE_APP_TOKEN` / `APP_VIDEO_API_TOKEN` configuration
   as a backward-compatible fallback.
 - Listing, issuing, and revoking member credentials uses only the legacy
-  administrator token from the `APP_VIDEO_API_TOKEN` process variable or the
-  local `.env`. It never falls back to the device credential or
+  administrator token saved separately in Windows Credential Manager, or the
+  `APP_VIDEO_API_TOKEN` process variable / local `.env` as fallback. It never falls back to the device credential or
   `CLOUDFLARE_APP_TOKEN`, because those can be member-scoped.
 
 ## Before onboarding members
@@ -31,7 +31,12 @@ No Worker deployment or D1 migration is performed by this code change.
 ## Issue and configure a member credential
 
 1. On the administrator's connected App_Video, open Market Intelligence and
-   select **Credential thành viên**.
+   select **Credential thành viên**. Enter the legacy admin token in the
+   password field and select **Kiểm tra rồi lưu / cập nhật**. App_Video checks
+   administrator access with the existing Worker before saving it in a separate
+   Windows Credential Manager entry. The UI only reads configuration status;
+   it never returns a stored token. **Xóa token đã lưu** removes this local
+   entry and leaves any existing `.env` configuration intact.
 2. App_Video calls the existing Worker with `APP_VIDEO_API_TOKEN` as the
    administrator Bearer credential. Enter the member ID and optional label,
    select only the permissions the member needs, then create a credential.

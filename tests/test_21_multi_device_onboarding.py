@@ -257,7 +257,7 @@ def test_member_management_reports_missing_legacy_admin_token_without_falling_ba
     response = app_ui.app.test_client().get("/api/market/member-credentials")
 
     assert response.status_code == 503
-    assert response.json["error"] == "Thiếu Legacy Admin Token (APP_VIDEO_API_TOKEN) trong biến môi trường hoặc .env."
+    assert response.json["error"] == "Thiếu Legacy Admin Token (APP_VIDEO_API_TOKEN) trong Credential Manager, biến môi trường hoặc .env."
     assert device_client.api_token == "active-member-token"
 
 
@@ -277,6 +277,7 @@ def test_legacy_admin_token_resolution_uses_only_app_video_api_token(monkeypatch
         "read_cloudflare_credentials",
         lambda: {"worker_url": app_ui.DEFAULT_WORKER_URL, "api_token": "member-from-credential-manager"},
     )
+    monkeypatch.setattr(cloudflare_client_module.windows_credentials, "read_legacy_admin_credentials", lambda: None)
 
     assert read_legacy_admin_token("mocked.env") == "admin-from-file"
     monkeypatch.setenv("APP_VIDEO_API_TOKEN", "admin-from-process")
@@ -284,6 +285,75 @@ def test_legacy_admin_token_resolution_uses_only_app_video_api_token(monkeypatch
     monkeypatch.delenv("APP_VIDEO_API_TOKEN", raising=False)
     monkeypatch.setattr(cloudflare_client_module, "_read_env_file_vars", lambda _path: {"CLOUDFLARE_APP_TOKEN": "member-from-file"})
     assert read_legacy_admin_token("mocked.env") == ""
+
+
+def test_legacy_admin_credential_manager_precedes_env_without_using_member_token(monkeypatch):
+    monkeypatch.setenv("APP_VIDEO_API_TOKEN", "admin-from-process")
+    monkeypatch.setattr(
+        cloudflare_client_module.windows_credentials,
+        "read_legacy_admin_credentials",
+        lambda: {"worker_url": app_ui.DEFAULT_WORKER_URL, "api_token": "admin-from-credential-manager"},
+    )
+    monkeypatch.setattr(cloudflare_client_module.windows_credentials, "is_available", lambda: True)
+
+    assert read_legacy_admin_token("mocked.env") == "admin-from-credential-manager"
+    status = cloudflare_client_module.legacy_admin_credential_status("mocked.env")
+    assert status["source"] == "windows_credential_manager"
+    assert status["managed_credential_configured"] is True
+    assert "api_token" not in status
+
+
+def test_local_admin_credential_crud_preserves_existing_token_on_failed_update(monkeypatch):
+    _runtime(monkeypatch)
+    saved = {"api_token": "existing-admin-token"}
+    monkeypatch.delenv("APP_VIDEO_API_TOKEN", raising=False)
+    monkeypatch.setattr(cloudflare_client_module, "_read_env_file_vars", lambda _path: {})
+    monkeypatch.setattr(app_ui.windows_credentials, "is_available", lambda: True)
+    monkeypatch.setattr(
+        app_ui.windows_credentials,
+        "read_legacy_admin_credentials",
+        lambda: {"worker_url": app_ui.DEFAULT_WORKER_URL, "api_token": saved["api_token"]} if saved["api_token"] else None,
+    )
+    monkeypatch.setattr(app_ui.windows_credentials, "save_legacy_admin_credentials", lambda _url, token: saved.update(api_token=token))
+    monkeypatch.setattr(app_ui.windows_credentials, "delete_legacy_admin_credentials", lambda: saved.update(api_token=""))
+
+    class Candidate(_AdminClient):
+        def list_member_credentials(self):
+            if self.kwargs["api_token"] == "rejected-admin-token":
+                raise RuntimeError("list_member_credentials failed HTTP 403")
+            return super().list_member_credentials()
+
+    monkeypatch.setattr(app_ui, "CloudflareBridgeClient", Candidate)
+    client = app_ui.app.test_client()
+
+    initial = client.get("/api/market/admin-credential")
+    assert initial.status_code == 200
+    assert initial.json["credential"]["managed_credential_configured"] is True
+    assert b"existing-admin-token" not in initial.data
+
+    rejected = client.put("/api/market/admin-credential", json={"api_token": "rejected-admin-token"})
+    assert rejected.status_code == 403
+    assert saved["api_token"] == "existing-admin-token"
+    assert b"rejected-admin-token" not in rejected.data
+
+    updated = client.put("/api/market/admin-credential", json={"api_token": "replacement-admin-token"})
+    assert updated.status_code == 200
+    assert saved["api_token"] == "replacement-admin-token"
+    assert b"replacement-admin-token" not in updated.data
+
+    deleted = client.delete("/api/market/admin-credential")
+    assert deleted.status_code == 200
+    assert saved["api_token"] == ""
+    assert deleted.json["credential"]["configured"] is False
+
+
+def test_admin_token_input_is_hidden_by_default_and_admin_routes_are_loopback_only():
+    source = Path(app_ui.__file__).read_text(encoding="utf-8")
+    assert "showCloudflareAdminToken: false" in source
+    assert ":type=\"showCloudflareAdminToken ? 'text' : 'password'\"" in source
+    assert app_ui.app.test_client().get(
+        "/api/market/admin-credential", headers={"Origin": "https://attacker.invalid"}
+    ).status_code == 403
 
 
 def test_member_admin_auth_errors_are_specific_and_never_include_credentials():

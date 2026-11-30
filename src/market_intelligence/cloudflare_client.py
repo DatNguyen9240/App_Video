@@ -62,17 +62,40 @@ def _read_env_file_vars(env_path: str) -> Dict[str, str]:
     return out
 
 
-def read_legacy_admin_token(env_path: Optional[str] = None) -> str:
-    """Read only the legacy administrator token from process env or the app .env.
-
-    Device credentials and CLOUDFLARE_APP_TOKEN are intentionally excluded:
-    those may be member credentials and must never be used to administer peers.
-    """
+def _legacy_admin_token_and_source(env_path: Optional[str] = None) -> Tuple[str, str]:
+    """Resolve the separate admin credential before the legacy environment fallback."""
     if env_path is None:
         base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         env_path = os.path.join(base_dir, ".env")
+    try:
+        managed = windows_credentials.read_legacy_admin_credentials() or {}
+    except Exception:
+        managed = {}
+    managed_token = str(managed.get("api_token") or "").strip()
+    if managed_token:
+        return managed_token, "windows_credential_manager"
+    process_token = str(os.environ.get("APP_VIDEO_API_TOKEN") or "").strip()
+    if process_token:
+        return process_token, "environment"
     env_vars = _read_env_file_vars(env_path)
-    return str(os.environ.get("APP_VIDEO_API_TOKEN") or env_vars.get("APP_VIDEO_API_TOKEN") or "").strip()
+    file_token = str(env_vars.get("APP_VIDEO_API_TOKEN") or "").strip()
+    return (file_token, "env_file") if file_token else ("", "unconfigured")
+
+
+def read_legacy_admin_token(env_path: Optional[str] = None) -> str:
+    """Read the admin token without using member or CLOUDFLARE_APP_TOKEN credentials."""
+    return _legacy_admin_token_and_source(env_path)[0]
+
+
+def legacy_admin_credential_status(env_path: Optional[str] = None) -> Dict[str, Any]:
+    """Return configuration state for the UI without exposing the token."""
+    token, source = _legacy_admin_token_and_source(env_path)
+    return {
+        "configured": bool(token),
+        "source": source,
+        "managed_credential_configured": source == "windows_credential_manager",
+        "credential_store_available": windows_credentials.is_available(),
+    }
 
 
 def _default_client_id() -> str:

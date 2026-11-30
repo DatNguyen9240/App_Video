@@ -8,6 +8,7 @@ from typing import Dict, Optional
 
 
 _TARGET_NAME = "App_Video:CloudflareBridge"
+_ADMIN_TARGET_NAME = "App_Video:CloudflareLegacyAdmin"
 _CRED_TYPE_GENERIC = 1
 _CRED_PERSIST_LOCAL_USER = 1
 _CRED_MAX_CREDENTIAL_BLOB_SIZE = 2560
@@ -44,13 +45,12 @@ def _advapi32():
     return ctypes.WinDLL("Advapi32.dll", use_last_error=True)
 
 
-def read_cloudflare_credentials() -> Optional[Dict[str, str]]:
-    """Return the current Windows user's saved Worker URL and token, if present."""
+def _read_credentials(target_name: str) -> Optional[Dict[str, str]]:
     advapi32 = _advapi32()
     credential_ptr = ctypes.POINTER(_CREDENTIALW)()
     advapi32.CredReadW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.POINTER(_CREDENTIALW))]
     advapi32.CredReadW.restype = wintypes.BOOL
-    if not advapi32.CredReadW(_TARGET_NAME, _CRED_TYPE_GENERIC, 0, ctypes.byref(credential_ptr)):
+    if not advapi32.CredReadW(target_name, _CRED_TYPE_GENERIC, 0, ctypes.byref(credential_ptr)):
         error_code = ctypes.get_last_error()
         if error_code == 1168:  # ERROR_NOT_FOUND
             return None
@@ -73,8 +73,17 @@ def read_cloudflare_credentials() -> Optional[Dict[str, str]]:
         advapi32.CredFree(credential_ptr)
 
 
-def save_cloudflare_credentials(worker_url: str, api_token: str) -> None:
-    """Save a per-Windows-user credential; the token is never written to app files."""
+def read_cloudflare_credentials() -> Optional[Dict[str, str]]:
+    """Return the current Windows user's saved Worker URL and member token."""
+    return _read_credentials(_TARGET_NAME)
+
+
+def read_legacy_admin_credentials() -> Optional[Dict[str, str]]:
+    """Read the separate, locally stored legacy administrator credential."""
+    return _read_credentials(_ADMIN_TARGET_NAME)
+
+
+def _save_credentials(worker_url: str, api_token: str, target_name: str, comment: str) -> None:
     if not api_token or not api_token.strip():
         raise ValueError("Cloudflare token is required")
     blob = json.dumps(
@@ -89,8 +98,8 @@ def save_cloudflare_credentials(worker_url: str, api_token: str) -> None:
     credential = _CREDENTIALW(
         Flags=0,
         Type=_CRED_TYPE_GENERIC,
-        TargetName=_TARGET_NAME,
-        Comment="App_Video Cloudflare Worker connection",
+        TargetName=target_name,
+        Comment=comment,
         LastWritten=_FILETIME(0, 0),
         CredentialBlobSize=len(blob),
         CredentialBlob=ctypes.cast(blob_buffer, ctypes.POINTER(ctypes.c_ubyte)),
@@ -106,14 +115,33 @@ def save_cloudflare_credentials(worker_url: str, api_token: str) -> None:
         raise ctypes.WinError(ctypes.get_last_error())
 
 
-def delete_cloudflare_credentials() -> bool:
-    """Delete the current Windows user's saved credential. Returns False if absent."""
+def save_cloudflare_credentials(worker_url: str, api_token: str) -> None:
+    """Save a per-Windows-user member credential without writing app files."""
+    _save_credentials(worker_url, api_token, _TARGET_NAME, "App_Video Cloudflare Worker connection")
+
+
+def save_legacy_admin_credentials(worker_url: str, api_token: str) -> None:
+    """Save the admin token in a separate Windows Credential Manager entry."""
+    _save_credentials(worker_url, api_token, _ADMIN_TARGET_NAME, "App_Video Cloudflare Legacy Admin")
+
+
+def _delete_credentials(target_name: str) -> bool:
     advapi32 = _advapi32()
     advapi32.CredDeleteW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD]
     advapi32.CredDeleteW.restype = wintypes.BOOL
-    if advapi32.CredDeleteW(_TARGET_NAME, _CRED_TYPE_GENERIC, 0):
+    if advapi32.CredDeleteW(target_name, _CRED_TYPE_GENERIC, 0):
         return True
     error_code = ctypes.get_last_error()
     if error_code == 1168:  # ERROR_NOT_FOUND
         return False
     raise ctypes.WinError(error_code)
+
+
+def delete_cloudflare_credentials() -> bool:
+    """Delete the current Windows user's member credential if present."""
+    return _delete_credentials(_TARGET_NAME)
+
+
+def delete_legacy_admin_credentials() -> bool:
+    """Delete only the locally stored administrator credential if present."""
+    return _delete_credentials(_ADMIN_TARGET_NAME)
