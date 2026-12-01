@@ -79,3 +79,114 @@ def test_legacy_reimport_keeps_existing_comments(tmp_path):
     item = next(x for x in store.query_items(platform="threads")["items"] if x["post_id"] == "test-post-1")
     assert len(item["extra_meta"]["comments_top"]) == 10
     store.close()
+
+
+def test_threads_unified_v33_100_items_views_display_with_unit_and_api_query(tmp_path, monkeypatch):
+    from market_intelligence.normalizer import is_valid_v32_views_provenance
+
+    assert is_valid_v32_views_provenance({
+        "platform": "threads",
+        "views_count": 1000000,
+        "views_display": "1.0M views",
+        "views_precision": "rounded_display",
+        "views_source": "threads_web_browser",
+        "views_measured_at": "2026-12-01T06:40:06+07:00",
+        "views_evidence_url": "https://www.threads.com/@sample/post/DgWu-YDk_PS",
+    }) is True
+    assert is_valid_v32_views_provenance({
+        "platform": "threads",
+        "views_count": 1000,
+        "views_display": "many views",
+        "views_precision": "rounded_display",
+        "views_source": "threads_web_browser",
+        "views_measured_at": "2026-12-01T06:40:06+07:00",
+        "views_evidence_url": "https://www.threads.com/@sample/post/DgWu-YDk_PS",
+    }) is False
+
+    items = []
+    for idx in range(100):
+        pid = f"DgWuUnified{idx:03d}"
+        views_disp = f"{100 + idx}K views" if idx % 2 == 0 else f"{1 + (idx % 5)}.0M views"
+        items.append({
+            "post_id": pid,
+            "post_pk": f"pk_{idx}",
+            "post_url": f"https://www.threads.com/@user{idx}/post/{pid}",
+            "author_username": f"user{idx}",
+            "posted_at": "2026-12-01T05:00:00+07:00",
+            "content_text": f"Bài Threads unified mẫu #{idx}",
+            "views": 100000 + idx * 1000,
+            "likes": 1500 + idx * 10,
+            "comments": 20,
+            "reposts": 5,
+            "shares": 3,
+            "views_display": views_disp,
+            "views_precision": "rounded_display",
+            "views_source": "threads_web_browser",
+            "views_measured_at": "2026-12-01T06:40:06+07:00",
+            "views_evidence_url": f"https://www.threads.com/@user{idx}/post/{pid}",
+            "likes_source": "threads_web+threads_cli",
+            "verification_status": "cross_verified_web",
+            "classification": "NEW",
+            "quality_qualified": True,
+            "quality_tier": "very_hot",
+            "comments_crawl": {"status": "complete", "returned_count": 2},
+            "comments_top": [
+                {
+                    "comment_id": f"c_{idx}_1",
+                    "username": "commenter1",
+                    "text": f"Bình luận top 1 của bài {idx}",
+                    "likes_count": 50,
+                    "rank": 1,
+                    "created_at_ts": 1796080000,
+                    "permalink": f"https://www.threads.com/@commenter1/post/c_{idx}_1",
+                },
+            ],
+        })
+
+    payload = {
+        "run_id": "daily_threads_20261201_0600",
+        "request_id": None,
+        "platform": "threads",
+        "output_format": "threads_unified",
+        "contract_version": "3.3",
+        "skill_version": "1.2",
+        "quality_policy_version": "3.3-hot-only-r2-20261128",
+        "counters": {
+            "requested_count": 100,
+            "scanned_count": 500,
+            "new_qualified_count": 100,
+            "quality_qualified_count": 100,
+        },
+        "comments_summary": {"posts_complete": 100, "comments_returned": 100},
+        "items": items,
+    }
+
+    store = MarketIntelligenceStore(data_dir=str(tmp_path))
+    raw_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    first = store.ingest_raw_file(
+        "1cXttxlUNQer7dzqOEce94dtpicKfVQZU",
+        "threads_unified_20261201_0600.json",
+        raw_bytes,
+        folder_path="Threads",
+    )
+    second = store.ingest_raw_file(
+        "1cXttxlUNQer7dzqOEce94dtpicKfVQZU",
+        "threads_unified_20261201_0600.json",
+        raw_bytes,
+        folder_path="Threads",
+    )
+    assert first["parsed"] == 100
+    assert first["inserted"] == 100
+    assert second["inserted"] == 0
+
+    monkeypatch.setattr(app_ui, "get_market_runtime", lambda: {"store": store})
+    resp = app_ui.app.test_client().get(
+        "/api/market/items?platform=threads&run_key=daily_threads_20261201_0600&activity_filter=all&quality_filter=all&hot_only=0&limit=10"
+    )
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body["total"] == 100
+    assert len(body["items"]) == 10
+    assert body["items"][0]["extra_meta"]["comments_top"][0]["rank"] == 1
+    store.close()
+
