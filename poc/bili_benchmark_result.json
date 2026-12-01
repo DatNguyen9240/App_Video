@@ -1,0 +1,1560 @@
+{
+  "measured_at": "2026-11-28T22:24:29.682381+08:00",
+  "benchmark_method": {
+    "list_stage": "Authenticated Chrome DevTools Space `arc/search` captures (zero cookies extracted/stored)",
+    "detail_stage": "LIVE `HttpBilibiliSource(session_mode='server_spi')` -> `/x/web-interface/view`",
+    "db_verification": "Isolated temporary `CreatorReupStore` SQLite DB",
+    "search_type_used_as_substitute": false
+  },
+  "direct_space_probe": {
+    "public_unauth": {
+      "stop_reason": "access_blocked",
+      "requests": {
+        "total": 2,
+        "nav": 1,
+        "spi": 0,
+        "list": 1,
+        "detail": 0
+      },
+      "last_error": {
+        "stop_reason": "access_blocked",
+        "http_status": 412,
+        "bili_code": null,
+        "endpoint": "https://api.bilibili.com/x/space/wbi/arc/search",
+        "message": "Access blocked by server risk control (http=412, code=None): Precondition Failed"
+      }
+    },
+    "server_spi_unauth": {
+      "stop_reason": "captcha_required",
+      "requests": {
+        "total": 3,
+        "nav": 1,
+        "spi": 1,
+        "list": 1,
+        "detail": 0
+      },
+      "last_error": {
+        "stop_reason": "captcha_required",
+        "http_status": null,
+        "bili_code": -352,
+        "endpoint": "x/space/wbi/arc/search",
+        "message": "Captcha/challenge required (http=None, code=-352): 风控校验失败"
+      }
+    },
+    "real_chrome_authenticated_captures": {
+      "546195_pub_1": [
+        {
+          "mid": "546195",
+          "order": "pubdate",
+          "pn": 1,
+          "ps": 42,
+          "count": 686,
+          "items_count": 42,
+          "httpStatus": 200,
+          "code": 0,
+          "navElapsedMs": 4073,
+          "reqElapsedMs": 238,
+          "clickElapsedMs": null
+        }
+      ],
+      "546195_pub_12": [
+        {
+          "mid": "546195",
+          "order": "pubdate",
+          "pn": 1,
+          "ps": 42,
+          "count": 686,
+          "items_count": 42,
+          "httpStatus": 200,
+          "code": 0,
+          "navElapsedMs": 4073,
+          "reqElapsedMs": 238,
+          "clickElapsedMs": null
+        },
+        {
+          "mid": "546195",
+          "order": "pubdate",
+          "pn": 2,
+          "ps": 42,
+          "count": 686,
+          "items_count": 42,
+          "httpStatus": 200,
+          "code": 0,
+          "navElapsedMs": 30582,
+          "reqElapsedMs": 227,
+          "clickElapsedMs": 237
+        }
+      ],
+      "546195_click_1": [
+        {
+          "mid": "546195",
+          "order": "click",
+          "pn": 1,
+          "ps": 42,
+          "count": 686,
+          "items_count": 42,
+          "httpStatus": 200,
+          "code": 0,
+          "navElapsedMs": 47229,
+          "reqElapsedMs": 409,
+          "clickElapsedMs": 436
+        }
+      ],
+      "280793434_pub_12": [
+        {
+          "mid": "280793434",
+          "order": "pubdate",
+          "pn": 1,
+          "ps": 42,
+          "count": 233,
+          "items_count": 42,
+          "httpStatus": 200,
+          "code": 0,
+          "navElapsedMs": 3943,
+          "reqElapsedMs": 174,
+          "clickElapsedMs": null
+        },
+        {
+          "mid": "280793434",
+          "order": "pubdate",
+          "pn": 2,
+          "ps": 42,
+          "count": 233,
+          "items_count": 42,
+          "httpStatus": 200,
+          "code": 0,
+          "navElapsedMs": 16425,
+          "reqElapsedMs": 187,
+          "clickElapsedMs": 203
+        }
+      ],
+      "517327498_pub_12": [
+        {
+          "mid": "517327498",
+          "order": "pubdate",
+          "pn": 1,
+          "ps": 42,
+          "count": 500,
+          "items_count": 42,
+          "httpStatus": 200,
+          "code": 0,
+          "navElapsedMs": 4970,
+          "reqElapsedMs": 212,
+          "clickElapsedMs": null
+        },
+        {
+          "mid": "517327498",
+          "order": "pubdate",
+          "pn": 2,
+          "ps": 42,
+          "count": 500,
+          "items_count": 42,
+          "httpStatus": 200,
+          "code": 0,
+          "navElapsedMs": 18887,
+          "reqElapsedMs": 1055,
+          "clickElapsedMs": 1074
+        }
+      ]
+    }
+  },
+  "creator_profile_direct_live_benchmark": {
+    "546195_longform_giant": {
+      "creator_name": "老番茄",
+      "total_channel_videos": 686,
+      "first_n_qualified_pubdate": {
+        "benchmark": {
+          "request_id": "local_20261128_222342_546195",
+          "crawl_id": "ccr_20261128_2223_bilibili_546195",
+          "mid": "546195",
+          "mode": "full",
+          "selection_strategy": "first_n_qualified",
+          "list_order": "pubdate",
+          "stop_reason": "target_reached",
+          "status": "completed",
+          "out_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c546195\\first\\creator_crawl_bilibili_546195_20261128_2223_546195.json",
+          "checkpoint_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c546195\\first\\checkpoint_bilibili_546195_local_20261128_222342_546195.json",
+          "cache_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c546195\\first_cache.json",
+          "session": {
+            "session_seq": 1,
+            "mode": "full",
+            "started_at": "2026-11-28T22:23:42+08:00",
+            "ended_at": "2026-11-28T22:23:47+08:00",
+            "stop_reason": "target_reached",
+            "requests": {
+              "total": 5,
+              "nav": 0,
+              "spi": 1,
+              "list": 1,
+              "detail": 3
+            },
+            "counts": {
+              "listed_added": 42,
+              "candidates_added": 3,
+              "enriched_in_session": 3,
+              "qualified_added": 3
+            },
+            "cache": {
+              "hits": 0,
+              "misses": 3,
+              "refreshed": 0
+            },
+            "timings": {
+              "list_seconds": 0.0,
+              "detail_seconds": 4.408,
+              "total_seconds": 4.411
+            }
+          },
+          "cumulative": {
+            "sessions_count": 1,
+            "requests": {
+              "total": 5,
+              "nav": 0,
+              "spi": 1,
+              "list": 1,
+              "detail": 3
+            },
+            "listed_count": 42,
+            "enriched_count": 3,
+            "qualified_count": 3,
+            "qualified_total_found": 3,
+            "qualified_beyond_target": 0,
+            "filter_excluded": 39,
+            "pending_unenriched": 0,
+            "total_seconds": 4.411
+          },
+          "incremental": {
+            "mode": "full",
+            "list_order": "pubdate",
+            "recheck_window_days": 0,
+            "watermark_present": false,
+            "watermark_pubdate_before": null,
+            "watermark_bvids_before": [],
+            "watermark_stop": false,
+            "watermark_skipped_items": 0,
+            "recheck_promoted": 0,
+            "already_qualified_skipped": 0,
+            "recheck_unchanged_skipped": 0,
+            "watermark_updated": true,
+            "coverage_gap_below_floor": true,
+            "watermark_pubdate_after": 1795837800,
+            "full_backfill_completed": false,
+            "scanned_floor_pubdate": 1771923600
+          }
+        },
+        "summary": {
+          "qualified_returned": 3,
+          "qualified_total_found": 3,
+          "qualified_beyond_target": 0,
+          "old_exception_count": 0,
+          "collaborative_count": 1,
+          "items": [
+            {
+              "video_id": "BV1s6AXz2EWQ",
+              "title": "21世纪终于迎来他的失眠夜",
+              "views": 5461259,
+              "likes": 350462,
+              "duration_seconds": 248,
+              "published_at": "2026-02-28T12:01:18+08:00",
+              "is_old_over_365d": false,
+              "is_collaborative": false,
+              "primary_uploader_id": null
+            },
+            {
+              "video_id": "BV1RDG46KExf",
+              "title": "我 爱 吃 面",
+              "views": 3276424,
+              "likes": 190533,
+              "duration_seconds": 247,
+              "published_at": "2026-05-22T19:48:25+08:00",
+              "is_old_over_365d": false,
+              "is_collaborative": true,
+              "primary_uploader_id": "1577804"
+            },
+            {
+              "video_id": "BV1wDNH6jEEG",
+              "title": "【老番茄/某幻】你毕业啦！",
+              "views": 2526202,
+              "likes": 312817,
+              "duration_seconds": 214,
+              "published_at": "2026-07-11T12:00:00+08:00",
+              "is_old_over_365d": false,
+              "is_collaborative": false,
+              "primary_uploader_id": null
+            }
+          ]
+        },
+        "exclusions": {
+          "over_duration": 39,
+          "below_views": 0,
+          "below_likes": 0,
+          "too_old": 0,
+          "missing_metrics": 0,
+          "note": 0
+        },
+        "store_ingest": {
+          "schema_v11_valid": true,
+          "valid_videos_count": 3,
+          "videos_inserted": 3,
+          "passed_count": 3
+        }
+      },
+      "top_n_channel_pubdate_84": {
+        "benchmark": {
+          "request_id": "local_20261128_222347_546195",
+          "crawl_id": "ccr_20261128_2223_bilibili_546195",
+          "mid": "546195",
+          "mode": "full",
+          "selection_strategy": "top_n_channel",
+          "list_order": "pubdate",
+          "stop_reason": "scan_limit_reached",
+          "status": "completed",
+          "out_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c546195\\pub2\\creator_crawl_bilibili_546195_20261128_2223_546195.json",
+          "checkpoint_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c546195\\pub2\\checkpoint_bilibili_546195_local_20261128_222347_546195.json",
+          "cache_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c546195\\pub2_cache.json",
+          "session": {
+            "session_seq": 1,
+            "mode": "full",
+            "started_at": "2026-11-28T22:23:47+08:00",
+            "ended_at": "2026-11-28T22:23:58+08:00",
+            "stop_reason": "scan_limit_reached",
+            "requests": {
+              "total": 7,
+              "nav": 0,
+              "spi": 1,
+              "list": 2,
+              "detail": 4
+            },
+            "counts": {
+              "listed_added": 84,
+              "candidates_added": 4,
+              "enriched_in_session": 4,
+              "qualified_added": 4
+            },
+            "cache": {
+              "hits": 0,
+              "misses": 4,
+              "refreshed": 0
+            },
+            "timings": {
+              "list_seconds": 0.0,
+              "detail_seconds": 10.923,
+              "total_seconds": 10.938
+            }
+          },
+          "cumulative": {
+            "sessions_count": 1,
+            "requests": {
+              "total": 7,
+              "nav": 0,
+              "spi": 1,
+              "list": 2,
+              "detail": 4
+            },
+            "listed_count": 84,
+            "enriched_count": 4,
+            "qualified_count": 3,
+            "qualified_total_found": 4,
+            "qualified_beyond_target": 1,
+            "filter_excluded": 80,
+            "pending_unenriched": 0,
+            "total_seconds": 10.938
+          },
+          "incremental": {
+            "mode": "full",
+            "list_order": "pubdate",
+            "recheck_window_days": 0,
+            "watermark_present": false,
+            "watermark_pubdate_before": null,
+            "watermark_bvids_before": [],
+            "watermark_stop": false,
+            "watermark_skipped_items": 0,
+            "recheck_promoted": 0,
+            "already_qualified_skipped": 0,
+            "recheck_unchanged_skipped": 0,
+            "watermark_updated": true,
+            "coverage_gap_below_floor": true,
+            "watermark_pubdate_after": 1795837800,
+            "full_backfill_completed": false,
+            "scanned_floor_pubdate": 1748662200
+          }
+        },
+        "summary": {
+          "qualified_returned": 3,
+          "qualified_total_found": 4,
+          "qualified_beyond_target": 1,
+          "old_exception_count": 0,
+          "collaborative_count": 1,
+          "items": [
+            {
+              "video_id": "BV1s6AXz2EWQ",
+              "title": "21世纪终于迎来他的失眠夜",
+              "views": 5461259,
+              "likes": 350464,
+              "duration_seconds": 248,
+              "published_at": "2026-02-28T12:01:18+08:00",
+              "is_old_over_365d": false,
+              "is_collaborative": false,
+              "primary_uploader_id": null
+            },
+            {
+              "video_id": "BV1RDG46KExf",
+              "title": "我 爱 吃 面",
+              "views": 3276424,
+              "likes": 190533,
+              "duration_seconds": 247,
+              "published_at": "2026-05-22T19:48:25+08:00",
+              "is_old_over_365d": false,
+              "is_collaborative": true,
+              "primary_uploader_id": "1577804"
+            },
+            {
+              "video_id": "BV17oksBzEzY",
+              "title": "抓马的正确打开方式",
+              "views": 3176783,
+              "likes": 119357,
+              "duration_seconds": 104,
+              "published_at": "2026-01-19T10:00:00+08:00",
+              "is_old_over_365d": false,
+              "is_collaborative": false,
+              "primary_uploader_id": null
+            }
+          ]
+        },
+        "exclusions": {
+          "over_duration": 80,
+          "below_views": 0,
+          "below_likes": 0,
+          "too_old": 0,
+          "missing_metrics": 0,
+          "note": 0
+        }
+      },
+      "top_n_channel_click_p1": {
+        "benchmark": {
+          "request_id": "local_20261128_222358_546195",
+          "crawl_id": "ccr_20261128_2223_bilibili_546195",
+          "mid": "546195",
+          "mode": "full",
+          "selection_strategy": "top_n_channel",
+          "list_order": "click",
+          "stop_reason": "scan_limit_reached",
+          "status": "completed",
+          "out_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c546195\\click\\creator_crawl_bilibili_546195_20261128_2223_546195.json",
+          "checkpoint_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c546195\\click\\checkpoint_bilibili_546195_local_20261128_222358_546195.json",
+          "cache_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c546195\\click_cache.json",
+          "session": {
+            "session_seq": 1,
+            "mode": "full",
+            "started_at": "2026-11-28T22:23:58+08:00",
+            "ended_at": "2026-11-28T22:24:01+08:00",
+            "stop_reason": "scan_limit_reached",
+            "requests": {
+              "total": 7,
+              "nav": 0,
+              "spi": 1,
+              "list": 1,
+              "detail": 5
+            },
+            "counts": {
+              "listed_added": 42,
+              "candidates_added": 5,
+              "enriched_in_session": 5,
+              "qualified_added": 5
+            },
+            "cache": {
+              "hits": 0,
+              "misses": 5,
+              "refreshed": 0
+            },
+            "timings": {
+              "list_seconds": 0.0,
+              "detail_seconds": 3.106,
+              "total_seconds": 3.111
+            }
+          },
+          "cumulative": {
+            "sessions_count": 1,
+            "requests": {
+              "total": 7,
+              "nav": 0,
+              "spi": 1,
+              "list": 1,
+              "detail": 5
+            },
+            "listed_count": 42,
+            "enriched_count": 5,
+            "qualified_count": 3,
+            "qualified_total_found": 5,
+            "qualified_beyond_target": 2,
+            "filter_excluded": 37,
+            "pending_unenriched": 0,
+            "total_seconds": 3.111
+          },
+          "incremental": {
+            "mode": "full",
+            "list_order": "click",
+            "recheck_window_days": 0,
+            "watermark_present": false,
+            "watermark_pubdate_before": null,
+            "watermark_bvids_before": [],
+            "watermark_stop": false,
+            "watermark_skipped_items": 0,
+            "recheck_promoted": 0,
+            "already_qualified_skipped": 0,
+            "recheck_unchanged_skipped": 0,
+            "watermark_updated": false,
+            "coverage_gap_below_floor": false,
+            "watermark_pubdate_after": null
+          }
+        },
+        "summary": {
+          "qualified_returned": 3,
+          "qualified_total_found": 5,
+          "qualified_beyond_target": 2,
+          "old_exception_count": 3,
+          "collaborative_count": 3,
+          "items": [
+            {
+              "video_id": "BV1p7411Y7BC",
+              "title": "最强自夸王！！！！！",
+              "views": 41572043,
+              "likes": 1972364,
+              "duration_seconds": 231,
+              "published_at": "2020-01-25T12:00:12+08:00",
+              "is_old_over_365d": true,
+              "is_collaborative": true,
+              "primary_uploader_id": "1577804"
+            },
+            {
+              "video_id": "BV19k4y1r75k",
+              "title": "最强尴尬王！！！！！！",
+              "views": 20176486,
+              "likes": 1185838,
+              "duration_seconds": 186,
+              "published_at": "2020-05-01T12:00:42+08:00",
+              "is_old_over_365d": true,
+              "is_collaborative": true,
+              "primary_uploader_id": "1577804"
+            },
+            {
+              "video_id": "BV1uT4y127Ux",
+              "title": "上司的葬礼上大家都哭了",
+              "views": 19193250,
+              "likes": 1081717,
+              "duration_seconds": 228,
+              "published_at": "2022-01-22T12:15:08+08:00",
+              "is_old_over_365d": true,
+              "is_collaborative": true,
+              "primary_uploader_id": "5294454"
+            }
+          ]
+        },
+        "exclusions": {
+          "over_duration": 37,
+          "below_views": 0,
+          "below_likes": 0,
+          "too_old": 0,
+          "missing_metrics": 0,
+          "note": 0
+        },
+        "store_ingest": {
+          "schema_v11_valid": true,
+          "valid_videos_count": 3,
+          "videos_inserted": 3,
+          "passed_count": 3
+        }
+      },
+      "comparison_first_n_vs_top_n": {
+        "first_3_pubdate_ids": [
+          "BV1s6AXz2EWQ",
+          "BV1RDG46KExf",
+          "BV1wDNH6jEEG"
+        ],
+        "top_3_pubdate_84_ids": [
+          "BV1s6AXz2EWQ",
+          "BV1RDG46KExf",
+          "BV17oksBzEzY"
+        ],
+        "top_3_click_p1_ids": [
+          "BV1p7411Y7BC",
+          "BV19k4y1r75k",
+          "BV1uT4y127Ux"
+        ],
+        "overlap_first3_vs_click_top3": 0,
+        "overlap_pubdate84_vs_click_top3": 0,
+        "p2_outranked_p1_item": [
+          "BV17oksBzEzY"
+        ]
+      }
+    },
+    "280793434_sparse_multiyear": {
+      "creator_name": "手工耿",
+      "full_first_n_pubdate": {
+        "benchmark": {
+          "request_id": "local_20261128_222401_280793434",
+          "crawl_id": "ccr_20261128_2224_bilibili_280793434",
+          "mid": "280793434",
+          "mode": "full",
+          "selection_strategy": "first_n_qualified",
+          "list_order": "pubdate",
+          "stop_reason": "target_reached",
+          "status": "completed",
+          "out_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c280793434\\full\\creator_crawl_bilibili_280793434_20261128_2224_793434.json",
+          "checkpoint_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c280793434\\full\\checkpoint_bilibili_280793434_local_20261128_222401_280793434.json",
+          "cache_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c280793434\\cache.json",
+          "session": {
+            "session_seq": 1,
+            "mode": "full",
+            "started_at": "2026-11-28T22:24:01+08:00",
+            "ended_at": "2026-11-28T22:24:04+08:00",
+            "stop_reason": "target_reached",
+            "requests": {
+              "total": 7,
+              "nav": 0,
+              "spi": 1,
+              "list": 1,
+              "detail": 5
+            },
+            "counts": {
+              "listed_added": 42,
+              "candidates_added": 14,
+              "enriched_in_session": 5,
+              "qualified_added": 5
+            },
+            "cache": {
+              "hits": 0,
+              "misses": 5,
+              "refreshed": 0
+            },
+            "timings": {
+              "list_seconds": 0.0,
+              "detail_seconds": 2.755,
+              "total_seconds": 2.757
+            }
+          },
+          "cumulative": {
+            "sessions_count": 1,
+            "requests": {
+              "total": 7,
+              "nav": 0,
+              "spi": 1,
+              "list": 1,
+              "detail": 5
+            },
+            "listed_count": 42,
+            "enriched_count": 5,
+            "qualified_count": 5,
+            "qualified_total_found": 5,
+            "qualified_beyond_target": 0,
+            "filter_excluded": 28,
+            "pending_unenriched": 9,
+            "total_seconds": 2.757
+          },
+          "incremental": {
+            "mode": "full",
+            "list_order": "pubdate",
+            "recheck_window_days": 0,
+            "watermark_present": false,
+            "watermark_pubdate_before": null,
+            "watermark_bvids_before": [],
+            "watermark_stop": false,
+            "watermark_skipped_items": 0,
+            "recheck_promoted": 0,
+            "already_qualified_skipped": 0,
+            "recheck_unchanged_skipped": 0,
+            "watermark_updated": true,
+            "coverage_gap_below_floor": true,
+            "watermark_pubdate_after": 1794225663,
+            "full_backfill_completed": false,
+            "scanned_floor_pubdate": 1672480800
+          }
+        },
+        "summary": {
+          "qualified_returned": 5,
+          "qualified_total_found": 5,
+          "qualified_beyond_target": 0,
+          "old_exception_count": 4,
+          "collaborative_count": 2,
+          "items": [
+            {
+              "video_id": "BV1XbrYY4E35",
+              "title": "上B站！弹幕看春晚",
+              "views": 6157423,
+              "likes": 224421,
+              "duration_seconds": 31,
+              "published_at": "2025-01-09T10:05:00+08:00",
+              "is_old_over_365d": true,
+              "is_collaborative": true,
+              "primary_uploader_id": "8047632"
+            },
+            {
+              "video_id": "BV1ph41177H5",
+              "title": "做了一个赋予食物生命的盘子",
+              "views": 5556703,
+              "likes": 316003,
+              "duration_seconds": 195,
+              "published_at": "2023-04-28T11:54:00+08:00",
+              "is_old_over_365d": true,
+              "is_collaborative": false,
+              "primary_uploader_id": null
+            },
+            {
+              "video_id": "BV1zpS3YhE4a",
+              "title": "做了一根大慈大悲钓鱼竿",
+              "views": 5150687,
+              "likes": 328267,
+              "duration_seconds": 193,
+              "published_at": "2024-10-30T19:22:14+08:00",
+              "is_old_over_365d": true,
+              "is_collaborative": false,
+              "primary_uploader_id": null
+            },
+            {
+              "video_id": "BV1wZ92BBEGV",
+              "title": "《赢》：献给正在“折腾”的年轻人",
+              "views": 4816230,
+              "likes": 128638,
+              "duration_seconds": 260,
+              "published_at": "2026-05-04T10:00:00+08:00",
+              "is_old_over_365d": false,
+              "is_collaborative": true,
+              "primary_uploader_id": "8047632"
+            },
+            {
+              "video_id": "BV1jD4y1W7XH",
+              "title": "又是一年",
+              "views": 3854629,
+              "likes": 450369,
+              "duration_seconds": 126,
+              "published_at": "2023-01-13T13:14:41+08:00",
+              "is_old_over_365d": true,
+              "is_collaborative": false,
+              "primary_uploader_id": null
+            }
+          ]
+        },
+        "exclusions": {
+          "over_duration": 28,
+          "below_views": 0,
+          "below_likes": 0,
+          "too_old": 0,
+          "missing_metrics": 0,
+          "note": 0
+        },
+        "store_ingest": {
+          "schema_v11_valid": true,
+          "valid_videos_count": 5,
+          "videos_inserted": 5,
+          "passed_count": 5
+        }
+      },
+      "watermark_on_early_stop": {
+        "mid": "280793434",
+        "high_water_pubdate": 1794225663,
+        "high_water_bvids": [
+          "BV1QUW46oEuT"
+        ],
+        "scanned_floor_pubdate": 1672480800,
+        "scanned_floor_bvid": "BV1Pg411x76q",
+        "scanned_count": 42,
+        "full_backfill_completed": false,
+        "coverage_gap_below_floor": true,
+        "last_completed_at": "2026-11-28T22:24:04+08:00",
+        "last_stop_reason": "target_reached",
+        "last_mode": "full",
+        "known_video_states": {
+          "BV1QUW46oEuT": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 4053979,
+            "likes_at_check": null
+          },
+          "BV19v7S65ESU": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 4160525,
+            "likes_at_check": null
+          },
+          "BV1CpyPBFEHC": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 7544197,
+            "likes_at_check": null
+          },
+          "BV1wa15BZEk8": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 2518323,
+            "likes_at_check": null
+          },
+          "BV1FynzzEEUK": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 3214435,
+            "likes_at_check": null
+          },
+          "BV1oeMEznEj2": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 3228574,
+            "likes_at_check": null
+          },
+          "BV1dRE4zNEdg": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 4140299,
+            "likes_at_check": null
+          },
+          "BV1pEwvevEYU": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 20954206,
+            "likes_at_check": null
+          },
+          "BV1QiiiYDEAz": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 4219443,
+            "likes_at_check": null
+          },
+          "BV1UD421G7gQ": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 5733208,
+            "likes_at_check": null
+          },
+          "BV1Pt421F78Y": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 5309104,
+            "likes_at_check": null
+          },
+          "BV1cH4y1T7bH": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 2372558,
+            "likes_at_check": null
+          },
+          "BV1EZ42187Hg": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 5422373,
+            "likes_at_check": null
+          },
+          "BV1BK421y7Qk": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 5499633,
+            "likes_at_check": null
+          },
+          "BV1ok4y1Q7Dj": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 8808050,
+            "likes_at_check": null
+          },
+          "BV1xt4y1f7om": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 4873975,
+            "likes_at_check": null
+          },
+          "BV1ow411t734": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 5364382,
+            "likes_at_check": null
+          },
+          "BV19w411T7pk": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 18042382,
+            "likes_at_check": null
+          },
+          "BV1Z34y1P72Q": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 3526093,
+            "likes_at_check": null
+          },
+          "BV14w411i74b": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 4247446,
+            "likes_at_check": null
+          },
+          "BV1GW4y1d7s6": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 10645818,
+            "likes_at_check": null
+          },
+          "BV1wP411B7Zx": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 7053930,
+            "likes_at_check": null
+          },
+          "BV1HP411D7Rj": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 8970679,
+            "likes_at_check": null
+          },
+          "BV16k4y1e7w3": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 7583578,
+            "likes_at_check": null
+          },
+          "BV1HL41117oQ": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 3457449,
+            "likes_at_check": null
+          },
+          "BV1j24y1W7LQ": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 3433338,
+            "likes_at_check": null
+          },
+          "BV1JR4y1e7BS": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 5540614,
+            "likes_at_check": null
+          },
+          "BV1Pg411x76q": {
+            "status": "excluded",
+            "reason": "over_duration",
+            "views_at_check": 5054008,
+            "likes_at_check": null
+          },
+          "BV1XbrYY4E35": {
+            "status": "qualified",
+            "reason": "passed",
+            "views_at_check": 6157423,
+            "likes_at_check": 224421
+          },
+          "BV1ph41177H5": {
+            "status": "qualified",
+            "reason": "passed",
+            "views_at_check": 5556703,
+            "likes_at_check": 316003
+          },
+          "BV1zpS3YhE4a": {
+            "status": "qualified",
+            "reason": "passed",
+            "views_at_check": 5150687,
+            "likes_at_check": 328267
+          },
+          "BV1wZ92BBEGV": {
+            "status": "qualified",
+            "reason": "passed",
+            "views_at_check": 4816230,
+            "likes_at_check": 128638
+          },
+          "BV1jD4y1W7XH": {
+            "status": "qualified",
+            "reason": "passed",
+            "views_at_check": 3854629,
+            "likes_at_check": 450369
+          }
+        }
+      },
+      "incremental_0_new": {
+        "request_id": "local_20261128_222404_280793434",
+        "crawl_id": "ccr_20261128_2224_bilibili_280793434",
+        "mid": "280793434",
+        "mode": "incremental",
+        "selection_strategy": "first_n_qualified",
+        "list_order": "pubdate",
+        "stop_reason": "profile_exhausted",
+        "status": "completed",
+        "out_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c280793434\\inc0\\creator_crawl_bilibili_280793434_20261128_2224_793434.json",
+        "checkpoint_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c280793434\\inc0\\checkpoint_bilibili_280793434_local_20261128_222404_280793434.json",
+        "cache_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c280793434\\cache.json",
+        "session": {
+          "session_seq": 1,
+          "mode": "incremental",
+          "started_at": "2026-11-28T22:24:04+08:00",
+          "ended_at": "2026-11-28T22:24:04+08:00",
+          "stop_reason": "profile_exhausted",
+          "requests": {
+            "total": 1,
+            "nav": 0,
+            "spi": 0,
+            "list": 1,
+            "detail": 0
+          },
+          "counts": {
+            "listed_added": 0,
+            "candidates_added": 0,
+            "enriched_in_session": 0,
+            "qualified_added": 0
+          },
+          "cache": {
+            "hits": 0,
+            "misses": 0,
+            "refreshed": 0
+          },
+          "timings": {
+            "list_seconds": 0.0,
+            "detail_seconds": 0.0,
+            "total_seconds": 0.002
+          }
+        },
+        "cumulative": {
+          "sessions_count": 1,
+          "requests": {
+            "total": 1,
+            "nav": 0,
+            "spi": 0,
+            "list": 1,
+            "detail": 0
+          },
+          "listed_count": 0,
+          "enriched_count": 0,
+          "qualified_count": 0,
+          "qualified_total_found": 0,
+          "qualified_beyond_target": 0,
+          "filter_excluded": 0,
+          "pending_unenriched": 0,
+          "total_seconds": 0.002
+        },
+        "incremental": {
+          "mode": "incremental",
+          "list_order": "pubdate",
+          "recheck_window_days": 0,
+          "watermark_present": true,
+          "watermark_pubdate_before": 1794225663,
+          "watermark_bvids_before": [
+            "BV1QUW46oEuT"
+          ],
+          "watermark_stop": true,
+          "watermark_skipped_items": 3,
+          "recheck_promoted": 0,
+          "already_qualified_skipped": 0,
+          "recheck_unchanged_skipped": 0,
+          "watermark_updated": true,
+          "coverage_gap_below_floor": true,
+          "watermark_pubdate_after": 1794225663,
+          "full_backfill_completed": false,
+          "scanned_floor_pubdate": 1672480800
+        }
+      },
+      "cache_ttl_hit": {
+        "request_id": "local_20261128_222404_280793434",
+        "crawl_id": "ccr_20261128_2224_bilibili_280793434",
+        "mid": "280793434",
+        "mode": "full",
+        "selection_strategy": "first_n_qualified",
+        "list_order": "pubdate",
+        "stop_reason": "target_reached",
+        "status": "completed",
+        "out_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c280793434\\ttl\\creator_crawl_bilibili_280793434_20261128_2224_793434.json",
+        "checkpoint_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c280793434\\ttl\\checkpoint_bilibili_280793434_local_20261128_222404_280793434.json",
+        "cache_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c280793434\\cache.json",
+        "session": {
+          "session_seq": 1,
+          "mode": "full",
+          "started_at": "2026-11-28T22:24:04+08:00",
+          "ended_at": "2026-11-28T22:24:04+08:00",
+          "stop_reason": "target_reached",
+          "requests": {
+            "total": 1,
+            "nav": 0,
+            "spi": 0,
+            "list": 1,
+            "detail": 0
+          },
+          "counts": {
+            "listed_added": 42,
+            "candidates_added": 14,
+            "enriched_in_session": 5,
+            "qualified_added": 5
+          },
+          "cache": {
+            "hits": 5,
+            "misses": 0,
+            "refreshed": 0
+          },
+          "timings": {
+            "list_seconds": 0.0,
+            "detail_seconds": 0.001,
+            "total_seconds": 0.03
+          }
+        },
+        "cumulative": {
+          "sessions_count": 1,
+          "requests": {
+            "total": 1,
+            "nav": 0,
+            "spi": 0,
+            "list": 1,
+            "detail": 0
+          },
+          "listed_count": 42,
+          "enriched_count": 5,
+          "qualified_count": 5,
+          "qualified_total_found": 5,
+          "qualified_beyond_target": 0,
+          "filter_excluded": 28,
+          "pending_unenriched": 9,
+          "total_seconds": 0.03
+        },
+        "incremental": {
+          "mode": "full",
+          "list_order": "pubdate",
+          "recheck_window_days": 0,
+          "watermark_present": false,
+          "watermark_pubdate_before": null,
+          "watermark_bvids_before": [],
+          "watermark_stop": false,
+          "watermark_skipped_items": 0,
+          "recheck_promoted": 0,
+          "already_qualified_skipped": 0,
+          "recheck_unchanged_skipped": 0,
+          "watermark_updated": true,
+          "coverage_gap_below_floor": true,
+          "watermark_pubdate_after": 1794225663,
+          "full_backfill_completed": false,
+          "scanned_floor_pubdate": 1672480800
+        }
+      },
+      "refresh_metrics_forced": {
+        "request_id": "local_20261128_222404_280793434",
+        "crawl_id": "ccr_20261128_2224_bilibili_280793434",
+        "mid": "280793434",
+        "mode": "full",
+        "selection_strategy": "first_n_qualified",
+        "list_order": "pubdate",
+        "stop_reason": "target_reached",
+        "status": "completed",
+        "out_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c280793434\\refresh\\creator_crawl_bilibili_280793434_20261128_2224_793434.json",
+        "checkpoint_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c280793434\\refresh\\checkpoint_bilibili_280793434_local_20261128_222404_280793434.json",
+        "cache_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c280793434\\cache.json",
+        "session": {
+          "session_seq": 1,
+          "mode": "full",
+          "started_at": "2026-11-28T22:24:04+08:00",
+          "ended_at": "2026-11-28T22:24:15+08:00",
+          "stop_reason": "target_reached",
+          "requests": {
+            "total": 7,
+            "nav": 0,
+            "spi": 1,
+            "list": 1,
+            "detail": 5
+          },
+          "counts": {
+            "listed_added": 42,
+            "candidates_added": 14,
+            "enriched_in_session": 5,
+            "qualified_added": 5
+          },
+          "cache": {
+            "hits": 0,
+            "misses": 0,
+            "refreshed": 5
+          },
+          "timings": {
+            "list_seconds": 0.0,
+            "detail_seconds": 11.122,
+            "total_seconds": 11.167
+          }
+        },
+        "cumulative": {
+          "sessions_count": 1,
+          "requests": {
+            "total": 7,
+            "nav": 0,
+            "spi": 1,
+            "list": 1,
+            "detail": 5
+          },
+          "listed_count": 42,
+          "enriched_count": 5,
+          "qualified_count": 5,
+          "qualified_total_found": 5,
+          "qualified_beyond_target": 0,
+          "filter_excluded": 28,
+          "pending_unenriched": 9,
+          "total_seconds": 11.167
+        },
+        "incremental": {
+          "mode": "full",
+          "list_order": "pubdate",
+          "recheck_window_days": 0,
+          "watermark_present": false,
+          "watermark_pubdate_before": null,
+          "watermark_bvids_before": [],
+          "watermark_stop": false,
+          "watermark_skipped_items": 0,
+          "recheck_promoted": 0,
+          "already_qualified_skipped": 0,
+          "recheck_unchanged_skipped": 0,
+          "watermark_updated": true,
+          "coverage_gap_below_floor": true,
+          "watermark_pubdate_after": 1794225663,
+          "full_backfill_completed": false,
+          "scanned_floor_pubdate": 1672480800
+        }
+      },
+      "interrupted_session1": {
+        "request_id": "local_20261128_222415_280793434",
+        "crawl_id": "ccr_20261128_2224_bilibili_280793434",
+        "mid": "280793434",
+        "mode": "full",
+        "selection_strategy": "first_n_qualified",
+        "list_order": "pubdate",
+        "stop_reason": "rate_limited",
+        "status": "interrupted",
+        "out_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c280793434\\resume_flow\\creator_crawl_bilibili_280793434_20261128_2224_793434.json",
+        "checkpoint_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c280793434\\resume_flow\\checkpoint_bilibili_280793434_local_20261128_222415_280793434.json",
+        "cache_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c280793434\\resume_cache.json",
+        "session": {
+          "session_seq": 1,
+          "mode": "full",
+          "started_at": "2026-11-28T22:24:15+08:00",
+          "ended_at": "2026-11-28T22:24:18+08:00",
+          "stop_reason": "rate_limited",
+          "requests": {
+            "total": 4,
+            "nav": 0,
+            "spi": 1,
+            "list": 1,
+            "detail": 2
+          },
+          "counts": {
+            "listed_added": 42,
+            "candidates_added": 14,
+            "enriched_in_session": 2,
+            "qualified_added": 2
+          },
+          "cache": {
+            "hits": 0,
+            "misses": 2,
+            "refreshed": 0
+          },
+          "timings": {
+            "list_seconds": 0.0,
+            "detail_seconds": 2.863,
+            "total_seconds": 2.866
+          }
+        },
+        "cumulative": {
+          "sessions_count": 1,
+          "requests": {
+            "total": 4,
+            "nav": 0,
+            "spi": 1,
+            "list": 1,
+            "detail": 2
+          },
+          "listed_count": 42,
+          "enriched_count": 2,
+          "qualified_count": 2,
+          "qualified_total_found": 2,
+          "qualified_beyond_target": 0,
+          "filter_excluded": 28,
+          "pending_unenriched": 12,
+          "total_seconds": 2.866
+        },
+        "incremental": {
+          "mode": "full",
+          "list_order": "pubdate",
+          "recheck_window_days": 0,
+          "watermark_present": false,
+          "watermark_pubdate_before": null,
+          "watermark_bvids_before": [],
+          "watermark_stop": false,
+          "watermark_skipped_items": 0,
+          "recheck_promoted": 0,
+          "already_qualified_skipped": 0,
+          "recheck_unchanged_skipped": 0,
+          "watermark_updated": false,
+          "coverage_gap_below_floor": false,
+          "watermark_pubdate_after": null
+        }
+      },
+      "resumed_session2": {
+        "request_id": "local_20261128_222415_280793434",
+        "crawl_id": "ccr_20261128_2224_bilibili_280793434",
+        "mid": "280793434",
+        "mode": "resume",
+        "selection_strategy": "first_n_qualified",
+        "list_order": "pubdate",
+        "stop_reason": "target_reached",
+        "status": "completed",
+        "out_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c280793434\\resume_flow\\creator_crawl_bilibili_280793434_20261128_2224_793434.json",
+        "checkpoint_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c280793434\\resume_flow\\checkpoint_bilibili_280793434_local_20261128_222415_280793434.json",
+        "cache_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c280793434\\resume_cache.json",
+        "session": {
+          "session_seq": 2,
+          "mode": "resume",
+          "started_at": "2026-11-28T22:24:18+08:00",
+          "ended_at": "2026-11-28T22:24:22+08:00",
+          "stop_reason": "target_reached",
+          "requests": {
+            "total": 4,
+            "nav": 0,
+            "spi": 1,
+            "list": 0,
+            "detail": 3
+          },
+          "counts": {
+            "listed_added": 0,
+            "candidates_added": 0,
+            "enriched_in_session": 3,
+            "qualified_added": 3
+          },
+          "cache": {
+            "hits": 0,
+            "misses": 3,
+            "refreshed": 0
+          },
+          "timings": {
+            "list_seconds": 0.0,
+            "detail_seconds": 4.074,
+            "total_seconds": 4.106
+          }
+        },
+        "cumulative": {
+          "sessions_count": 2,
+          "requests": {
+            "total": 8,
+            "nav": 0,
+            "spi": 2,
+            "list": 1,
+            "detail": 5
+          },
+          "listed_count": 42,
+          "enriched_count": 5,
+          "qualified_count": 5,
+          "qualified_total_found": 5,
+          "qualified_beyond_target": 0,
+          "filter_excluded": 28,
+          "pending_unenriched": 9,
+          "total_seconds": 6.972
+        },
+        "incremental": {
+          "mode": "full",
+          "list_order": "pubdate",
+          "recheck_window_days": 0,
+          "watermark_present": false,
+          "watermark_pubdate_before": null,
+          "watermark_bvids_before": [],
+          "watermark_stop": false,
+          "watermark_skipped_items": 0,
+          "recheck_promoted": 0,
+          "already_qualified_skipped": 0,
+          "recheck_unchanged_skipped": 0,
+          "watermark_updated": true,
+          "coverage_gap_below_floor": true,
+          "watermark_pubdate_after": 1794225663,
+          "full_backfill_completed": false,
+          "scanned_floor_pubdate": 1672480800
+        }
+      },
+      "resume_exact_parity": true
+    },
+    "517327498_high_volume_mix": {
+      "creator_name": "罗翔说刑法",
+      "full_first_n_pubdate": {
+        "benchmark": {
+          "request_id": "local_20261128_222423_517327498",
+          "crawl_id": "ccr_20261128_2224_bilibili_517327498",
+          "mid": "517327498",
+          "mode": "full",
+          "selection_strategy": "first_n_qualified",
+          "list_order": "pubdate",
+          "stop_reason": "target_reached",
+          "status": "completed",
+          "out_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c517327498\\full\\creator_crawl_bilibili_517327498_20261128_2224_327498.json",
+          "checkpoint_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c517327498\\full\\checkpoint_bilibili_517327498_local_20261128_222423_517327498.json",
+          "cache_path": "D:\\Unity\\Temp\\bili_profile_bench_377gv06v\\c517327498\\cache.json",
+          "session": {
+            "session_seq": 1,
+            "mode": "full",
+            "started_at": "2026-11-28T22:24:23+08:00",
+            "ended_at": "2026-11-28T22:24:29+08:00",
+            "stop_reason": "target_reached",
+            "requests": {
+              "total": 7,
+              "nav": 0,
+              "spi": 1,
+              "list": 1,
+              "detail": 5
+            },
+            "counts": {
+              "listed_added": 42,
+              "candidates_added": 5,
+              "enriched_in_session": 5,
+              "qualified_added": 5
+            },
+            "cache": {
+              "hits": 0,
+              "misses": 5,
+              "refreshed": 0
+            },
+            "timings": {
+              "list_seconds": 0.0,
+              "detail_seconds": 6.479,
+              "total_seconds": 6.484
+            }
+          },
+          "cumulative": {
+            "sessions_count": 1,
+            "requests": {
+              "total": 7,
+              "nav": 0,
+              "spi": 1,
+              "list": 1,
+              "detail": 5
+            },
+            "listed_count": 42,
+            "enriched_count": 5,
+            "qualified_count": 5,
+            "qualified_total_found": 5,
+            "qualified_beyond_target": 0,
+            "filter_excluded": 37,
+            "pending_unenriched": 0,
+            "total_seconds": 6.484
+          },
+          "incremental": {
+            "mode": "full",
+            "list_order": "pubdate",
+            "recheck_window_days": 0,
+            "watermark_present": false,
+            "watermark_pubdate_before": null,
+            "watermark_bvids_before": [],
+            "watermark_stop": false,
+            "watermark_skipped_items": 0,
+            "recheck_promoted": 0,
+            "already_qualified_skipped": 0,
+            "recheck_unchanged_skipped": 0,
+            "watermark_updated": true,
+            "coverage_gap_below_floor": true,
+            "watermark_pubdate_after": 1795755600,
+            "full_backfill_completed": false,
+            "scanned_floor_pubdate": 1770518757
+          }
+        },
+        "summary": {
+          "qualified_returned": 5,
+          "qualified_total_found": 5,
+          "qualified_beyond_target": 0,
+          "old_exception_count": 0,
+          "collaborative_count": 0,
+          "items": [
+            {
+              "video_id": "BV12FXoBPEKE",
+              "title": "人文十问，快问快答",
+              "views": 1322814,
+              "likes": 144385,
+              "duration_seconds": 229,
+              "published_at": "2026-04-03T11:00:00+08:00",
+              "is_old_over_365d": false,
+              "is_collaborative": false,
+              "primary_uploader_id": null
+            },
+            {
+              "video_id": "BV19hxM65EHY",
+              "title": "【罗翔】张三给自己办了场葬礼，就为逃一次酒驾",
+              "views": 1046369,
+              "likes": 112439,
+              "duration_seconds": 298,
+              "published_at": "2026-10-30T11:00:00+08:00",
+              "is_old_over_365d": false,
+              "is_collaborative": false,
+              "primary_uploader_id": null
+            },
+            {
+              "video_id": "BV1bx9VBHEsy",
+              "title": "愚人的请教",
+              "views": 1029949,
+              "likes": 90031,
+              "duration_seconds": 298,
+              "published_at": "2026-04-01T10:10:00+08:00",
+              "is_old_over_365d": false,
+              "is_collaborative": false,
+              "primary_uploader_id": null
+            },
+            {
+              "video_id": "BV1yjxG6gE4G",
+              "title": "【罗翔】飞机上有点小随想，我也试试AI视频。",
+              "views": 1024468,
+              "likes": 115962,
+              "duration_seconds": 109,
+              "published_at": "2026-10-28T11:00:00+08:00",
+              "is_old_over_365d": false,
+              "is_collaborative": false,
+              "primary_uploader_id": null
+            },
+            {
+              "video_id": "BV1Qf5z6KEXu",
+              "title": "【罗翔】去世的表弟深夜来电，午夜惊魂案情与法律分析",
+              "views": 964872,
+              "likes": 120389,
+              "duration_seconds": 269,
+              "published_at": "2026-05-16T11:00:00+08:00",
+              "is_old_over_365d": false,
+              "is_collaborative": false,
+              "primary_uploader_id": null
+            }
+          ]
+        },
+        "exclusions": {
+          "over_duration": 37,
+          "below_views": 0,
+          "below_likes": 0,
+          "too_old": 0,
+          "missing_metrics": 0,
+          "note": 0
+        },
+        "store_ingest": {
+          "schema_v11_valid": true,
+          "valid_videos_count": 5,
+          "videos_inserted": 5,
+          "passed_count": 5
+        }
+      }
+    }
+  },
+  "controlled_edge_case_verification": {
+    "delayed_virality_and_pinned_video": {
+      "run1_qualified_ids": [
+        "BV1s6AXz2EWQ",
+        "BV1RDG46KExf"
+      ],
+      "run2_promoted_ids": [
+        "BV1wDNH6jEEG"
+      ],
+      "BV1wDNH6jEEG_promoted_later": true,
+      "incremental_meta": {
+        "mode": "incremental",
+        "list_order": "pubdate",
+        "recheck_window_days": 300,
+        "watermark_present": true,
+        "watermark_pubdate_before": 1795837800,
+        "watermark_bvids_before": [
+          "BV1tU14zWEkt"
+        ],
+        "watermark_stop": false,
+        "watermark_skipped_items": 0,
+        "recheck_promoted": 1,
+        "already_qualified_skipped": 2,
+        "recheck_unchanged_skipped": 38,
+        "watermark_updated": true,
+        "coverage_gap_below_floor": true,
+        "watermark_pubdate_after": 1795837800,
+        "full_backfill_completed": false,
+        "scanned_floor_pubdate": 1778595818
+      },
+      "pinned_video_did_not_abort_early": true
+    }
+  }
+}
