@@ -1271,6 +1271,32 @@ def render_reup_video(
     return output_mp4
 
 
+def _find_valid_cached_source(work_dir: str) -> Optional[str]:
+    """Return an existing non-empty, probe-valid source media file in work_dir, if any."""
+    if not work_dir or not os.path.isdir(work_dir):
+        return None
+    try:
+        candidates = sorted(
+            name
+            for name in os.listdir(work_dir)
+            if name.startswith("source.")
+            and not name.endswith((".part", ".ytdl", ".tmp", ".json", ".txt", ".ass", ".wav"))
+        )
+    except OSError:
+        return None
+    for name in candidates:
+        path = os.path.join(work_dir, name)
+        try:
+            if not os.path.isfile(path) or os.path.getsize(path) <= 0:
+                continue
+            info = probe_video_info(path)
+            if float(info.get("duration") or 0.0) > 0.0:
+                return path
+        except Exception:
+            continue
+    return None
+
+
 def run_reup_pipeline(
     source_url: str,
     voice: str = "nam_hai",
@@ -1286,23 +1312,42 @@ def run_reup_pipeline(
     browser_cookies: str = "",
     bgm_choice: str = "random",
     custom_cookies: str = "",
+    work_dir: str = "",
+    stage_cb: Optional[Callable[[str, Optional[str]], None]] = None,
 ) -> Dict:
     """Chạy trọn vẹn quy trình Reup 1 video từ URL và đồng bộ tiến trình vào pipeline_tracker."""
-    job_slug = f"reup_{int(time.time())}"
-    work_dir = os.path.join(REUP_WORK_DIR, job_slug)
+    if work_dir:
+        work_dir = os.path.abspath(work_dir)
+        job_slug = os.path.basename(os.path.normpath(work_dir)) or f"reup_{int(time.time())}"
+    else:
+        job_slug = f"reup_{int(time.time())}"
+        work_dir = os.path.join(REUP_WORK_DIR, job_slug)
     os.makedirs(work_dir, exist_ok=True)
     os.makedirs(FINAL_DIR, exist_ok=True)
 
-    default_tracker.start_step("script", f"Đang tải video nguồn từ link: {source_url[:60]}...", percent=8)
-    source_video = download_video_from_url(
-        source_url,
-        work_dir,
-        browser_cookies=browser_cookies,
-        custom_cookies=custom_cookies,
-    )
+    source_video = _find_valid_cached_source(work_dir)
+    if source_video:
+        default_tracker.start_step("script", f"Tái sử dụng video nguồn đã tải sẵn ({os.path.basename(source_video)})...", percent=18)
+        if stage_cb:
+            stage_cb("downloaded", source_video)
+    else:
+        default_tracker.start_step("script", f"Đang tải video nguồn từ link: {source_url[:60]}...", percent=8)
+        if stage_cb:
+            stage_cb("downloading", None)
+        source_video = download_video_from_url(
+            source_url,
+            work_dir,
+            browser_cookies=browser_cookies,
+            custom_cookies=custom_cookies,
+        )
+        if stage_cb:
+            stage_cb("downloaded", source_video)
+
     vinfo = probe_video_info(source_video)
     dur_sec = vinfo.get("duration") or 0.0
 
+    if stage_cb:
+        stage_cb("processing", source_video)
     default_tracker.start_step("cards", "Gemini AI đang nghe bóc thoại & dịch/viết lại kịch bản...", percent=28)
     script_data = extract_and_translate_segments(
         source_video,
@@ -1363,4 +1408,6 @@ def run_reup_pipeline(
         "caption": caption_full,
         "duration_sec": total_dur,
         "segments_count": len(enriched_segs),
+        "source_video": source_video,
+        "work_dir": work_dir,
     }

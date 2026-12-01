@@ -4736,6 +4736,38 @@ HTML_TEMPLATE = """
           </div>
         </div>
 
+        <!-- Bilibili Local Collector Bar (Residential IP, Schema 1.1 Auto-Import) -->
+        <div v-if="creatorCrawler.form.platform === 'bilibili' || (creatorCrawler.form.profileUrl || '').toLowerCase().includes('bilibili.com') || (creatorCrawler.form.profileUrl || '').toLowerCase().includes('b23.tv')"
+          class="p-3 rounded-xl bg-sky-950/30 border border-sky-500/35 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-bold text-sky-300">📺 Bilibili Local Collector (IP nhà ở):</span>
+            <select v-model="creatorCrawler.biliLocal.sessionMode" class="glass-input rounded-lg px-2 py-1 text-[11px] text-slate-200">
+              <option value="playwright_persistent">Chrome đăng nhập (Persistent)</option>
+              <option value="cookies_file">File cookies.txt</option>
+              <option value="server_spi">Public / Server SPI</option>
+            </select>
+            <select v-model="creatorCrawler.biliLocal.mode" class="glass-input rounded-lg px-2 py-1 text-[11px] text-slate-200">
+              <option value="full">Quét đủ (Full)</option>
+              <option value="incremental">Quét mới (Incremental)</option>
+            </select>
+            <button type="button" @click="runBilibiliLocalCrawl(false)" :disabled="creatorCrawler.biliLocal.isRunning"
+              class="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-semibold cursor-pointer flex items-center gap-1.5">
+              <i :class="creatorCrawler.biliLocal.isRunning ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-bolt'"></i>
+              <span>{{ creatorCrawler.biliLocal.isRunning ? 'Đang crawl Bilibili...' : 'Crawl Bilibili Local' }}</span>
+            </button>
+            <button v-if="creatorCrawler.biliLocal.lastResult && creatorCrawler.biliLocal.lastResult.checkpoint_path && creatorCrawler.biliLocal.lastResult.blocked"
+              type="button" @click="runBilibiliLocalCrawl(true)" :disabled="creatorCrawler.biliLocal.isRunning"
+              class="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold cursor-pointer">
+              ▶ Tiếp tục Checkpoint
+            </button>
+          </div>
+          <div v-if="creatorCrawler.biliLocal.lastResult" class="text-[11px] text-slate-300">
+            <span>Stop: <strong>{{ creatorCrawler.biliLocal.lastResult.stop_reason }}</strong></span>
+            <span class="mx-1">•</span>
+            <span>Đạt chuẩn: <strong>{{ creatorCrawler.biliLocal.lastResult.stats?.qualified_count ?? 0 }}</strong></span>
+          </div>
+        </div>
+
         <div class="px-3.5 py-2 rounded-xl bg-slate-900/70 border border-slate-800 text-[11px] text-slate-400 flex flex-wrap items-center justify-between gap-2">
           <span>
             <i class="fa-solid fa-circle-info text-cyan-400 mr-1.5"></i>
@@ -4966,6 +4998,12 @@ HTML_TEMPLATE = """
                 <span v-if="v.dedup_status !== 'new'" class="px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-rose-300 font-semibold">
                   {{ v.dedup_status === 'duplicate_processed' ? 'Đã Reup' : 'Đang trong hàng đợi' }}
                 </span>
+                <span v-if="v.lifecycle_status"
+                  :title="v.job_error || ''"
+                  :class="v.lifecycle_status === 'completed' ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-200' : (v.lifecycle_status === 'failed' ? 'bg-rose-500/20 border-rose-500/40 text-rose-200' : (['downloading', 'downloaded', 'processing'].includes(v.lifecycle_status) ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-200' : 'bg-slate-800 border-slate-700 text-slate-300'))"
+                  class="px-2 py-0.5 rounded border font-mono">
+                  {{ v.lifecycle_status }}
+                </span>
               </div>
 
               <div class="flex items-center gap-1.5">
@@ -4977,7 +5015,12 @@ HTML_TEMPLATE = """
                   <option value="needs_verification">⚠️ Cần xác minh quyền</option>
                   <option value="rejected">⛔ Từ chối quyền</option>
                 </select>
-                <button type="button" @click="runSingleCreatorVideo(v)"
+                <button v-if="v.lifecycle_status === 'failed' && v.matched_job_id" type="button" @click="retryCreatorJob(v.matched_job_id)"
+                  :disabled="pipelineState.is_running"
+                  class="px-2 py-0.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-35 text-white font-semibold cursor-pointer">
+                  🔄 Thử lại
+                </button>
+                <button v-else type="button" @click="runSingleCreatorVideo(v)"
                   :disabled="pipelineState.is_running || v.rights_status !== 'approved_for_reup' || v.dedup_status !== 'new'"
                   class="px-2 py-0.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-35 text-white font-semibold cursor-pointer">
                   ▶ Reup 1 bài
@@ -5358,7 +5401,13 @@ HTML_TEMPLATE = """
             driveSyncBlocker: 'Endpoint Market (/api/app/market/files) chỉ đọc 01_Market_Data; file Creator ngoài 01_Market_Data vui lòng dùng Import JSON thủ công.',
             jobs: [],
             selectedKeys: [],
-            syncPollTimer: null
+            syncPollTimer: null,
+            biliLocal: {
+              sessionMode: 'playwright_persistent',
+              mode: 'full',
+              isRunning: false,
+              lastResult: null
+            }
           },
           commentCountInput: 'auto',
           authorVoiceInput: 'nam_hai',
@@ -7925,6 +7974,77 @@ HTML_TEMPLATE = """
           if (!txt) return;
           await this.copyTextToClipboard(txt, '📋 Đã copy Prompt Muse (Creator Crawler)!');
         },
+        async runBilibiliLocalCrawl(useCheckpoint = false) {
+          const url = (this.creatorCrawler.form.profileUrl || '').trim();
+          if (!url) {
+            this.notify('Vui lòng nhập Bilibili Space URL hoặc b23.tv.', 'error');
+            return;
+          }
+          this.creatorCrawler.biliLocal.isRunning = true;
+          try {
+            const payload = {
+              profile_url: url,
+              requested_count: this.creatorCrawler.form.requestedCount || 20,
+              session_mode: this.creatorCrawler.biliLocal.sessionMode || 'playwright_persistent',
+              mode: this.creatorCrawler.biliLocal.mode || 'full',
+              filters: this.buildCreatorFiltersPayload()
+            };
+            if (useCheckpoint && this.creatorCrawler.biliLocal.lastResult?.checkpoint_path) {
+              payload.resume_checkpoint_path = this.creatorCrawler.biliLocal.lastResult.checkpoint_path;
+            }
+            const res = await fetch('/api/creator_reup/bilibili/crawl', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+            });
+            const data = await res.json();
+            if (data.ok) {
+              this.creatorCrawler.biliLocal.lastResult = data;
+              await this.loadCreatorCrawlerAll();
+              const qCount = data.stats?.qualified_count ?? 0;
+              this.notify(`✅ Bilibili Local Crawl xong (${data.stop_reason}): ${qCount} video đạt chuẩn đã import.`, 'success');
+            } else {
+              this.notify(data.error || 'Bilibili Local Crawl thất bại.', 'error');
+            }
+          } catch (e) {
+            this.notify('Lỗi Bilibili Local Crawl: ' + e, 'error');
+          } finally {
+            this.creatorCrawler.biliLocal.isRunning = false;
+          }
+        },
+        async retryCreatorJob(jobId) {
+          if (!jobId) return;
+          try {
+            const res = await fetch('/api/creator_reup/jobs/retry', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                job_ids: [jobId],
+                voice: this.reup.voice,
+                translation_mode: this.reup.translationMode,
+                frame_mode: this.reup.frameMode,
+                original_volume: this.reup.originalVolume,
+                mask_old_sub: this.reup.maskOldSub,
+                anti_reup: this.reup.antiReup,
+                mirror_video: this.reup.mirrorVideo,
+                custom_prompt: this.reup.customPrompt,
+                bgm_choice: this.reup.bgmChoice,
+                browser_cookies: this.reup.browserCookies,
+                custom_cookies: this.reup.customCookiesText
+              })
+            });
+            const data = await res.json();
+            if (data.ok) {
+              this.notify(`🔄 Đã đưa job ${jobId} vào hàng đợi thử lại (không tạo job trùng).`, 'success');
+              this.startCreatorPoll();
+              await this.loadCreatorCrawlerAll();
+            } else {
+              this.notify(data.error || 'Không thể thử lại job.', 'error');
+            }
+          } catch (e) {
+            this.notify('Lỗi thử lại job: ' + e, 'error');
+          }
+        },
         async reapplyCreatorFilters() {
           try {
             const res = await fetch('/api/creator_reup/filters/reapply', {
@@ -10290,98 +10410,8 @@ def api_creator_reup_run_selected():
         tracker.reset()
         tracker.start_step("script", f"Chuẩn bị xử lý {len(jobs)} video Creator Reup...", percent=2)
 
-    all_job_ids = [j["job_id"] for j in jobs]
-
-    def _creator_batch_worker():
-        reup_mod = load_mod("reup_pipeline", "reup_pipeline.py")
-        last_ok = None
-        succeeded_count = 0
-        failures = []
-        cancelled = False
-        try:
-            tracker.log(f"🚀 Bắt đầu xử lý {len(jobs)} video Creator Reup đã duyệt quyền...")
-            for idx, job in enumerate(jobs, 1):
-                job_id = job["job_id"]
-                try:
-                    tracker.check_cancelled()
-                    ok_start, _started_job, pre_err = store.reverify_and_start_job(job_id)
-                    if not ok_start:
-                        failures.append({"job_id": job_id, "video_key": job["video_key"], "error": f"pre_run_blocked:{pre_err}"})
-                        tracker.log(f"⛔ Bỏ qua {job['video_key']} do thay đổi trạng thái trước khi chạy: {pre_err}")
-                        continue
-
-                    tracker.log(f"🎬 [{idx}/{len(jobs)}] Reup {job['video_key']}: {job['source_url']}")
-                    res = reup_mod.run_reup_pipeline(
-                        source_url=job["source_url"],
-                        voice=safe_job_cfg["voice"],
-                        translation_mode=safe_job_cfg["translation_mode"],
-                        frame_mode=safe_job_cfg["frame_mode"],
-                        mask_old_sub=safe_job_cfg["mask_old_sub"],
-                        anti_reup=safe_job_cfg["anti_reup"],
-                        mirror_video=safe_job_cfg["mirror_video"],
-                        original_volume=safe_job_cfg["original_volume"],
-                        custom_prompt=safe_job_cfg["custom_prompt"],
-                        browser_cookies=runtime_auth["browser_cookies"],
-                        bgm_choice=safe_job_cfg["bgm_choice"],
-                        custom_cookies=runtime_auth["custom_cookies"],
-                    )
-                    out_path = str(
-                        res.get("video_path")
-                        or (os.path.join(FINAL_DIR, res["video_filename"]) if res.get("video_filename") else "")
-                    )
-                    updated_job = store.update_reup_job_status(
-                        job_id,
-                        status="completed",
-                        output_filename=res.get("video_filename"),
-                        output_path=out_path,
-                        caption=res.get("caption", ""),
-                    )
-                    if updated_job and updated_job["status"] == "completed":
-                        last_ok = res
-                        succeeded_count += 1
-                    else:
-                        err_msg = (updated_job or {}).get("error_message") or "MP4 output verification failed"
-                        failures.append({"job_id": job_id, "video_key": job["video_key"], "error": err_msg})
-                        tracker.log(f"❌ {job['video_key']} không đạt kiểm tra file MP4 đầu ra: {err_msg}")
-                except Exception as exc:
-                    if "PipelineCancelledError" in type(exc).__name__:
-                        cancelled = True
-                        store.cancel_unfinished_jobs(
-                            all_job_ids[idx - 1:],
-                            status="cancelled",
-                            reason="Đã hủy bởi người dùng.",
-                        )
-                        tracker.set_error("Đã ngắt quy trình Creator Reup theo yêu cầu.")
-                        break
-                    err_txt = str(exc)
-                    failures.append({"job_id": job_id, "video_key": job["video_key"], "error": err_txt})
-                    store.update_reup_job_status(job_id, status="failed", error_message=err_txt)
-                    tracker.log(f"⚠️ Lỗi ở {job['video_key']}, tiếp tục video kế tiếp: {err_txt}")
-        finally:
-            runtime_auth["custom_cookies"] = ""
-            runtime_auth["browser_cookies"] = ""
-            # Safety net: no job in this batch may ever remain stuck in queued/running on unexpected crash.
-            store.cancel_unfinished_jobs(
-                all_job_ids,
-                status="cancelled" if cancelled else "failed",
-                reason="Đã hủy hoặc kết thúc tiến trình bất thường trước khi hoàn tất.",
-            )
-
-        if not cancelled:
-            if last_ok:
-                tracker.finish_pipeline(
-                    video_filename=last_ok["video_filename"],
-                    caption=last_ok.get("caption", ""),
-                    total_duration=last_ok.get("duration_sec", 0.0),
-                )
-            elif failures:
-                tracker.set_error(failures[0]["error"])
-            else:
-                tracker.set_error("Không có video nào được hoàn tất.")
-        return {"succeeded": succeeded_count, "failures": failures, "cancelled": cancelled}
-
     if body.get("sync_execution"):
-        exec_summary = _creator_batch_worker()
+        exec_summary = _execute_creator_reup_jobs_batch(store, tracker, jobs, safe_job_cfg, runtime_auth)
         return jsonify({
             "ok": exec_summary["succeeded"] > 0 and not exec_summary.get("cancelled"),
             "queued": len(jobs),
@@ -10390,8 +10420,230 @@ def api_creator_reup_run_selected():
             "execution": exec_summary,
         })
 
-    threading.Thread(target=_creator_batch_worker, daemon=True).start()
+    threading.Thread(
+        target=_execute_creator_reup_jobs_batch,
+        args=(store, tracker, jobs, safe_job_cfg, runtime_auth),
+        daemon=True,
+    ).start()
     return jsonify({"ok": True, "queued": len(jobs), "jobs": jobs})
+
+
+def _execute_creator_reup_jobs_batch(store, tracker, jobs, safe_job_cfg, runtime_auth):
+    """Run queued Creator Reup jobs sequentially with per-job work_dir, stage updates, and cleanup."""
+    import inspect
+
+    all_job_ids = [j["job_id"] for j in jobs]
+    reup_mod = load_mod("reup_pipeline", "reup_pipeline.py")
+    base_reup_work = getattr(
+        reup_mod,
+        "REUP_WORK_DIR",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "output", "reup_work"),
+    )
+    run_sig = inspect.signature(reup_mod.run_reup_pipeline)
+    accepts_kwargs = any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in run_sig.parameters.values()
+    )
+    supports_work_dir = accepts_kwargs or "work_dir" in run_sig.parameters
+    supports_stage_cb = accepts_kwargs or "stage_cb" in run_sig.parameters
+    last_ok = None
+    succeeded_count = 0
+    failures = []
+    cancelled = False
+    try:
+        tracker.log(f"🚀 Bắt đầu xử lý {len(jobs)} video Creator Reup đã duyệt quyền...")
+        for idx, job in enumerate(jobs, 1):
+            job_id = job["job_id"]
+            job_work_dir = str(job.get("work_dir") or os.path.join(base_reup_work, job_id))
+            try:
+                tracker.check_cancelled()
+                ok_start, _started_job, pre_err = store.reverify_and_start_job(job_id)
+                if not ok_start:
+                    failures.append({"job_id": job_id, "video_key": job["video_key"], "error": f"pre_run_blocked:{pre_err}"})
+                    tracker.log(f"⛔ Bỏ qua {job['video_key']} do thay đổi trạng thái trước khi chạy: {pre_err}")
+                    continue
+
+                tracker.log(f"🎬 [{idx}/{len(jobs)}] Reup {job['video_key']}: {job['source_url']}")
+
+                def _on_stage(stage, local_path=None, _jid=job_id, _wdir=job_work_dir):
+                    store.update_reup_job_stage(
+                        _jid,
+                        job_stage=stage,
+                        work_dir=_wdir,
+                        source_local_path=local_path,
+                    )
+
+                run_kwargs = dict(
+                    source_url=job["source_url"],
+                    voice=safe_job_cfg["voice"],
+                    translation_mode=safe_job_cfg["translation_mode"],
+                    frame_mode=safe_job_cfg["frame_mode"],
+                    mask_old_sub=safe_job_cfg["mask_old_sub"],
+                    anti_reup=safe_job_cfg["anti_reup"],
+                    mirror_video=safe_job_cfg["mirror_video"],
+                    original_volume=safe_job_cfg["original_volume"],
+                    custom_prompt=safe_job_cfg["custom_prompt"],
+                    browser_cookies=runtime_auth["browser_cookies"],
+                    bgm_choice=safe_job_cfg["bgm_choice"],
+                    custom_cookies=runtime_auth["custom_cookies"],
+                )
+                if supports_work_dir:
+                    run_kwargs["work_dir"] = job_work_dir
+                if supports_stage_cb:
+                    run_kwargs["stage_cb"] = _on_stage
+
+                res = reup_mod.run_reup_pipeline(**run_kwargs)
+                out_path = str(
+                    res.get("video_path")
+                    or (os.path.join(FINAL_DIR, res["video_filename"]) if res.get("video_filename") else "")
+                )
+                updated_job = store.update_reup_job_status(
+                    job_id,
+                    status="completed",
+                    job_stage="completed",
+                    work_dir=job_work_dir,
+                    source_local_path=res.get("source_video"),
+                    output_filename=res.get("video_filename"),
+                    output_path=out_path,
+                    caption=res.get("caption", ""),
+                )
+                if updated_job and updated_job["status"] == "completed":
+                    last_ok = res
+                    succeeded_count += 1
+                else:
+                    err_msg = (updated_job or {}).get("error_message") or "MP4 output verification failed"
+                    failures.append({"job_id": job_id, "video_key": job["video_key"], "error": err_msg})
+                    tracker.log(f"❌ {job['video_key']} không đạt kiểm tra file MP4 đầu ra: {err_msg}")
+            except Exception as exc:
+                if "PipelineCancelledError" in type(exc).__name__:
+                    cancelled = True
+                    store.cancel_unfinished_jobs(
+                        all_job_ids[idx - 1:],
+                        status="cancelled",
+                        reason="Đã hủy bởi người dùng.",
+                    )
+                    tracker.set_error("Đã ngắt quy trình Creator Reup theo yêu cầu.")
+                    break
+                err_txt = str(exc)
+                failures.append({"job_id": job_id, "video_key": job["video_key"], "error": err_txt})
+                store.update_reup_job_status(job_id, status="failed", error_message=err_txt)
+                tracker.log(f"⚠️ Lỗi ở {job['video_key']}, tiếp tục video kế tiếp: {err_txt}")
+    finally:
+        runtime_auth["custom_cookies"] = ""
+        runtime_auth["browser_cookies"] = ""
+        store.cancel_unfinished_jobs(
+            all_job_ids,
+            status="cancelled" if cancelled else "failed",
+            reason="Đã hủy hoặc kết thúc tiến trình bất thường trước khi hoàn tất.",
+        )
+
+    if not cancelled:
+        if last_ok:
+            tracker.finish_pipeline(
+                video_filename=last_ok["video_filename"],
+                caption=last_ok.get("caption", ""),
+                total_duration=last_ok.get("duration_sec", 0.0),
+            )
+        elif failures:
+            tracker.set_error(failures[0]["error"])
+        else:
+            tracker.set_error("Không có video nào được hoàn tất.")
+    return {"succeeded": succeeded_count, "failures": failures, "cancelled": cancelled}
+
+
+@app.route("/api/creator_reup/bilibili/crawl", methods=["POST"])
+def api_creator_reup_bilibili_crawl():
+    from src.creator_reup.bilibili_runner import run_bilibili_local_crawl
+
+    body = request.get_json(silent=True) or {}
+    profile_url = str(body.get("profile_url") or "").strip()
+    if not profile_url:
+        return jsonify({"ok": False, "error": "Thiếu profile_url Bilibili."}), 400
+
+    rt = get_creator_reup_runtime()
+    store = rt["store"]
+    try:
+        result = run_bilibili_local_crawl(
+            store,
+            profile_url=profile_url,
+            requested_count=int(body.get("requested_count") or 20),
+            filters=body.get("filters") if isinstance(body.get("filters"), dict) else None,
+            session_mode=str(body.get("session_mode") or "playwright_persistent"),
+            mode=str(body.get("mode") or "full"),
+            selection_strategy=str(body.get("selection_strategy") or "first_n_qualified"),
+            list_order=str(body.get("list_order") or "pubdate"),
+            max_scan=int(body["max_scan"]) if body.get("max_scan") is not None else None,
+            resume_checkpoint_path=body.get("resume_checkpoint_path"),
+            cookies_file=body.get("cookies_file"),
+            browser_user_data_dir=body.get("browser_user_data_dir"),
+            cdp_url=body.get("cdp_url"),
+            headless=bool(body.get("headless", False)),
+            login_wait_seconds=float(body.get("login_wait_seconds") or 0.0),
+            metrics_ttl_seconds=int(body.get("metrics_ttl_seconds") or 1800),
+            refresh_metrics=bool(body.get("refresh_metrics", False)),
+            request_id=body.get("request_id"),
+        )
+        return jsonify({"ok": True, **result})
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": f"Bilibili Local Crawl lỗi: {exc}"}), 500
+
+
+@app.route("/api/creator_reup/jobs/retry", methods=["POST"])
+def api_creator_reup_retry_jobs():
+    from src.creator_reup import sanitize_job_config
+
+    body = request.get_json(silent=True) or {}
+    job_ids = [str(j).strip() for j in (body.get("job_ids") or []) if str(j).strip()]
+    if not job_ids:
+        return jsonify({"ok": False, "error": "Thiếu job_ids để thử lại."}), 400
+
+    tracker = get_tracker()
+    runtime_auth = {
+        "browser_cookies": str(body.get("browser_cookies") or ""),
+        "custom_cookies": str(body.get("custom_cookies") or ""),
+    }
+    safe_job_cfg = sanitize_job_config({
+        "voice": str(body.get("voice") or "nam_hai"),
+        "translation_mode": str(body.get("translation_mode") or "viral"),
+        "frame_mode": str(body.get("frame_mode") or "blur_bg"),
+        "original_volume": float(body.get("original_volume") or 0.0),
+        "mask_old_sub": bool(body.get("mask_old_sub", True)),
+        "anti_reup": bool(body.get("anti_reup", False)),
+        "mirror_video": bool(body.get("mirror_video", False)),
+        "custom_prompt": str(body.get("custom_prompt") or ""),
+        "bgm_choice": str(body.get("bgm_choice") or "random"),
+        "browser_cookies": runtime_auth["browser_cookies"],
+        "custom_cookies": runtime_auth["custom_cookies"],
+    })
+
+    rt = get_creator_reup_runtime()
+    store = rt["store"]
+    with _creator_reup_run_lock:
+        if tracker.get_state().get("is_running"):
+            return jsonify({"ok": False, "error": "Hệ thống đang chạy một tiến trình render khác."}), 409
+        jobs, blocked = store.retry_failed_reup_jobs(job_ids, config=safe_job_cfg)
+        if blocked or not jobs:
+            reasons_desc = "; ".join(f"{b.get('job_id')}: {b.get('reason')}" for b in blocked) or "retry_blocked"
+            return jsonify({"ok": False, "error": f"Không thể thử lại job ({reasons_desc}).", "blocked": blocked}), 400
+        tracker.reset()
+        tracker.start_step("script", f"Thử lại {len(jobs)} job Creator Reup...", percent=2)
+
+    if body.get("sync_execution"):
+        exec_summary = _execute_creator_reup_jobs_batch(store, tracker, jobs, safe_job_cfg, runtime_auth)
+        return jsonify({
+            "ok": exec_summary["succeeded"] > 0 and not exec_summary.get("cancelled"),
+            "retried": len(jobs),
+            "job_records": store.list_reup_jobs(limit=len(jobs) + 5),
+            "execution": exec_summary,
+        })
+
+    threading.Thread(
+        target=_execute_creator_reup_jobs_batch,
+        args=(store, tracker, jobs, safe_job_cfg, runtime_auth),
+        daemon=True,
+    ).start()
+    return jsonify({"ok": True, "retried": len(jobs), "jobs": jobs})
 
 
 def start_studio(port=5000, auto_open=True):

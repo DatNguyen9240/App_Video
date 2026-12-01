@@ -21,9 +21,11 @@ from .models import (
     parse_duration_seconds,
     parse_profile_identifier,
     parse_published_at,
+    resolve_bilibili_profile_url,
     sanitize_job_config,
     verify_local_mp4_output,
 )
+from .bilibili_runner import run_bilibili_local_crawl
 from .parser import CreatorParseError, parse_creator_crawl_payload
 from .filters import evaluate_video_filters, sort_and_filter_videos
 from .prompt_builder import build_creator_crawl_prompt, generate_crawl_ids
@@ -55,6 +57,8 @@ __all__ = [
     "parse_duration_seconds",
     "parse_profile_identifier",
     "parse_published_at",
+    "resolve_bilibili_profile_url",
+    "run_bilibili_local_crawl",
     "sanitize_job_config",
     "sort_and_filter_videos",
     "verify_local_mp4_output",
