@@ -404,7 +404,15 @@ class CreatorReupStore:
                 f"creator_id trong JSON ({sorted(clean_creator_ids)}) không khớp request {req['request_id']} ({req_creator})."
             )
         same_creator = req_creator and req_creator in clean_creator_ids
-        if req_prof and norm_bundle_urls and req_prof not in norm_bundle_urls and not (muse_crawl_id and same_creator):
+        is_shortlink_req = (
+            not req_creator
+            and muse_crawl_id
+            and (
+                (platform == "douyin" and ("v.douyin.com/" in req_prof or "iesdouyin.com/" in req_prof))
+                or (platform == "bilibili" and "b23.tv/" in req_prof)
+            )
+        )
+        if req_prof and norm_bundle_urls and req_prof not in norm_bundle_urls and not (muse_crawl_id and same_creator) and not is_shortlink_req:
             raise CreatorRequestCorrelationError(
                 f"profile_url trong JSON không khớp request {req['request_id']}."
             )

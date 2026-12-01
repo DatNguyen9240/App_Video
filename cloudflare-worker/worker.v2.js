@@ -19,6 +19,8 @@
 const DEFAULT_WORKSPACE_FOLDER_ID = "1F5m2t3uPxSlicE8PQW70xjf7FSC6345g";
 const LEGACY_THREADS_FOLDER_ID = "1jJ0ihxv_LtpZFlkAeBO_BLysLZ9XwcE8";
 const MARKET_DATA_DIR_NAME = "01_Market_Data";
+const CREATOR_CRAWLER_DIR_NAME = "Creator_Crawler";
+const DEFAULT_CREATOR_CRAWLER_FOLDER_ID = "1Jnyp8_13th7JKYf4VnxvQeKpiMvt3YV3";
 const MAX_MARKET_JSON_BYTES = 10 * 1024 * 1024;
 const ONLINE_HEARTBEAT_TTL_MS = 90 * 1000;
 const STUCK_SENDING_THRESHOLD_MS = 5 * 60 * 1000;
@@ -141,6 +143,7 @@ async function authenticateAppToken(request, env) {
 function requiredAppScope(path, method) {
     if (path === "/api/app/health") return null;
     if (path === "/api/app/market/files" || path.startsWith("/api/app/market/files/")) return "market_read";
+    if (path === "/api/app/reup/files" || path.startsWith("/api/app/reup/files/")) return "market_read";
     if (path === "/api/app/market/dedup/check") return "market_read";
     if (path.startsWith("/api/app/market/")) return method === "GET" ? "market_read" : "market_write";
     if (path === "/api/app/heartbeat" || path.startsWith("/api/app/commands/")) return "remote_control";
@@ -1312,6 +1315,27 @@ async function resolveMarketDataFolderId(token, env) {
     const res = await driveGetJson(token, `files?${params}`);
     if (res.files && res.files.length > 0) return res.files[0].id;
     return rootId;
+}
+
+async function resolveCreatorCrawlerFolderId(token, env) {
+    if (isValidDriveId(env.CREATOR_CRAWLER_FOLDER_ID)) {
+        return env.CREATOR_CRAWLER_FOLDER_ID;
+    }
+    const rootId = getWorkspaceRootId(env);
+    if (isValidDriveId(rootId)) {
+        const params = new URLSearchParams({
+            q: `'${rootId}' in parents and trashed = false and mimeType = 'application/vnd.google-apps.folder' and name = '${CREATOR_CRAWLER_DIR_NAME}'`,
+            fields: "files(id,name)",
+            pageSize: "5",
+            supportsAllDrives: "true",
+            includeItemsFromAllDrives: "true"
+        });
+        try {
+            const res = await driveGetJson(token, `files?${params}`);
+            if (res.files && res.files.length > 0) return res.files[0].id;
+        } catch {}
+    }
+    return DEFAULT_CREATOR_CRAWLER_FOLDER_ID;
 }
 
 async function isDescendantOfFolder(token, itemId, targetAncestorId, maxDepth = 6) {
@@ -6412,75 +6436,94 @@ async function handleAppApi(request, env, url) {
         });
     }
 
+async function handleScopedDriveList(url, env, resolveFolderFn, errorLabel) {
+    try {
+        const cursor = url.searchParams.get("cursor") || null;
+        const pageToken = url.searchParams.get("page_token") || null;
+        const limit = Number(url.searchParams.get("limit") || "50");
+        const maxPages = Math.min(Math.max(Number(url.searchParams.get("max_pages") || env.MAX_DRIVE_LIST_PAGES || DEFAULT_MAX_DRIVE_LIST_PAGES), 1), 100);
+        const driveToken = await getDriveToken(env);
+        const folderId = await resolveFolderFn(driveToken, env);
+        const listing = await listMarketJsonFilesRecursive(driveToken, folderId, cursor, limit, pageToken, maxPages);
+        return jsonResponse({ ok: true, scope_folder_id: folderId, ...listing });
+    } catch {
+        return jsonResponse({ ok: false, error: errorLabel }, 502);
+    }
+}
+
+async function handleScopedDriveDownload(fileId, env, clientId, resolveFolderFn, scopeLabel) {
+    if (!isValidDriveId(fileId)) return jsonResponse({ ok: false, error: "Invalid Drive file ID" }, 400);
+    try {
+        const driveToken = await getDriveToken(env);
+        const folderId = await resolveFolderFn(driveToken, env);
+        const check = await isDescendantOfFolder(driveToken, fileId, folderId);
+        if (!check.allowed || !check.meta) {
+            return jsonResponse({ ok: false, error: `File is outside scoped ${scopeLabel} folder` }, 403);
+        }
+        const meta = check.meta;
+        const isJson = (meta.name && meta.name.toLowerCase().endsWith(".json")) || meta.mimeType === "application/json";
+        if (!isJson) return jsonResponse({ ok: false, error: "Only JSON files are permitted" }, 403);
+        if (meta.size && Number(meta.size) > MAX_MARKET_JSON_BYTES) {
+            return jsonResponse({ ok: false, error: "File exceeds maximum allowed JSON size" }, 413);
+        }
+
+        const rawRes = await fetch(
+            `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`,
+            { headers: { Authorization: `Bearer ${driveToken}` } }
+        );
+        if (!rawRes.ok) return jsonResponse({ ok: false, error: `Drive download HTTP ${rawRes.status}` }, 502);
+        const bodyText = await rawRes.text();
+
+        try {
+            await env.DB.prepare(`
+                INSERT INTO market_sync_audit (id, client_id, drive_file_id, file_name, action, status, details_json, created_at)
+                VALUES (?, ?, ?, ?, 'download', 'ok', ?, ?)
+            `).bind(
+                genId("audit"),
+                clientId,
+                fileId,
+                meta.name || "unknown.json",
+                JSON.stringify({ scope: scopeLabel, size: bodyText.length, modified_time: meta.modifiedTime || null }),
+                new Date().toISOString()
+            ).run();
+        } catch {}
+
+        return new Response(bodyText, {
+            status: 200,
+            headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": "no-store",
+                "X-Drive-File-Id": fileId,
+                "X-Drive-File-Name": encodeURIComponent(meta.name || ""),
+                "X-Drive-Modified-Time": meta.modifiedTime || "",
+                "X-Drive-Md5": meta.md5Checksum || ""
+            }
+        });
+    } catch {
+        return jsonResponse({ ok: false, error: "Failed to read Drive file" }, 502);
+    }
+}
+
     // 2. GET /api/app/market/files
     if (request.method === "GET" && path === "/api/app/market/files") {
-        try {
-            const cursor = url.searchParams.get("cursor") || null;
-            const pageToken = url.searchParams.get("page_token") || null;
-            const limit = Number(url.searchParams.get("limit") || "50");
-            const maxPages = Math.min(Math.max(Number(url.searchParams.get("max_pages") || env.MAX_DRIVE_LIST_PAGES || DEFAULT_MAX_DRIVE_LIST_PAGES), 1), 100);
-            const driveToken = await getDriveToken(env);
-            const marketFolderId = await resolveMarketDataFolderId(driveToken, env);
-            const listing = await listMarketJsonFilesRecursive(driveToken, marketFolderId, cursor, limit, pageToken, maxPages);
-            return jsonResponse({ ok: true, scope_folder_id: marketFolderId, ...listing });
-        } catch {
-            return jsonResponse({ ok: false, error: "Failed to list Market Data files" }, 502);
-        }
+        return handleScopedDriveList(url, env, resolveMarketDataFolderId, "Failed to list Market Data files");
     }
 
     // 3. GET /api/app/market/files/:fileId
     if (request.method === "GET" && path.startsWith("/api/app/market/files/")) {
         const fileId = decodeURIComponent(path.slice("/api/app/market/files/".length)).trim();
-        if (!isValidDriveId(fileId)) return jsonResponse({ ok: false, error: "Invalid Drive file ID" }, 400);
-        try {
-            const driveToken = await getDriveToken(env);
-            const marketFolderId = await resolveMarketDataFolderId(driveToken, env);
-            const check = await isDescendantOfFolder(driveToken, fileId, marketFolderId);
-            if (!check.allowed || !check.meta) {
-                return jsonResponse({ ok: false, error: "File is outside scoped 01_Market_Data folder" }, 403);
-            }
-            const meta = check.meta;
-            const isJson = (meta.name && meta.name.toLowerCase().endsWith(".json")) || meta.mimeType === "application/json";
-            if (!isJson) return jsonResponse({ ok: false, error: "Only JSON files are permitted" }, 403);
-            if (meta.size && Number(meta.size) > MAX_MARKET_JSON_BYTES) {
-                return jsonResponse({ ok: false, error: "File exceeds maximum allowed JSON size" }, 413);
-            }
+        return handleScopedDriveDownload(fileId, env, clientId, resolveMarketDataFolderId, MARKET_DATA_DIR_NAME);
+    }
 
-            const rawRes = await fetch(
-                `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`,
-                { headers: { Authorization: `Bearer ${driveToken}` } }
-            );
-            if (!rawRes.ok) return jsonResponse({ ok: false, error: `Drive download HTTP ${rawRes.status}` }, 502);
-            const bodyText = await rawRes.text();
+    // 3b. GET /api/app/reup/files (Creator_Crawler folder)
+    if (request.method === "GET" && path === "/api/app/reup/files") {
+        return handleScopedDriveList(url, env, resolveCreatorCrawlerFolderId, "Failed to list Creator_Crawler files");
+    }
 
-            try {
-                await env.DB.prepare(`
-                    INSERT INTO market_sync_audit (id, client_id, drive_file_id, file_name, action, status, details_json, created_at)
-                    VALUES (?, ?, ?, ?, 'download', 'ok', ?, ?)
-                `).bind(
-                    genId("audit"),
-                    clientId,
-                    fileId,
-                    meta.name || "unknown.json",
-                    JSON.stringify({ size: bodyText.length, modified_time: meta.modifiedTime || null }),
-                    new Date().toISOString()
-                ).run();
-            } catch {}
-
-            return new Response(bodyText, {
-                status: 200,
-                headers: {
-                    "Content-Type": "application/json; charset=utf-8",
-                    "Cache-Control": "no-store",
-                    "X-Drive-File-Id": fileId,
-                    "X-Drive-File-Name": encodeURIComponent(meta.name || ""),
-                    "X-Drive-Modified-Time": meta.modifiedTime || "",
-                    "X-Drive-Md5": meta.md5Checksum || ""
-                }
-            });
-        } catch {
-            return jsonResponse({ ok: false, error: "Failed to read Drive file" }, 502);
-        }
+    // 3c. GET /api/app/reup/files/:fileId (Creator_Crawler folder)
+    if (request.method === "GET" && path.startsWith("/api/app/reup/files/")) {
+        const fileId = decodeURIComponent(path.slice("/api/app/reup/files/".length)).trim();
+        return handleScopedDriveDownload(fileId, env, clientId, resolveCreatorCrawlerFolderId, CREATOR_CRAWLER_DIR_NAME);
     }
 
     // 3b. Cross-Run Deduplication & Post Registry endpoints (Fail-closed + Lease/Owner/Attempt Guard)

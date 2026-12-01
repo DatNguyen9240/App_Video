@@ -473,8 +473,10 @@ class CloudflareBridgeClient:
             raise RuntimeError(self._safe_worker_error(resp, "revoke_member_credential"))
         return resp.json()
 
-    def list_market_files(
+    def _list_scoped_files(
         self,
+        endpoint: str,
+        *,
         cursor: Optional[str] = None,
         limit: int = 50,
         page_token: Optional[str] = None,
@@ -484,18 +486,18 @@ class CloudflareBridgeClient:
             params["cursor"] = cursor
         if page_token:
             params["page_token"] = page_token
-        resp = self._request_with_retry("GET", "/api/app/market/files", params=params)
+        resp = self._request_with_retry("GET", endpoint, params=params)
         if not resp.ok:
-            raise RuntimeError(f"list_market_files failed: HTTP {resp.status_code}")
+            raise RuntimeError(f"{endpoint} failed: HTTP {resp.status_code}")
         data = resp.json()
         if not data.get("ok", True):
-            raise RuntimeError(data.get("error", "Unknown error listing market files"))
+            raise RuntimeError(data.get("error", f"Unknown error listing {endpoint}"))
         return data
 
-    def download_market_file(self, file_id: str) -> Tuple[bytes, Dict[str, str]]:
-        resp = self._request_with_retry("GET", f"/api/app/market/files/{file_id}")
+    def _download_scoped_file(self, endpoint_prefix: str, file_id: str) -> Tuple[bytes, Dict[str, str]]:
+        resp = self._request_with_retry("GET", f"{endpoint_prefix}/{file_id}")
         if not resp.ok:
-            raise RuntimeError(f"download_market_file failed: HTTP {resp.status_code}")
+            raise RuntimeError(f"{endpoint_prefix}/{file_id} failed: HTTP {resp.status_code}")
         headers_meta = {
             "file_id": resp.headers.get("X-Drive-File-Id", file_id),
             "file_name": resp.headers.get("X-Drive-File-Name", ""),
@@ -503,6 +505,28 @@ class CloudflareBridgeClient:
             "md5_checksum": resp.headers.get("X-Drive-Md5", ""),
         }
         return resp.content, headers_meta
+
+    def list_market_files(
+        self,
+        cursor: Optional[str] = None,
+        limit: int = 50,
+        page_token: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return self._list_scoped_files("/api/app/market/files", cursor=cursor, limit=limit, page_token=page_token)
+
+    def download_market_file(self, file_id: str) -> Tuple[bytes, Dict[str, str]]:
+        return self._download_scoped_file("/api/app/market/files", file_id)
+
+    def list_reup_files(
+        self,
+        cursor: Optional[str] = None,
+        limit: int = 50,
+        page_token: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return self._list_scoped_files("/api/app/reup/files", cursor=cursor, limit=limit, page_token=page_token)
+
+    def download_reup_file(self, file_id: str) -> Tuple[bytes, Dict[str, str]]:
+        return self._download_scoped_file("/api/app/reup/files", file_id)
 
     def send_heartbeat(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         resp = self._request_with_retry(
