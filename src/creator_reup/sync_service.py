@@ -156,6 +156,9 @@ class CreatorDriveSyncService:
                     }
 
                 cursor = self.store.get_state("creator_drive_cursor")
+                prev_scope_folder_id = self.store.get_state("drive_scope_folder_id")
+                list_fn = getattr(self.client, "list_reup_files", None) or self.client.list_market_files
+                download_fn = getattr(self.client, "download_reup_file", None) or self.client.download_market_file
                 all_files: List[Dict[str, Any]] = []
                 seen_fids = set()
                 seen_page_tokens = set()
@@ -163,9 +166,18 @@ class CreatorDriveSyncService:
                 pagination_error: Optional[str] = None
 
                 for page_idx in range(self.max_list_pages):
-                    listing = self.client.list_market_files(cursor=cursor, limit=100, page_token=page_token)
+                    listing = list_fn(cursor=cursor, limit=100, page_token=page_token)
                     if page_idx == 0 and listing.get("scope_folder_id"):
                         scope_folder_id = str(listing.get("scope_folder_id") or "").strip() or None
+                        if cursor and scope_folder_id and prev_scope_folder_id and scope_folder_id != prev_scope_folder_id:
+                            # Scope folder switched (e.g. 01_Market_Data -> Creator_Crawler): reset cursor and relist from start.
+                            cursor = None
+                            self.store.set_state("creator_drive_cursor", "")
+                            all_files.clear()
+                            seen_fids.clear()
+                            seen_page_tokens.clear()
+                            page_token = None
+                            listing = list_fn(cursor=None, limit=100, page_token=None)
                     if listing.get("status") == "partial_error" or listing.get("partial_error"):
                         pagination_error = f"Pagination partial_error ({listing.get('partial_error') or 'incomplete'})"
                         break
@@ -224,7 +236,7 @@ class CreatorDriveSyncService:
                         continue
 
                     try:
-                        raw_bytes, dl_meta = self.client.download_market_file(fid)
+                        raw_bytes, dl_meta = download_fn(fid)
                         files_downloaded += 1
                         sha256 = hashlib.sha256(raw_bytes).hexdigest()
                         try:
