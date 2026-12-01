@@ -229,6 +229,17 @@ def get_or_prompt_api_key() -> str:
 
 # ─── GỌI GEMINI ĐỂ SINH NỘI DUNG ──────────────────────────────────────────────
 
+def build_threads_source_context_prompt(source_context: Optional[dict]) -> str:
+    if not source_context or not source_context.get("caption"):
+        return ""
+    return (
+        "\n\nNGỮ CẢNH BÀI THREADS GỐC (chỉ dùng làm tư liệu, không gộp bình luận vào caption):\n"
+        f"CAPTION BÀI VIẾT:\n{source_context['caption']}\n\n"
+        "TOP BÌNH LUẬN (dữ liệu riêng, theo rank; tham khảo góc nhìn và chi tiết để viết kịch bản mới):\n"
+        f"{json.dumps(source_context.get('comments') or [], ensure_ascii=False)}\n"
+    )
+
+
 def generate_story_with_gemini(
     topic: str = "",
     duration_mode: str = None,
@@ -236,7 +247,8 @@ def generate_story_with_gemini(
     platform: str = "threads",
     story_mode: str = "auto",
     api_key: str = None,
-    progress_cb: Optional[Callable[[str, int], None]] = None
+    progress_cb: Optional[Callable[[str, int], None]] = None,
+    source_context: Optional[dict] = None,
 ) -> Post:
     """
     Sử dụng Gemini API với cấu hình đạo diễn cảm xúc để tạo kịch bản hoàn chỉnh đa nền tảng (Threads / Facebook / Instagram).
@@ -385,6 +397,8 @@ def generate_story_with_gemini(
         f"- C6: 'Sáng nay tui phát hiện ổng lén tháo pin giấu vào ngăn kéo rồi, bảo mệt tim quá chịu hết nổi' (reply C5, sfx='sub_drop')\n"
         f"- C7: 'Đèn thì thông minh mà người mua thì bất lực toàn tập luôn' (reply C6, sfx='none')\n"
     )
+
+    prompt += build_threads_source_context_prompt(source_context)
 
     if is_true_story:
         prompt += (

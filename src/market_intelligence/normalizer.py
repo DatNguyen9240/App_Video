@@ -325,6 +325,43 @@ def extract_records(raw_obj: Any, file_role: str = "crawl_data") -> Tuple[Dict[s
     return envelope_meta, []
 
 
+def normalize_threads_comments(item: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Keep usable ranked comments separate from the unchanged source post."""
+    crawl = item.get("comments_crawl") if isinstance(item.get("comments_crawl"), dict) else None
+    if crawl and str(crawl.get("status") or "").lower() == "failed":
+        return crawl, []
+
+    raw_comments = item.get("comments_top")
+    if not isinstance(raw_comments, list):
+        return crawl, []
+    comments = []
+    for raw in raw_comments:
+        if not isinstance(raw, dict) or not _clean_str(raw.get("text")):
+            continue
+        permalink = _clean_str(raw.get("permalink"))
+        if permalink:
+            parsed = urlparse(permalink)
+            if parsed.scheme != "https" or parsed.hostname not in {"threads.net", "www.threads.net", "threads.com", "www.threads.com"}:
+                permalink = None
+        rank = _clean_int(raw.get("rank"))
+        comments.append({
+            "comment_id": _clean_str(raw.get("comment_id")),
+            "username": _clean_str(raw.get("username")),
+            "text": _clean_str(raw.get("text")),
+            "likes_count": _clean_int(raw.get("likes_count")),
+            "replies_count": _clean_int(raw.get("replies_count")),
+            "rank": rank if rank is not None and rank > 0 else None,
+            "permalink": permalink,
+            "created_at_ts": _clean_int(raw.get("created_at_ts")),
+        })
+    comments.sort(key=lambda c: (
+        c["rank"] if c["rank"] is not None else float("inf"),
+        c["created_at_ts"] if c["created_at_ts"] is not None else float("inf"),
+        c["comment_id"] or "",
+    ))
+    return crawl, comments[:10]
+
+
 def _canonical_url(url: Optional[str]) -> Optional[str]:
     if not url:
         return None
@@ -812,6 +849,11 @@ def normalize_record(
             val = None
         if val is not None and val != "":
             extra_meta[meta_key] = val
+    if platform == "threads" and ("comments_top" in item or "comments_crawl" in item):
+        comments_crawl, comments_top = normalize_threads_comments(item)
+        extra_meta["comments_top"] = comments_top
+        if comments_crawl is not None:
+            extra_meta["comments_crawl"] = comments_crawl
     if author_dict.get("author_type") and not extra_meta.get("author_type"):
         extra_meta["author_type"] = author_dict.get("author_type")
     v33_obs = item.get("v33_observation") if isinstance(item.get("v33_observation"), dict) else {}

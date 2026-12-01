@@ -302,44 +302,90 @@ export class MediaService {
     return result;
   }
 
+  private resolveSafeStudioFile(fileName: string): {
+    outputDir: string;
+    safeName: string;
+    filePath: string;
+  } {
+    if (typeof fileName !== 'string') {
+      throw new BadRequestException('Invalid studio video fileName.');
+    }
+    const safeName = fileName.trim();
+    const baseWithoutExt = safeName.toLowerCase().endsWith('.mp4')
+      ? safeName.slice(0, -4).toLowerCase()
+      : safeName.toLowerCase();
+    if (
+      !safeName ||
+      safeName !== fileName ||
+      safeName.length > 240 ||
+      safeName.includes('\0') ||
+      safeName.includes('/') ||
+      safeName.includes('\\') ||
+      safeName.includes('..') ||
+      baseWithoutExt === '__proto__' ||
+      baseWithoutExt === 'constructor' ||
+      baseWithoutExt === 'prototype' ||
+      path.basename(safeName) !== safeName ||
+      !safeName.toLowerCase().endsWith('.mp4')
+    ) {
+      throw new BadRequestException('Invalid studio video fileName.');
+    }
+    const outputDir = path.resolve(process.cwd(), '../output/final');
+    const filePath = path.resolve(outputDir, safeName);
+    if (!filePath.startsWith(outputDir + path.sep)) {
+      throw new BadRequestException('Invalid studio video path.');
+    }
+    return { outputDir, safeName, filePath };
+  }
+
   /**
    * Toggles published flag for a studio video in the registry.
    */
   async toggleStudioVideoPublished(fileName: string, isPublished: boolean) {
+    const { safeName, filePath } = this.resolveSafeStudioFile(fileName);
+    if (!fs.existsSync(filePath)) {
+      throw new NotFoundException(`File '${safeName}' not found in output/final.`);
+    }
+
     const registryPath = path.resolve(process.cwd(), '../output/published_registry.json');
-    let localRegistry: Record<string, any> = {};
+    let localRegistry: Record<string, any> = Object.create(null);
     if (fs.existsSync(registryPath)) {
       try {
-        localRegistry = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
+        const parsed = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          Object.assign(localRegistry, parsed);
+        }
       } catch (err) {
-        localRegistry = {};
+        localRegistry = Object.create(null);
       }
     }
 
-    localRegistry[fileName] = {
-      ...(localRegistry[fileName] || {}),
-      isPublished,
-      publishedAt: isPublished ? (localRegistry[fileName]?.publishedAt || new Date().toISOString()) : null,
+    const prev = Object.prototype.hasOwnProperty.call(localRegistry, safeName)
+      ? localRegistry[safeName]
+      : {};
+    localRegistry[safeName] = {
+      ...prev,
+      isPublished: Boolean(isPublished),
+      publishedAt: isPublished ? (prev?.publishedAt || new Date().toISOString()) : null,
     };
 
     fs.writeFileSync(registryPath, JSON.stringify(localRegistry, null, 2), 'utf8');
-    return { success: true, fileName, isPublished };
+    return { success: true, fileName: safeName, isPublished: Boolean(isPublished) };
   }
 
   /**
    * Imports a video from output/final into MinIO/S3 and registers it in the Media library.
    */
   async importStudioVideo(userId: string, fileName: string) {
-    const outputDir = path.resolve(process.cwd(), '../output/final');
-    const filePath = path.join(outputDir, fileName);
+    const { outputDir, safeName, filePath } = this.resolveSafeStudioFile(fileName);
     if (!fs.existsSync(filePath)) {
-      throw new NotFoundException(`File '${fileName}' not found in output/final.`);
+      throw new NotFoundException(`File '${safeName}' not found in output/final.`);
     }
 
-    const baseName = fileName.slice(0, -4);
-    const captionFile = path.join(outputDir, `${baseName}_caption.txt`);
+    const baseName = safeName.slice(0, -4);
+    const captionFile = path.resolve(outputDir, `${baseName}_caption.txt`);
     let caption = '';
-    if (fs.existsSync(captionFile)) {
+    if (captionFile.startsWith(outputDir + path.sep) && fs.existsSync(captionFile)) {
       try {
         caption = fs.readFileSync(captionFile, 'utf8').trim();
       } catch {
@@ -347,9 +393,12 @@ export class MediaService {
       }
     }
 
-    // Check if file was already uploaded to MinIO/S3 previously to avoid re-uploading 100MB+
+    // Check if file was already uploaded to MinIO/S3 by this user to avoid re-uploading 100MB+
     const existingMedia = await this.prisma.media.findFirst({
-      where: { originalName: fileName },
+      where: {
+        originalName: safeName,
+        storageKey: { startsWith: `media/${userId}/` },
+      },
       orderBy: { createdAt: 'desc' },
     });
 
@@ -357,7 +406,7 @@ export class MediaService {
       const media = await this.prisma.media.create({
         data: {
           storageKey: existingMedia.storageKey,
-          originalName: fileName,
+          originalName: safeName,
           mimeType: 'video/mp4',
           fileSize: existingMedia.fileSize,
           width: existingMedia.width || 1080,
@@ -375,8 +424,8 @@ export class MediaService {
 
     const fileBuffer = fs.readFileSync(filePath);
     const stat = fs.statSync(filePath);
-    const ext = path.extname(fileName) || '.mp4';
-    const sanitizedBase = path.basename(fileName, ext).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const ext = path.extname(safeName) || '.mp4';
+    const sanitizedBase = path.basename(safeName, ext).replace(/[^a-zA-Z0-9_-]/g, '_');
     const storageKey = `media/${userId}/${uuidv4()}-${sanitizedBase}${ext}`;
 
     const uploadResult = await this.storageService.uploadFile(
@@ -388,7 +437,7 @@ export class MediaService {
     const media = await this.prisma.media.create({
       data: {
         storageKey: uploadResult.storageKey,
-        originalName: fileName,
+        originalName: safeName,
         mimeType: 'video/mp4',
         fileSize: stat.size,
         width: 1080,

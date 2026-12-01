@@ -1266,6 +1266,18 @@ class MarketIntelligenceStore:
 
                     metrics_json = json.dumps(item["metrics"], ensure_ascii=False)
                     extra_meta_json = json.dumps(item["extra_meta"], ensure_ascii=False)
+                    if existing is not None and item["platform"] == "threads" and not any(
+                        key in item["extra_meta"] for key in ("comments_top", "comments_crawl")
+                    ):
+                        try:
+                            previous_meta = json.loads(existing["extra_meta_json"] or "{}")
+                        except (TypeError, ValueError):
+                            previous_meta = {}
+                        merged_meta = dict(item["extra_meta"])
+                        for key in ("comments_top", "comments_crawl"):
+                            if key in previous_meta:
+                                merged_meta[key] = previous_meta[key]
+                        extra_meta_json = json.dumps(merged_meta, ensure_ascii=False)
                     quality_issues_json = json.dumps(item["quality_issues"], ensure_ascii=False)
                     incoming_prio = int(item.get("source_priority") or 1)
                     # Real measurement time ONLY — NEVER fall back to laptop sync timestamp (`now_iso`)

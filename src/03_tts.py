@@ -430,7 +430,10 @@ def synthesize_omnivoice(text: str, output_path: str, voice: str = "nam_hai", ra
     - Ngược lại: dùng Voice Design (instruct) theo nhân vật.
     """
     try:
-        import soundfile as sf
+        try:
+            import soundfile as sf
+        except ImportError:
+            sf = None
         if os.path.exists(output_path):
             try: os.remove(output_path)
             except OSError: pass
@@ -462,7 +465,17 @@ def synthesize_omnivoice(text: str, output_path: str, voice: str = "nam_hai", ra
             return False
 
         temp_wav = output_path + ".omni.wav"
-        sf.write(temp_wav, audio[0], 24000)
+        if sf is not None:
+            sf.write(temp_wav, audio[0], 24000)
+        else:
+            import wave
+            import numpy as np
+            pcm = (np.clip(np.asarray(audio[0], dtype=np.float32), -1.0, 1.0) * 32767.0).astype("<i2")
+            with wave.open(temp_wav, "wb") as wf:
+                wf.setnchannels(1 if pcm.ndim == 1 else int(pcm.shape[1]))
+                wf.setsampwidth(2)
+                wf.setframerate(24000)
+                wf.writeframes(pcm.tobytes())
 
         exe = get_ffmpeg_exe()
         cmd = [exe, "-y", "-i", temp_wav, "-ar", "44100", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "256k", output_path]
@@ -479,59 +492,6 @@ def synthesize_omnivoice(text: str, output_path: str, voice: str = "nam_hai", ra
             try: os.remove(output_path)
             except OSError: pass
         return False
-
-
-def synthesize_edge_tts(text: str, output_path: str, voice: str = "nam_hai", rate: str = "+15%", pitch: str = "+0Hz", extra_filter: str = "") -> bool:
-    """
-    Tạo giọng đọc tiếng Việt tự nhiên qua Microsoft Edge TTS (Neural voices).
-    Hoàn toàn KHÁC giọng Google — dùng vi-VN-NamMinhNeural hoặc vi-VN-HoaiMyNeural.
-    """
-    try:
-        import asyncio
-        import edge_tts
-
-        edge_voice = resolve_voice_id(voice)
-        # Đảm bảo luôn dùng đúng Edge Neural voice tiếng Việt
-        if not edge_voice.startswith("vi-VN-"):
-            # Nếu voice không phải edge voice chuẩn, map theo gender
-            v_clean = voice.lower().strip()
-            mapped = VOICE_MAP.get(v_clean, v_clean)
-            prof = VOICE_PROFILES.get(mapped, {})
-            base = prof.get("base_voice", "")
-            if base.startswith("vi-VN-"):
-                edge_voice = base
-            else:
-                is_female = any(k in v_clean for k in ("nu", "female", "hoai", "ava", "emma", "chi", "khanh", "thu"))
-                edge_voice = "vi-VN-HoaiMyNeural" if is_female else "vi-VN-NamMinhNeural"
-
-        if os.path.exists(output_path):
-            try:
-                os.remove(output_path)
-            except OSError:
-                pass
-
-        temp_mp3 = output_path + ".edge.mp3"
-
-        async def _run():
-            communicate = edge_tts.Communicate(text, edge_voice, rate=rate, pitch=pitch)
-            await communicate.save(temp_mp3)
-
-        asyncio.run(_run())
-
-        if os.path.exists(temp_mp3) and os.path.getsize(temp_mp3) > 500:
-            shutil.move(temp_mp3, output_path)
-            print(f"  🎙️ [EDGE TTS]: {edge_voice} → {os.path.basename(output_path)}")
-            return verify_and_standardize_mp3(output_path, extra_filter=extra_filter)
-
-    except Exception as e:
-        print(f"  ⚠️ Edge TTS lỗi ({e})")
-        for tmp in [output_path + ".edge.mp3"]:
-            if os.path.exists(tmp):
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
-    return False
 
 
 def synthesize_gtts(text: str, output_path: str, extra_filter: str = "") -> bool:

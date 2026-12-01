@@ -1,0 +1,38 @@
+{
+  "run_id": "unified_test_run",
+  "platform": "threads",
+  "contract_version": "unified_test",
+  "items": [
+    {
+      "post_id": "test-post-1",
+      "post_url": "https://www.threads.net/@sample/post/test-post-1",
+      "author_username": "sample",
+      "content_text": "Bài viết mẫu có nội dung riêng, không chứa bình luận.",
+      "comments_crawl": {"status": "complete", "returned_count": 10},
+      "comments_top": [
+        {"comment_id": "c10", "username": "tester10", "text": "Ý kiến mẫu 10", "likes_count": 10, "rank": 10, "created_at_ts": 1795840200, "permalink": "https://www.threads.net/@tester10/post/c10"},
+        {"comment_id": "c9", "username": "tester9", "text": "Ý kiến mẫu 9", "likes_count": 9, "rank": 9, "created_at_ts": 1795840190, "permalink": "https://www.threads.net/@tester9/post/c9"},
+        {"comment_id": "c8", "username": "tester8", "text": "Ý kiến mẫu 8", "likes_count": 8, "rank": 8, "created_at_ts": 1795840180, "permalink": "https://www.threads.net/@tester8/post/c8"},
+        {"comment_id": "c7", "username": "tester7", "text": "Ý kiến mẫu 7", "likes_count": 7, "rank": 7, "created_at_ts": 1795840170, "permalink": "https://www.threads.net/@tester7/post/c7"},
+        {"comment_id": "c6", "username": "tester6", "text": "Ý kiến mẫu 6", "likes_count": 6, "rank": 6, "created_at_ts": 1795840160, "permalink": "https://www.threads.net/@tester6/post/c6"},
+        {"comment_id": "c5", "username": "tester5", "text": "Ý kiến mẫu 5", "likes_count": 5, "rank": 5, "created_at_ts": 1795840150, "permalink": "https://www.threads.net/@tester5/post/c5"},
+        {"comment_id": "c4", "username": "tester4", "text": "Ý kiến mẫu 4", "likes_count": 4, "rank": 4, "created_at_ts": 1795840140, "permalink": "https://www.threads.net/@tester4/post/c4"},
+        {"comment_id": "c3", "username": "tester3", "text": "Ý kiến mẫu 3", "likes_count": 3, "rank": 3, "created_at_ts": 1795840130, "permalink": "https://www.threads.net/@tester3/post/c3"},
+        {"comment_id": "c2", "username": "tester2", "text": "Ý kiến mẫu 2", "likes_count": 2, "rank": 2, "created_at_ts": 1795840120, "permalink": "https://www.threads.net/@tester2/post/c2"},
+        {"comment_id": "c1", "username": "tester1", "text": "Ý kiến mẫu 1", "likes_count": 1, "rank": 1, "created_at": "2000-01-01T00:00:00Z", "created_at_ts": 1795840110, "permalink": "https://www.threads.net/@tester1/post/c1"}
+      ]
+    },
+    {
+      "post_id": "test-post-2",
+      "post_url": "https://www.threads.net/@sample/post/test-post-2",
+      "content_text": "Bài viết vẫn giữ khi bình luận lỗi.",
+      "comments_crawl": {"status": "failed"},
+      "comments_top": [{"comment_id": "ignored", "username": "tester", "text": "Không dùng", "likes_count": 1, "rank": 1, "created_at_ts": 1795840110, "permalink": "https://www.threads.net/@tester/post/ignored"}]
+    },
+    {
+      "post_id": "test-post-3",
+      "post_url": "https://www.threads.net/@sample/post/test-post-3",
+      "content_text": "Bài viết chưa có bình luận."
+    }
+  ]
+}

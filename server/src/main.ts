@@ -58,8 +58,9 @@ async function bootstrap() {
   SwaggerModule.setup('api/docs', app, document);
 
   const port = process.env.PORT || 3000;
-  await app.listen(port);
-  logger.log(`🚀 Social Auto Publishing Server running at: http://localhost:${port}/api`);
+  const host = process.env.HOST || '127.0.0.1';
+  await app.listen(port, host);
+  logger.log(`🚀 Social Auto Publishing Server running at: http://${host}:${port}/api`);
   logger.log(`📚 Swagger API Documentation available at: http://localhost:${port}/api/docs`);
 }
 

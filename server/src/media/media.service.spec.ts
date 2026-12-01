@@ -197,4 +197,31 @@ describe('MediaService', () => {
       expect(storageService.deleteFile).not.toHaveBeenCalled();
     });
   });
+
+  // ─── Studio video path traversal guard ───────────────────────────────────────
+  describe('studio video filename security', () => {
+    it.each([
+      '../../.env',
+      '..\\..\\.env',
+      'sub/video.mp4',
+      'video.txt',
+      '__proto__.mp4',
+      '../final/video.mp4',
+      '',
+    ])('importStudioVideo() rejects unsafe fileName %p', async (badName) => {
+      await expect(service.importStudioVideo('user-demo', badName))
+        .rejects.toThrow(BadRequestException);
+      expect(storageService.uploadFile).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      '../../.env',
+      '__proto__',
+      'caption.txt',
+      'sub/video.mp4',
+    ])('toggleStudioVideoPublished() rejects unsafe fileName %p', async (badName) => {
+      await expect(service.toggleStudioVideoPublished(badName, true))
+        .rejects.toThrow(BadRequestException);
+    });
+  });
 });
