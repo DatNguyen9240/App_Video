@@ -434,38 +434,38 @@ HTML_TEMPLATE = """
         </div>
       </div>
 
-      <!-- Center Tabs -->
-      <nav class="flex items-center bg-slate-900/90 p-1.5 rounded-xl border border-slate-800 shadow-inner">
-        <button @click="currentTab = 'studio'" :class="currentTab === 'studio' ? 'bg-brand-600 text-white font-bold shadow-md shadow-indigo-600/35' : 'text-slate-400 hover:text-slate-200'"
-          class="px-4 py-1.5 rounded-lg text-xs transition flex items-center gap-2 cursor-pointer">
-          <i class="fa-solid fa-film"></i>
-          <span>1. Studio Sáng Tạo</span>
-        </button>
-
-        <button @click="currentTab = 'pipeline'" :class="currentTab === 'pipeline' ? 'bg-brand-600 text-white font-bold shadow-md shadow-indigo-600/35' : 'text-slate-400 hover:text-slate-200'"
-          class="px-4 py-1.5 rounded-lg text-xs transition flex items-center gap-2 relative cursor-pointer">
-          <i class="fa-solid fa-chart-line"></i>
-          <span>2. Giám Sát Quy Trình</span>
-          <span v-if="pipelineState.is_running" class="w-2.5 h-2.5 rounded-full bg-pink-500 animate-ping absolute -top-0.5 -right-0.5"></span>
-        </button>
-
-        <button @click="currentTab = 'config'" :class="currentTab === 'config' ? 'bg-brand-600 text-white font-bold shadow-md shadow-indigo-600/35' : 'text-slate-400 hover:text-slate-200'"
-          class="px-4 py-1.5 rounded-lg text-xs transition flex items-center gap-2 cursor-pointer">
-          <i class="fa-solid fa-sliders"></i>
-          <span>3. Cấu Hình Đạo Diễn</span>
-        </button>
-
+      <!-- Center Tabs (Ordered by actual Crawl -> Studio -> Render -> Config workflow) -->
+      <nav class="flex items-center bg-slate-900/90 p-1.5 rounded-xl border border-slate-800 shadow-inner overflow-x-auto">
         <button @click="currentTab = 'market'; loadMarketDashboard();" :class="currentTab === 'market' ? 'bg-brand-600 text-white font-bold shadow-md shadow-indigo-600/35' : 'text-slate-400 hover:text-slate-200'"
-          class="px-4 py-1.5 rounded-lg text-xs transition flex items-center gap-2 relative cursor-pointer">
+          class="px-3.5 py-1.5 rounded-lg text-xs transition flex items-center gap-2 relative cursor-pointer whitespace-nowrap">
           <i class="fa-solid fa-magnifying-glass-chart"></i>
-          <span>4. Market Intelligence</span>
+          <span>1. Crawl Xu Hướng (Market Intelligence)</span>
           <span v-if="marketStatus.is_syncing" class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping absolute -top-0.5 -right-0.5"></span>
         </button>
 
         <button @click="currentTab = 'reup'" :class="currentTab === 'reup' ? 'bg-gradient-to-r from-rose-600 to-amber-600 text-white font-bold shadow-md shadow-rose-600/35' : 'text-slate-400 hover:text-slate-200'"
-          class="px-4 py-1.5 rounded-lg text-xs transition flex items-center gap-2 cursor-pointer">
+          class="px-3.5 py-1.5 rounded-lg text-xs transition flex items-center gap-2 cursor-pointer whitespace-nowrap">
           <i class="fa-solid fa-repeat"></i>
-          <span>5. Reup &amp; Crawl Link</span>
+          <span>2. Crawl Link &amp; Reup</span>
+        </button>
+
+        <button @click="currentTab = 'studio'" :class="currentTab === 'studio' ? 'bg-brand-600 text-white font-bold shadow-md shadow-indigo-600/35' : 'text-slate-400 hover:text-slate-200'"
+          class="px-3.5 py-1.5 rounded-lg text-xs transition flex items-center gap-2 cursor-pointer whitespace-nowrap">
+          <i class="fa-solid fa-film"></i>
+          <span>3. Studio Sáng Tạo</span>
+        </button>
+
+        <button @click="currentTab = 'pipeline'" :class="currentTab === 'pipeline' ? 'bg-brand-600 text-white font-bold shadow-md shadow-indigo-600/35' : 'text-slate-400 hover:text-slate-200'"
+          class="px-3.5 py-1.5 rounded-lg text-xs transition flex items-center gap-2 relative cursor-pointer whitespace-nowrap">
+          <i class="fa-solid fa-chart-line"></i>
+          <span>4. Giám Sát Quy Trình</span>
+          <span v-if="pipelineState.is_running" class="w-2.5 h-2.5 rounded-full bg-pink-500 animate-ping absolute -top-0.5 -right-0.5"></span>
+        </button>
+
+        <button @click="currentTab = 'config'" :class="currentTab === 'config' ? 'bg-brand-600 text-white font-bold shadow-md shadow-indigo-600/35' : 'text-slate-400 hover:text-slate-200'"
+          class="px-3.5 py-1.5 rounded-lg text-xs transition flex items-center gap-2 cursor-pointer whitespace-nowrap">
+          <i class="fa-solid fa-sliders"></i>
+          <span>5. Cấu Hình Đạo Diễn</span>
         </button>
       </nav>
 
@@ -485,7 +485,52 @@ HTML_TEMPLATE = """
       </div>
     </header>
 
-    <!-- TAB 1: STUDIO SÁNG TẠO & BIÊN TẬP -->
+    <!-- UNIFIED WORKFLOW STEPPER: CRAWL -> STUDIO -> RENDER -> AUTOPUB -->
+    <div class="bg-slate-900/75 border-b border-slate-800/80 px-4 sm:px-8 py-2">
+      <div class="max-w-[1760px] mx-auto flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div class="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          <span class="text-slate-400 font-semibold uppercase tracking-wider mr-1 hidden md:inline">Quy trình:</span>
+          <button @click="currentTab = 'market'; loadMarketDashboard();"
+            :class="currentTab === 'market' || currentTab === 'reup' ? 'bg-emerald-600/25 text-emerald-200 border-emerald-500/50 font-bold' : 'bg-slate-800/70 text-slate-300 border-slate-700/70 hover:bg-slate-800'"
+            class="px-2.5 py-1 rounded-lg border transition flex items-center gap-1.5 cursor-pointer">
+            <span class="w-4 h-4 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-bold flex items-center justify-center">1</span>
+            <span>Crawl Nguồn ({{ marketStatus.stats?.total_items ?? 0 }})</span>
+          </button>
+          <i class="fa-solid fa-chevron-right text-[10px] text-slate-600"></i>
+          <button @click="currentTab = 'studio'"
+            :class="currentTab === 'studio' ? 'bg-indigo-600/30 text-indigo-200 border-indigo-500/50 font-bold' : 'bg-slate-800/70 text-slate-300 border-slate-700/70 hover:bg-slate-800'"
+            class="px-2.5 py-1 rounded-lg border transition flex items-center gap-1.5 cursor-pointer">
+            <span class="w-4 h-4 rounded-full bg-indigo-500/20 text-indigo-300 text-[10px] font-bold flex items-center justify-center">2</span>
+            <span>Biên Tập &amp; Tạo Video</span>
+            <span v-if="marketStudioSource" class="px-1.5 py-0.5 rounded bg-cyan-500/25 text-cyan-200 text-[9px]">Đã nạp nguồn</span>
+          </button>
+          <i class="fa-solid fa-chevron-right text-[10px] text-slate-600"></i>
+          <button @click="currentTab = 'pipeline'"
+            :class="currentTab === 'pipeline' ? 'bg-pink-600/25 text-pink-200 border-pink-500/50 font-bold' : 'bg-slate-800/70 text-slate-300 border-slate-700/70 hover:bg-slate-800'"
+            class="px-2.5 py-1 rounded-lg border transition flex items-center gap-1.5 cursor-pointer">
+            <span class="w-4 h-4 rounded-full bg-pink-500/20 text-pink-300 text-[10px] font-bold flex items-center justify-center">3</span>
+            <span>Render 60 FPS ({{ pipelineState.progress_percent }}%)</span>
+          </button>
+          <i class="fa-solid fa-chevron-right text-[10px] text-slate-600"></i>
+          <a href="http://localhost:5173/create" target="_blank" rel="noreferrer"
+            class="px-2.5 py-1 rounded-lg border bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border-amber-500/40 font-semibold transition flex items-center gap-1.5">
+            <span class="w-4 h-4 rounded-full bg-amber-500/25 text-amber-300 text-[10px] font-bold flex items-center justify-center">4</span>
+            <span>Đăng Đa Kênh (AutoPub)</span>
+            <i class="fa-solid fa-arrow-up-right-from-square text-[9px]"></i>
+          </a>
+        </div>
+        <div class="flex items-center gap-2">
+          <span v-if="topicInput" class="hidden xl:inline truncate max-w-xs text-slate-300">Chủ đề: <strong class="text-indigo-300">{{ topicInput }}</strong></span>
+          <button v-if="currentTab !== 'studio'" @click="currentTab = 'studio'"
+            class="px-3 py-1 rounded-lg bg-gradient-to-r from-pink-600 to-indigo-600 hover:opacity-95 text-white font-bold shadow-md shadow-pink-600/20 transition flex items-center gap-1.5 cursor-pointer">
+            <i class="fa-solid fa-wand-magic-sparkles"></i>
+            <span>⚡ Vào Studio Tạo Video</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 3: STUDIO SÁNG TẠO & BIÊN TẬP -->
     <main v-show="currentTab === 'studio'" class="flex-1 max-w-[1760px] w-full mx-auto px-4 sm:px-8 py-6 grid grid-cols-1 xl:grid-cols-12 gap-8">
       
       <!-- Left Panel: Controls & Script Editor (7 cols on XL, 8 cols on 2XL) -->
@@ -511,8 +556,27 @@ HTML_TEMPLATE = """
                 placeholder="Nhập chủ đề muốn làm video (ví dụ: cú lừa 250 áo phông của nhóm Tân Phát xít Đức, công sở, phỏng vấn...)"
                 class="w-full glass-input rounded-xl pl-12 pr-4 py-3.5 text-sm focus:outline-none placeholder-slate-500 font-medium border border-slate-700/80 focus:border-indigo-500 transition shadow-inner">
             </div>
-            <div v-if="marketStudioSource" class="p-3 rounded-xl border border-cyan-500/30 bg-cyan-950/20 text-xs space-y-1">
-              <div class="font-semibold text-cyan-200">Dữ liệu Threads để biên tập trong Studio</div>
+            <div v-if="marketStudioSource" class="p-3.5 rounded-xl border border-cyan-500/40 bg-cyan-950/25 text-xs space-y-2 shadow-md">
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-cyan-500/20 pb-2">
+                <div class="font-bold text-cyan-200 flex items-center gap-1.5">
+                  <i class="fa-solid fa-database text-cyan-400"></i>
+                  <span>Đã nạp nguồn từ Crawl Market Intelligence</span>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button type="button" @click="currentTab = 'market'; loadMarketDashboard();"
+                    class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] cursor-pointer">
+                    ⬅️ Chọn bài khác
+                  </button>
+                  <button type="button" @click="generateScriptOnly" :disabled="isGeneratingScript"
+                    class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50">
+                    ✨ Tạo Kịch Bản Để Duyệt
+                  </button>
+                  <button type="button" @click="createVideoOneClick" :disabled="pipelineState.is_running"
+                    class="px-2.5 py-1 rounded-lg bg-gradient-to-r from-pink-600 to-rose-600 hover:opacity-95 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50">
+                    ⚡ 1-Click Tạo Video Luôn
+                  </button>
+                </div>
+              </div>
               <div class="text-slate-400">Phần phân tích được hiển thị để tham khảo khi biên tập.</div>
               <div v-if="marketStudioSource.topic && marketStudioSource.topic !== marketStudioSource.content_text">Chủ đề nguồn: {{ marketStudioSource.topic }}</div>
               <div v-if="marketStudioSource.content_text" class="whitespace-pre-wrap">Nội dung gốc: {{ marketStudioSource.content_text }}</div>
@@ -1511,10 +1575,16 @@ HTML_TEMPLATE = """
                 <a :href="latestVideoUrl" download class="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-center text-white transition shadow-md shadow-indigo-600/30">
                   <i class="fa-solid fa-download mr-1.5"></i> Tải Video Về Máy
                 </a>
-                <button @click="openFinalFolder" class="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 border border-slate-700 transition" title="Mở thư mục video">
+                <button @click="openFinalFolder" class="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 border border-slate-700 transition cursor-pointer" title="Mở thư mục video">
                   <i class="fa-solid fa-folder-open text-indigo-400"></i>
                 </button>
               </div>
+              <a href="http://localhost:5173/create" target="_blank" rel="noreferrer"
+                class="w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 hover:opacity-95 text-xs font-bold text-center text-white transition shadow-md shadow-amber-600/25 flex items-center justify-center gap-2">
+                <i class="fa-solid fa-paper-plane"></i>
+                <span>🚀 Đăng Lên YouTube / Facebook (Mở AutoPub)</span>
+                <i class="fa-solid fa-arrow-up-right-from-square text-[10px]"></i>
+              </a>
 
               <!-- Caption Box -->
               <div class="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs space-y-2">
@@ -1786,10 +1856,14 @@ HTML_TEMPLATE = """
             </span>
             <div>
               <h4 class="text-xs font-bold text-emerald-200">🎉 VIDEO HOÀN CHỈNH ĐÃ XUẤT XƯỞNG THÀNH CÔNG (60 FPS)!</h4>
-              <p class="text-[11px] text-emerald-300/70 mt-0.5">Video đã được tối ưu hóa âm thanh, đồ họa và lưu vào thư mục output.</p>
+              <p class="text-[11px] text-emerald-300/70 mt-0.5">Video đã được tối ưu hóa âm thanh, đồ họa và lưu vào thư mục output/final.</p>
             </div>
           </div>
-          <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <a href="http://localhost:5173/create" target="_blank" rel="noreferrer"
+              class="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 hover:opacity-95 text-white font-bold text-xs transition flex items-center gap-2 shadow-md shadow-amber-600/30">
+              <i class="fa-solid fa-paper-plane"></i> 🚀 Đăng Facebook / YouTube (AutoPub)
+            </a>
             <button @click="openFinalFolder" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition flex items-center gap-2 shadow-md shadow-emerald-600/30 cursor-pointer">
               <i class="fa-regular fa-folder-open"></i> Mở Thư Mục Video
             </button>
@@ -1804,7 +1878,7 @@ HTML_TEMPLATE = """
           <div class="flex items-center gap-2">
             <button @click="currentTab = 'studio'" class="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition flex items-center gap-1.5 font-medium cursor-pointer">
               <i class="fa-solid fa-arrow-left text-slate-400"></i>
-              <span>Về Tab 1: Studio Sáng Tạo (Xem Kịch Bản & Thẻ)</span>
+              <span>Về Studio Sáng Tạo (Xem Kịch Bản & Thẻ)</span>
             </button>
           </div>
           <button @click="startRender" :disabled="pipelineState.is_running"
@@ -3158,6 +3232,16 @@ HTML_TEMPLATE = """
           <div class="flex flex-wrap gap-1.5 text-[11px]">
             <button @click="jumpToThreadsTier('very_hot')" class="px-2.5 py-1 rounded-lg bg-rose-500/20 border border-rose-500/40 text-rose-200 font-bold cursor-pointer hover:bg-rose-500/30">🔥 Very Hot: {{ activePlatformTiers.very_hot ?? 0 }}</button>
             <button @click="jumpToThreadsTier('hot')" class="px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-200 font-bold cursor-pointer hover:bg-amber-500/30">⚡ Hot: {{ activePlatformTiers.hot ?? 0 }}</button>
+            <button @click="marketViewMode === 'by_run' ? switchRunTab('new_qualified') : switchMarketSubTab('threads')"
+              class="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold cursor-pointer transition flex items-center gap-1.5">
+              <i class="fa-solid fa-list-check"></i>
+              <span>Xem Bài Đạt Chuẩn &amp; Tạo Video</span>
+            </button>
+            <button @click="currentTab = 'studio'"
+              class="px-3 py-1 rounded-lg bg-gradient-to-r from-pink-600 to-rose-600 hover:opacity-95 text-white font-bold cursor-pointer transition flex items-center gap-1.5">
+              <i class="fa-solid fa-film"></i>
+              <span>⚡ Tạo Video Ngay</span>
+            </button>
           </div>
         </div>
 
@@ -3251,24 +3335,40 @@ HTML_TEMPLATE = """
             <button @click="marketViewMode === 'by_run' ? switchRunTab('report') : switchMarketSubTab('reports')" class="text-xs text-indigo-300 hover:underline cursor-pointer">Xem báo cáo đầy đủ →</button>
           </div>
           <div v-if="(marketStatus.stats?.trends_snapshot?.topics || []).length" class="flex flex-wrap items-center gap-1.5 text-[11px] pb-1">
-            <span class="text-[10px] uppercase font-bold text-indigo-300 mr-1">🔥 Chủ đề Trending VN:</span>
-            <span v-for="(tp, idx) in marketStatus.stats.trends_snapshot.topics.slice(0, 10)" :key="'ov-tp-'+idx"
-              class="px-2 py-0.5 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-200">
-              {{ tp.topic }} <span v-if="tp.posts_label" class="text-[10px] text-indigo-300/80">({{ tp.posts_label }})</span>
-            </span>
+            <span class="text-[10px] uppercase font-bold text-indigo-300 mr-1">🔥 Chủ đề Trending VN (bấm để Tạo Video):</span>
+            <button v-for="(tp, idx) in marketStatus.stats.trends_snapshot.topics.slice(0, 10)" :key="'ov-tp-'+idx"
+              type="button" @click="quickUseTopic(tp.topic, false)"
+              class="px-2.5 py-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-600/40 border border-indigo-500/30 hover:border-indigo-400 text-indigo-200 cursor-pointer transition flex items-center gap-1.5">
+              <span>{{ tp.topic }}</span>
+              <span v-if="tp.posts_label" class="text-[10px] text-indigo-300/80">({{ tp.posts_label }})</span>
+              <span class="text-[10px] text-pink-300 font-bold">⚡</span>
+            </button>
           </div>
           <div v-if="meaningfulAffiliateOpportunities.length" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
             <div v-for="(a, i) in meaningfulAffiliateOpportunities.slice(0, 6)" :key="'ov-aff-'+i"
-              class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 space-y-1">
-              <div class="font-bold text-white line-clamp-1">{{ a.product || a.brand_or_topic }}</div>
-              <div class="flex items-center gap-1.5 text-[10px] flex-wrap">
-                <span v-if="a.priority" class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">ưu tiên: {{ a.priority }}</span>
-                <span v-if="a.purchase_intent && a.purchase_intent !== a.priority" class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300">intent: {{ a.purchase_intent }}</span>
-                <span v-if="a.brand_or_topic && a.brand_or_topic !== a.priority" class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">{{ a.brand_or_topic }}</span>
+              class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 space-y-1.5 flex flex-col justify-between">
+              <div class="space-y-1">
+                <div class="font-bold text-white line-clamp-1">{{ a.product || a.brand_or_topic }}</div>
+                <div class="flex items-center gap-1.5 text-[10px] flex-wrap">
+                  <span v-if="a.priority" class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">ưu tiên: {{ a.priority }}</span>
+                  <span v-if="a.purchase_intent && a.purchase_intent !== a.priority" class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300">intent: {{ a.purchase_intent }}</span>
+                  <span v-if="a.brand_or_topic && a.brand_or_topic !== a.priority" class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">{{ a.brand_or_topic }}</span>
+                </div>
+                <p v-if="a.evidence_summary" class="text-[11px] text-slate-300 line-clamp-2">{{ a.evidence_summary }}</p>
+                <a v-if="(a.evidence_urls || []).length" :href="a.evidence_urls[0]" target="_blank" rel="noreferrer"
+                  class="text-[10px] text-sky-400 hover:underline inline-block truncate max-w-full">🔗 {{ a.evidence_urls[0] }}</a>
               </div>
-              <p v-if="a.evidence_summary" class="text-[11px] text-slate-300 line-clamp-2">{{ a.evidence_summary }}</p>
-              <a v-if="(a.evidence_urls || []).length" :href="a.evidence_urls[0]" target="_blank" rel="noreferrer"
-                class="text-[10px] text-sky-400 hover:underline inline-block truncate max-w-full">🔗 {{ a.evidence_urls[0] }}</a>
+              <div class="flex items-center gap-1.5 pt-1.5 border-t border-slate-800/80">
+                <button type="button" @click="quickUseTopic((a.product || a.brand_or_topic) + (a.evidence_summary ? ' - ' + a.evidence_summary : ''), false)"
+                  class="px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-semibold cursor-pointer">
+                  Nạp Studio
+                </button>
+                <button type="button" @click="quickUseTopic((a.product || a.brand_or_topic) + (a.evidence_summary ? ' - ' + a.evidence_summary : ''), true)"
+                  :disabled="pipelineState.is_running"
+                  class="px-2 py-1 rounded-lg bg-gradient-to-r from-pink-600 to-rose-600 hover:opacity-95 text-white text-[10px] font-bold cursor-pointer disabled:opacity-40">
+                  ⚡ Tạo Video
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -3942,6 +4042,7 @@ HTML_TEMPLATE = """
                     <td class="px-3 py-3 align-top text-right whitespace-nowrap space-x-1">
                       <button @click="openMarketRawModal(item.id)" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] cursor-pointer">Raw</button>
                       <button @click="useMarketItemInStudio(item)" class="px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold cursor-pointer">Nạp Studio</button>
+                      <button @click="createVideoFromMarketItem(item)" :disabled="pipelineState.is_running" class="px-2 py-1 rounded-lg bg-gradient-to-r from-pink-600 to-rose-600 hover:opacity-95 text-white text-[11px] font-bold cursor-pointer disabled:opacity-40" title="Tự động tạo kịch bản & dựng video ngay">⚡ Tạo Video</button>
                     </td>
                   </tr>
                 </tbody>
@@ -4078,6 +4179,8 @@ HTML_TEMPLATE = """
                 <td class="px-3 py-3 align-top text-right whitespace-nowrap space-x-1">
                   <button @click="openMarketRawModal(item.id)" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] cursor-pointer">Raw</button>
                   <button @click="useMarketItemInStudio(item)" class="px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold cursor-pointer">Nạp Studio</button>
+                  <button @click="createVideoFromMarketItem(item)" :disabled="pipelineState.is_running" class="px-2 py-1 rounded-lg bg-gradient-to-r from-pink-600 to-rose-600 hover:opacity-95 text-white text-[11px] font-bold cursor-pointer disabled:opacity-40" title="Tự động tạo kịch bản & dựng video ngay">⚡ Tạo Video</button>
+                  <button v-if="item.url" @click="sendTikTokItemToReup(item)" class="px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-semibold cursor-pointer" title="Chuyển link sang tab Crawl Link & Reup">🔁 Reup</button>
                 </td>
               </tr>
             </tbody>
@@ -4187,6 +4290,7 @@ HTML_TEMPLATE = """
                   <td class="px-3 py-3 align-top text-right whitespace-nowrap space-x-1">
                     <button @click="openMarketRawModal(item.id)" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] cursor-pointer">Raw</button>
                     <button @click="useMarketItemInStudio(item)" class="px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold cursor-pointer">Nạp Studio</button>
+                    <button @click="createVideoFromMarketItem(item)" :disabled="pipelineState.is_running" class="px-2 py-1 rounded-lg bg-gradient-to-r from-pink-600 to-rose-600 hover:opacity-95 text-white text-[11px] font-bold cursor-pointer disabled:opacity-40" title="Tự động tạo kịch bản & dựng video ngay">⚡ Tạo Video</button>
                   </td>
                 </tr>
               </tbody>
@@ -5081,11 +5185,14 @@ HTML_TEMPLATE = """
           <span>{{ pipelineState.is_running ? '⏳ Đang chạy quy trình Reup...' : '🚀 BẮT ĐẦU REUP & DỰNG VIDEO' }}</span>
         </button>
 
-        <div v-if="reup.lastResults.length > 0" class="p-3 rounded-xl bg-emerald-950/40 border border-emerald-500/30 space-y-1.5">
+        <div v-if="reup.lastResults.length > 0" class="p-3 rounded-xl bg-emerald-950/40 border border-emerald-500/30 space-y-2">
           <div class="text-xs font-bold text-emerald-300">Video Reup vừa hoàn thành:</div>
-          <div v-for="r in reup.lastResults" :key="r.video_filename" class="flex items-center justify-between text-xs text-slate-200">
+          <div v-for="r in reup.lastResults" :key="r.video_filename" class="flex items-center justify-between gap-2 text-xs text-slate-200">
             <span class="truncate">{{ r.video_title || r.video_filename }}</span>
-            <a :href="'/api/video/' + encodeURIComponent(r.video_filename)" target="_blank" class="text-emerald-400 hover:underline shrink-0 ml-2">Mở video</a>
+            <div class="flex items-center gap-2 shrink-0">
+              <a :href="'/api/video/' + encodeURIComponent(r.video_filename)" target="_blank" class="text-emerald-400 hover:underline">Mở video</a>
+              <a href="http://localhost:5173/create" target="_blank" rel="noreferrer" class="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white font-semibold text-[11px]">🚀 Đăng AutoPub</a>
+            </div>
           </div>
         </div>
       </section>
@@ -5158,7 +5265,7 @@ HTML_TEMPLATE = """
       data() {
         return {
           toast: { show: false, message: '', type: 'success' },
-          currentTab: 'studio',
+          currentTab: 'market',
           topicInput: '',
           storyModeInput: 'auto',
           reup: {
@@ -7187,55 +7294,6 @@ HTML_TEMPLATE = """
         },
         async triggerMarketSyncNow() {
           try {
-            const res = await fetch('/api/market/sync', { method: 'POST' });
-            const data = await res.json();
-            this.notify(data.started ? '🔄 Đã bắt đầu đồng bộ nền...' : (data.message || 'Đang đồng bộ'), 'success');
-            this.loadMarketStatus();
-            setTimeout(() => this.loadMarketDashboard(), 1200);
-          } catch (e) {
-            this.notify('Lỗi kích hoạt sync: ' + e, 'error');
-          }
-        },
-        async testMarketConnection() {
-          this.isTestingConnection = true;
-          try {
-            const res = await fetch('/api/market/test_connection', { method: 'POST' });
-            const data = await res.json();
-            this.cloudflareConnectionChecked = true;
-            this.cloudflareAuthenticationState = Boolean(data.authenticated);
-            this.marketConnectionNotice = {
-              ok: Boolean(data.authenticated),
-              text: data.authenticated
-                ? (data.connected
-                  ? `✅ Xác thực Worker OK (D1: ${data.health?.db_ok}, Drive: ${data.health?.drive_ok})`
-                  : `⚠️ Credential được Worker chấp nhận; D1/Drive chưa sẵn sàng. ${data.error || ''}`)
-                : `⚠️ ${data.error || 'Không thể kết nối Cloudflare Worker'}`
-            };
-          } catch (e) {
-            this.cloudflareConnectionChecked = true;
-            this.cloudflareAuthenticationState = false;
-            this.marketConnectionNotice = { ok: false, text: 'Lỗi kiểm tra kết nối: ' + e };
-          } finally {
-            this.isTestingConnection = false;
-          }
-        },
-        async connectCloudflare() {
-          this.isSavingCloudflareCredential = true;
-          try {
-            const res = await fetch('/api/market/connect', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ worker_url: this.cloudflareSetupWorkerUrl, api_token: this.cloudflareSetupToken })
-            });
-            const data = await res.json();
-            this.cloudflareSetupToken = '';
-            if (!res.ok || !data.success) {
-              this.cloudflareAuthenticationState = false;
-              this.marketConnectionNotice = { ok: false, text: `⚠️ ${data.error || 'Không thể lưu credential.'}` };
-              return;
-            }
-            this.cloudflareConnectionChecked = true;
-            this.cloudflareAuthenticationState = true;
             this.marketStatus.cloudflare = { ...(this.marketStatus.cloudflare || {}), ...(data.cloudflare || {}) };
             this.showCloudflareSetup = false;
             this.marketConnectionNotice = {
@@ -7407,28 +7465,71 @@ HTML_TEMPLATE = """
             if (data.item) this.selectedMarketDetail = data.item;
           } catch (e) {}
         },
-        useMarketItemInStudio(item) {
+        async quickUseTopic(topicText, autoRender = false) {
+          const clean = String(topicText || '').trim();
+          if (!clean) return;
+          this.topicInput = clean.slice(0, 220);
+          this.marketStudioSource = {
+            content_text: clean,
+            topic: clean,
+            analysis: null,
+            traffic_analysis: null,
+            commercial_assessment: null
+          };
+          if (autoRender) {
+            this.notify('⚡ Đang khởi tạo video 1-Click...', 'success');
+            await this.createVideoOneClick();
+          } else {
+            this.currentTab = 'studio';
+            this.notify('🎬 Đã nạp chủ đề vào Studio! Bấm "Tạo Kịch Bản" hoặc "1-Click Tạo Video" ngay.', 'success');
+          }
+        },
+        _prepareMarketItemPayload(item) {
           const isUnverified = item.data_quality === 'needs_verification' ||
             (item.extra_meta && item.extra_meta.affiliate_eligible === false) ||
             (item.extra_meta && item.extra_meta.url_status && item.extra_meta.url_status !== 'da_kiem_chung');
           if (isUnverified) {
-            const ok = confirm('⚠️ Dữ liệu này đang ở trạng thái needs_verification / chưa đủ bằng chứng xác minh.\\nBạn vẫn muốn nạp vào Studio để biên tập thủ công?');
-            if (!ok) return;
+            const ok = confirm('⚠️ Dữ liệu này đang ở trạng thái needs_verification / chưa đủ bằng chứng xác minh.\\nBạn vẫn muốn tiếp tục dùng dữ liệu này?');
+            if (!ok) return null;
           }
           const text = item.text_content || item.summary_vi || item.title || '';
-          if (text) {
-            this.topicInput = text.slice(0, 220);
-            const meta = item.extra_meta || {};
-            this.marketStudioSource = {
-              content_text: item.text_content || null,
-              topic: meta.topic || null,
-              analysis: meta.analysis || meta.viral_analysis || null,
-              traffic_analysis: meta.traffic_analysis || meta.hook_analysis || null,
-              commercial_assessment: meta.commercial_assessment || null
-            };
-            this.currentTab = 'studio';
-            this.notify(isUnverified ? '⚠️ Đã nạp dữ liệu chưa xác minh vào Studio (cần kiểm chứng lại).' : '🎬 Đã nạp dữ liệu Market Intelligence vào Studio!', isUnverified ? 'warning' : 'success');
+          if (!text) return null;
+          this.topicInput = text.slice(0, 220);
+          const meta = item.extra_meta || {};
+          this.marketStudioSource = {
+            content_text: item.text_content || null,
+            topic: meta.topic || null,
+            analysis: meta.analysis || meta.viral_analysis || null,
+            traffic_analysis: meta.traffic_analysis || meta.hook_analysis || null,
+            commercial_assessment: meta.commercial_assessment || null
+          };
+          return { isUnverified, text };
+        },
+        useMarketItemInStudio(item) {
+          const prep = this._prepareMarketItemPayload(item);
+          if (!prep) return;
+          this.currentTab = 'studio';
+          this.notify(prep.isUnverified ? '⚠️ Đã nạp dữ liệu chưa xác minh vào Studio (cần kiểm chứng lại).' : '🎬 Đã nạp dữ liệu Market Intelligence vào Studio!', prep.isUnverified ? 'warning' : 'success');
+        },
+        async createVideoFromMarketItem(item) {
+          const prep = this._prepareMarketItemPayload(item);
+          if (!prep) return;
+          this.notify('⚡ Đang tạo video 1-Click từ dữ liệu Crawl...', 'success');
+          await this.createVideoOneClick();
+        },
+        sendTikTokItemToReup(item) {
+          if (!item || !item.url) {
+            this.notify('⚠️ Bản ghi TikTok này chưa có link video trực tiếp.', 'error');
+            return;
           }
+          const existing = (this.reup.urlsText || '').trim();
+          const lines = existing ? existing.split(/\\r?\\n/).map(s => s.trim()).filter(Boolean) : [];
+          if (!lines.includes(item.url)) {
+            lines.push(item.url);
+          }
+          this.reup.urlsText = lines.join('\\n');
+          this.currentTab = 'reup';
+          this.notify('🔁 Đã chuyển link video sang tab Crawl Link & Reup!', 'success');
         },
         async uploadLocalMarketJson(e) {
           const file = e.target.files[0];
