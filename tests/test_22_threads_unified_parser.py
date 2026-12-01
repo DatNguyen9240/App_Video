@@ -79,3 +79,26 @@ def test_legacy_reimport_keeps_existing_comments(tmp_path):
     item = next(x for x in store.query_items(platform="threads")["items"] if x["post_id"] == "test-post-1")
     assert len(item["extra_meta"]["comments_top"]) == 10
     store.close()
+
+
+def test_threads_views_display_with_views_suffix_is_valid_v32_provenance():
+    from src.market_intelligence.normalizer import is_valid_v32_views_provenance
+
+    assert is_valid_v32_views_provenance({
+        "platform": "threads",
+        "views_count": 1000000,
+        "views_display": "1.0M views",
+        "views_precision": "rounded_display",
+        "views_source": "threads_web_browser",
+        "views_measured_at": "2026-12-01T06:40:06+07:00",
+        "views_evidence_url": "https://www.threads.com/@diepthoitranganh/post/DgWu-YDk_PS",
+    }) is True
+    assert is_valid_v32_views_provenance({
+        "platform": "threads",
+        "views_count": 21100,
+        "views_display": "21.1K views",
+        "views_precision": "rounded_display",
+        "views_source": "threads_web_browser",
+        "views_measured_at": "2026-12-01T07:55:31+07:00",
+        "views_evidence_url": "https://www.threads.com/@htrtuyendung/post/DgWy7mKEhXw",
+    }) is True
