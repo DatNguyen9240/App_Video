@@ -148,21 +148,25 @@ def get_creator_reup_runtime(data_dir=None, client=None):
     with _creator_reup_runtime_lock:
         if _creator_reup_runtime is None:
             store = CreatorReupStore(data_dir=data_dir)
-            store.recover_interrupted_jobs()
+            store.requeue_interrupted_jobs()
             cf_client = client or CloudflareBridgeClient(env_path=ENV_PATH)
             try:
                 poll_interval = int(os.environ.get("CREATOR_REUP_SYNC_INTERVAL_SEC", "30"))
             except ValueError:
                 poll_interval = 30
+            from src.creator_reup import ParallelReupPool
+
             sync_service = CreatorDriveSyncService(
                 store=store,
                 client=cf_client,
                 default_interval_sec=poll_interval,
             )
+            pool = ParallelReupPool(store=store)
             _creator_reup_runtime = {
                 "store": store,
                 "client": cf_client,
                 "sync_service": sync_service,
+                "pool": pool,
             }
         return _creator_reup_runtime
 
@@ -4742,8 +4746,73 @@ HTML_TEMPLATE = """
             {{ creatorCrawler.driveSyncBlocker }}
           </span>
           <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] shrink-0">
-            Chống trùng Phase 1: SQLite cục bộ
+            Chống trùng: SQLite Common Reup Store
           </span>
+        </div>
+
+        <!-- Section 6A/6B/6C: Common Reup Warehouse + Parallel Reup (2 Workers) + Controls -->
+        <div class="p-3.5 rounded-xl bg-slate-900/85 border border-cyan-500/30 space-y-3 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span class="font-bold text-cyan-300 mr-1">📦 Kho Reup Chung:</span>
+              <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-200">Tổng: <strong>{{ creatorCrawler.parallelStatus.warehouse?.total ?? creatorCrawler.summary.total_videos }}</strong></span>
+              <span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-200">Chờ duyệt: <strong>{{ creatorCrawler.parallelStatus.warehouse?.pending_approval ?? 0 }}</strong></span>
+              <span class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-200">Đã duyệt: <strong>{{ creatorCrawler.parallelStatus.warehouse?.approved ?? 0 }}</strong></span>
+              <span class="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-200">Đang tải: <strong>{{ creatorCrawler.parallelStatus.warehouse?.downloading ?? 0 }}</strong></span>
+              <span class="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-200">Đang xử lý: <strong>{{ creatorCrawler.parallelStatus.warehouse?.processing ?? 0 }}</strong></span>
+              <span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-200">Hoàn thành: <strong>{{ creatorCrawler.parallelStatus.warehouse?.completed ?? 0 }}</strong></span>
+              <span class="px-2 py-0.5 rounded bg-rose-500/15 text-rose-200">Thất bại: <strong>{{ creatorCrawler.parallelStatus.warehouse?.failed ?? 0 }}</strong></span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 text-[11px]">
+              <label class="flex items-center gap-1 text-slate-300">
+                <span>Workers:</span>
+                <select :value="creatorCrawler.parallelStatus.max_workers" @change="updateMaxWorkers($event.target.value)"
+                  class="glass-input rounded-lg px-2 py-0.5 text-[11px] text-white">
+                  <option :value="1">1 worker</option>
+                  <option :value="2">2 workers (Mặc định)</option>
+                  <option :value="3">3 workers</option>
+                </select>
+              </label>
+              <button v-if="!creatorCrawler.parallelStatus.paused" type="button" @click="pauseParallelPool"
+                class="px-2.5 py-1 rounded-lg bg-amber-600/80 hover:bg-amber-500 text-white font-semibold cursor-pointer">
+                ⏸️ Tạm dừng nhận job
+              </button>
+              <button v-else type="button" @click="resumeParallelPool"
+                class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer">
+                ▶️ Tiếp tục xử lý
+              </button>
+              <button type="button" @click="retryFailedParallelJobs"
+                :disabled="(creatorCrawler.parallelStatus.warehouse?.failed ?? 0) === 0"
+                class="px-2.5 py-1 rounded-lg bg-rose-600/80 hover:bg-rose-500 disabled:opacity-40 text-white font-semibold cursor-pointer">
+                🔄 Retry video lỗi
+              </button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px]">
+            <div v-for="w in (creatorCrawler.parallelStatus.workers || [])" :key="w.worker_id"
+              class="p-2.5 rounded-lg bg-slate-950/80 border border-slate-800 space-y-1">
+              <div class="flex items-center justify-between">
+                <span class="font-bold text-slate-200 uppercase">{{ w.worker_id }}</span>
+                <span :class="w.state === 'idle' ? 'text-slate-400' : (w.state === 'paused' ? 'text-amber-300' : 'text-cyan-300 font-semibold')">
+                  {{ w.state }}
+                </span>
+              </div>
+              <div v-if="w.video_key" class="text-slate-300 truncate">{{ w.video_key }} · {{ w.progress_percent || 0 }}%</div>
+              <div v-if="w.progress_message" class="text-[10px] text-slate-400 truncate">{{ w.progress_message }}</div>
+              <div v-else class="text-[10px] text-slate-500">Đang chờ job đã duyệt...</div>
+            </div>
+            <div class="p-2.5 rounded-lg bg-slate-950/60 border border-slate-800 space-y-1">
+              <div class="flex items-center justify-between">
+                <span class="font-bold text-slate-300">Hàng đợi kế tiếp</span>
+                <span class="text-cyan-300 font-mono">Chờ: {{ creatorCrawler.parallelStatus.queued_count ?? 0 }}</span>
+              </div>
+              <div v-if="creatorCrawler.parallelStatus.next_job" class="text-slate-300 truncate">
+                {{ creatorCrawler.parallelStatus.next_job.video_key }} ({{ creatorCrawler.parallelStatus.next_job.source_platform }})
+              </div>
+              <div v-else class="text-[10px] text-slate-500">Không có job chờ trong hàng đợi</div>
+            </div>
+          </div>
         </div>
 
         <!-- Expandable Filter Thresholds Config -->
@@ -5003,6 +5072,35 @@ HTML_TEMPLATE = """
           </span>
         </div>
 
+        <!-- Luồng 2: Bulk Link Crawler -> Common Reup Store -->
+        <div class="p-3.5 rounded-xl bg-slate-900/70 border border-rose-500/25 space-y-2.5 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-bold text-rose-300">🔗 Luồng 2 — Nhập hàng loạt URL video (mỗi dòng 1 link) → Nạp Kho Chung</span>
+            <button type="button" @click="crawlBulkLinksToWarehouse" :disabled="reup.isBulkCrawling || !reup.bulkLinksText.trim()"
+              class="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-bold cursor-pointer">
+              {{ reup.isBulkCrawling ? '⏳ Đang crawl metadata...' : '📥 Crawl Metadata & Nạp Kho Chung' }}
+            </button>
+          </div>
+          <textarea v-model="reup.bulkLinksText" rows="3"
+            placeholder="Dán nhiều link video TikTok / Douyin / YouTube / Bilibili / FB (mỗi dòng 1 URL)..."
+            class="w-full glass-input rounded-lg px-3 py-2 text-xs font-mono text-slate-100 placeholder-slate-500"></textarea>
+          <div v-if="reup.bulkCrawlResults && reup.bulkCrawlResults.items" class="space-y-1 max-h-36 overflow-y-auto text-[11px]">
+            <div class="text-slate-300">
+              Kết quả: <strong class="text-emerald-300">+{{ reup.bulkCrawlResults.added }} mới</strong> ·
+              <strong class="text-amber-300">{{ reup.bulkCrawlResults.needs_verification }} cần xác minh</strong> ·
+              <strong class="text-slate-400">{{ reup.bulkCrawlResults.duplicate }} trùng</strong> ·
+              <strong class="text-rose-300">{{ reup.bulkCrawlResults.failed }} lỗi</strong>
+            </div>
+            <div v-for="(it, idx) in reup.bulkCrawlResults.items" :key="idx" class="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-950/70">
+              <span class="truncate text-slate-300">{{ it.input_url }}</span>
+              <span :class="it.result_status === 'added' ? 'text-emerald-300' : (it.result_status === 'failed' ? 'text-rose-300' : (it.result_status === 'duplicate' ? 'text-slate-400' : 'text-amber-300'))"
+                class="font-semibold shrink-0">
+                {{ it.result_status }}{{ it.error ? (': ' + it.error.slice(0, 60)) : '' }}
+              </span>
+            </div>
+          </div>
+        </div>
+
         <div class="flex flex-col sm:flex-row gap-2.5">
           <select v-model="reup.crawlPlatform" class="glass-input rounded-xl px-3 py-2.5 text-xs text-slate-200 sm:w-40">
             <option value="auto">🤖 Tự động / YT</option>
@@ -5056,6 +5154,17 @@ HTML_TEMPLATE = """
               class="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 text-[10px] font-semibold">
               ✅ Đang có {{ reup.cookieStatus.cookie_count }} cookie ({{ (reup.cookieStatus.domains || []).join(', ') || 'sẵn sàng' }})
             </span>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 text-[11px]">
+            <span class="text-slate-300">Nền tảng cookie:</span>
+            <select v-model="reup.cookiePlatform" class="glass-input rounded-lg px-2 py-1 text-[11px] text-white">
+              <option value="auto">Tự nhận diện theo link / JSON</option>
+              <option value="douyin">Douyin (.douyin.com)</option>
+              <option value="bilibili">Bilibili (.bilibili.com)</option>
+              <option value="tiktok">TikTok (.tiktok.com)</option>
+              <option value="youtube">YouTube (.youtube.com)</option>
+              <option value="facebook">Facebook (.facebook.com)</option>
+            </select>
           </div>
           <textarea v-model="reup.customCookiesText" rows="3"
             placeholder="Dán trực tiếp chuỗi Cookie (VD: ttwid=...; sessionid=...), JSON (Cookie-Editor) hoặc nội dung Netscape cookies.txt — bấm Lưu hoặc bấm thẳng Crawl/Reup..."
@@ -5289,14 +5398,18 @@ HTML_TEMPLATE = """
           storyModeInput: 'auto',
           reup: {
             crawlPlatform: 'auto',
+            cookiePlatform: 'auto',
             browserCookies: '',
             customCookiesText: '',
             showCookieInput: false,
             isSavingCookies: false,
-            cookieStatus: { has_cookies: false, cookie_count: 0, domains: [], source: null },
+            cookieStatus: { has_cookies: false, cookie_count: 0, domains: [], platforms: {}, source: null },
             crawlQuery: '',
             crawlLimit: 12,
             isCrawling: false,
+            isBulkCrawling: false,
+            bulkLinksText: '',
+            bulkCrawlResults: null,
             crawlError: '',
             crawledItems: [],
             urlsText: '',
@@ -5358,7 +5471,15 @@ HTML_TEMPLATE = """
             driveSyncBlocker: 'Endpoint Market (/api/app/market/files) chỉ đọc 01_Market_Data; file Creator ngoài 01_Market_Data vui lòng dùng Import JSON thủ công.',
             jobs: [],
             selectedKeys: [],
-            syncPollTimer: null
+            syncPollTimer: null,
+            parallelStatus: {
+              max_workers: 2,
+              paused: false,
+              workers: [],
+              queued_count: 0,
+              next_job: null,
+              warehouse: {}
+            }
           },
           commentCountInput: 'auto',
           authorVoiceInput: 'nam_hai',
@@ -7885,7 +8006,72 @@ HTML_TEMPLATE = """
           } catch (e) {}
         },
         async loadCreatorCrawlerAll() {
-          await Promise.all([this.loadCreatorCrawlerState(), this.loadCreatorCrawlerVideos()]);
+          await Promise.all([this.loadCreatorCrawlerState(), this.loadCreatorCrawlerVideos(), this.loadParallelStatus()]);
+        },
+        async loadParallelStatus() {
+          try {
+            const res = await fetch('/api/creator_reup/parallel/status');
+            const data = await res.json();
+            if (data.ok) {
+              this.creatorCrawler.parallelStatus = {
+                max_workers: Number(data.max_workers || 2),
+                paused: Boolean(data.paused),
+                workers: Array.isArray(data.workers) ? data.workers : [],
+                queued_count: Number(data.queued_count || 0),
+                next_job: data.next_job || null,
+                warehouse: data.warehouse || {}
+              };
+            }
+          } catch (e) {}
+        },
+        async updateMaxWorkers(val) {
+          try {
+            const res = await fetch('/api/creator_reup/parallel/config', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ max_workers: Number(val || 2) })
+            });
+            const data = await res.json();
+            if (data.ok) {
+              await this.loadParallelStatus();
+              this.notify(`⚙️ Đã đặt số worker song song: ${data.max_workers}`, 'success');
+            }
+          } catch (e) {}
+        },
+        async pauseParallelPool() {
+          try {
+            await fetch('/api/creator_reup/parallel/pause', { method: 'POST' });
+            await this.loadParallelStatus();
+            this.notify('⏸️ Đã tạm dừng nhận job mới (worker đang chạy sẽ hoàn tất video hiện tại).', 'info');
+          } catch (e) {}
+        },
+        async resumeParallelPool() {
+          try {
+            await fetch('/api/creator_reup/parallel/resume', { method: 'POST' });
+            await this.loadParallelStatus();
+            this.notify('▶️ Đã tiếp tục xử lý hàng đợi song song.', 'success');
+          } catch (e) {}
+        },
+        async retryFailedParallelJobs() {
+          try {
+            const res = await fetch('/api/creator_reup/parallel/retry_failed', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                browser_cookies: this.reup.browserCookies,
+                custom_cookies: this.reup.customCookiesText
+              })
+            });
+            const data = await res.json();
+            if (data.ok) {
+              await this.loadCreatorCrawlerAll();
+              this.notify(`🔄 Đã đưa ${data.retried || 0} video lỗi vào hàng đợi thử lại.`, 'success');
+            } else {
+              this.notify(data.error || 'Không có video lỗi đủ điều kiện retry.', 'error');
+            }
+          } catch (e) {
+            this.notify('Lỗi retry: ' + e, 'error');
+          }
         },
         async createCreatorCrawlRequest() {
           const url = (this.creatorCrawler.form.profileUrl || '').trim();
@@ -8172,7 +8358,7 @@ HTML_TEMPLATE = """
               body: JSON.stringify({
                 cookies_text: raw,
                 url: this.reup.crawlQuery,
-                platform: this.reup.crawlPlatform
+                platform: this.reup.cookiePlatform !== 'auto' ? this.reup.cookiePlatform : this.reup.crawlPlatform
               })
             });
             const data = await res.json();
@@ -8217,6 +8403,39 @@ HTML_TEMPLATE = """
             this.notify('Lỗi xóa cookie: ' + e, 'error');
           } finally {
             this.reup.isSavingCookies = false;
+          }
+        },
+        async crawlBulkLinksToWarehouse() {
+          const text = (this.reup.bulkLinksText || '').trim();
+          if (!text) {
+            this.notify('Vui lòng dán ít nhất 1 URL video.', 'error');
+            return;
+          }
+          this.reup.isBulkCrawling = true;
+          this.reup.crawlError = '';
+          try {
+            const pastedCookies = (this.reup.customCookiesText || '').trim();
+            const res = await fetch('/api/reup/bulk_crawl', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                urls_text: text,
+                browser_cookies: pastedCookies ? 'manual' : this.reup.browserCookies,
+                custom_cookies: pastedCookies
+              })
+            });
+            const data = await res.json();
+            if (data.ok) {
+              this.reup.bulkCrawlResults = data.result;
+              await this.loadCreatorCrawlerAll();
+              this.notify(`✅ Đã nạp +${data.result.added} video mới (${data.result.duplicate} trùng) vào Kho Reup Chung!`, 'success');
+            } else {
+              this.notify(data.error || 'Bulk Link Crawl thất bại.', 'error');
+            }
+          } catch (e) {
+            this.notify('Lỗi Bulk Link Crawl: ' + e, 'error');
+          } finally {
+            this.reup.isBulkCrawling = false;
           }
         },
         async crawlReupLinks() {
@@ -10287,8 +10506,9 @@ def api_creator_reup_run_selected():
                 "ready_count": 0,
             }), status_code
 
-        tracker.reset()
-        tracker.start_step("script", f"Chuẩn bị xử lý {len(jobs)} video Creator Reup...", percent=2)
+        if body.get("sync_execution") or rt.get("pool") is None:
+            tracker.reset()
+            tracker.start_step("script", f"Chuẩn bị xử lý {len(jobs)} video Creator Reup...", percent=2)
 
     all_job_ids = [j["job_id"] for j in jobs]
 
@@ -10390,8 +10610,99 @@ def api_creator_reup_run_selected():
             "execution": exec_summary,
         })
 
+    pool = rt.get("pool")
+    if pool is not None:
+        pool.set_runtime_auth(
+            browser_cookies=runtime_auth["browser_cookies"],
+            custom_cookies=runtime_auth["custom_cookies"],
+        )
+        runtime_auth["custom_cookies"] = ""
+        runtime_auth["browser_cookies"] = ""
+        pool.wake()
+        return jsonify({"ok": True, "queued": len(jobs), "jobs": jobs, "parallel": pool.get_status()})
+
     threading.Thread(target=_creator_batch_worker, daemon=True).start()
     return jsonify({"ok": True, "queued": len(jobs), "jobs": jobs})
+
+
+@app.route("/api/reup/bulk_crawl", methods=["POST"])
+def api_reup_bulk_crawl():
+    """Luồng 2: Crawl metadata hàng loạt URL (mỗi dòng 1 URL) và nạp vào Common Reup Store (không tự tải/chỉnh sửa)."""
+    body = request.get_json(silent=True) or {}
+    urls_input = body.get("urls") if isinstance(body.get("urls"), list) else str(body.get("urls_text") or "")
+    if not urls_input or (isinstance(urls_input, str) and not urls_input.strip()):
+        return jsonify({"ok": False, "error": "Danh sách URL trống."}), 400
+    browser_cookies = str(body.get("browser_cookies") or "")
+    custom_cookies = str(body.get("custom_cookies") or "")
+    try:
+        reup_mod = load_mod("reup_pipeline", "reup_pipeline.py")
+        crawled = reup_mod.crawl_bulk_video_urls(
+            urls_input,
+            browser_cookies=browser_cookies,
+            custom_cookies=custom_cookies,
+        )
+        rt = get_creator_reup_runtime()
+        ingest_res = rt["store"].ingest_bulk_links(crawled)
+        return jsonify({"ok": True, "result": ingest_res, "warehouse": rt["store"].get_warehouse_summary()})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@app.route("/api/creator_reup/parallel/status", methods=["GET"])
+def api_creator_reup_parallel_status():
+    rt = get_creator_reup_runtime()
+    pool = rt.get("pool")
+    if pool is None:
+        return jsonify({"ok": True, "max_workers": 1, "paused": False, "workers": [], "queued_count": 0, "next_job": None, "warehouse": rt["store"].get_warehouse_summary()})
+    return jsonify({"ok": True, **pool.get_status()})
+
+
+@app.route("/api/creator_reup/parallel/config", methods=["POST"])
+def api_creator_reup_parallel_config():
+    body = request.get_json(silent=True) or {}
+    rt = get_creator_reup_runtime()
+    pool = rt.get("pool")
+    if pool is None:
+        return jsonify({"ok": False, "error": "Parallel pool unavailable"}), 500
+    max_w = pool.set_max_workers(int(body.get("max_workers") or 2))
+    return jsonify({"ok": True, "max_workers": max_w, **pool.get_status()})
+
+
+@app.route("/api/creator_reup/parallel/pause", methods=["POST"])
+def api_creator_reup_parallel_pause():
+    rt = get_creator_reup_runtime()
+    pool = rt.get("pool")
+    if pool is None:
+        return jsonify({"ok": False, "error": "Parallel pool unavailable"}), 500
+    return jsonify({"ok": True, **pool.pause()})
+
+
+@app.route("/api/creator_reup/parallel/resume", methods=["POST"])
+def api_creator_reup_parallel_resume():
+    rt = get_creator_reup_runtime()
+    pool = rt.get("pool")
+    if pool is None:
+        return jsonify({"ok": False, "error": "Parallel pool unavailable"}), 500
+    return jsonify({"ok": True, **pool.resume()})
+
+
+@app.route("/api/creator_reup/parallel/retry_failed", methods=["POST"])
+def api_creator_reup_parallel_retry_failed():
+    body = request.get_json(silent=True) or {}
+    job_ids = body.get("job_ids")
+    rt = get_creator_reup_runtime()
+    store = rt["store"]
+    pool = rt.get("pool")
+    requeued, blocked = store.retry_failed_reup_jobs(job_ids=job_ids)
+    if not requeued:
+        return jsonify({"ok": False, "error": "Không có job lỗi nào đủ điều kiện retry.", "blocked": blocked}), 400
+    if pool is not None:
+        pool.set_runtime_auth(
+            browser_cookies=str(body.get("browser_cookies") or ""),
+            custom_cookies=str(body.get("custom_cookies") or ""),
+        )
+        pool.wake()
+    return jsonify({"ok": True, "retried": len(requeued), "jobs": requeued, "blocked": blocked})
 
 
 def start_studio(port=5000, auto_open=True):

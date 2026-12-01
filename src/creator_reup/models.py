@@ -14,6 +14,7 @@ CREATOR_STOP_REASONS = (
 )
 CREATOR_BLOCKED_STOP_REASONS = frozenset(CREATOR_STOP_REASONS[3:])
 SUPPORTED_PLATFORMS = ("douyin", "bilibili")
+ALL_REUP_PLATFORMS = ("douyin", "bilibili", "tiktok", "youtube", "facebook")
 
 RIGHTS_STATUSES = (
     "pending_review",
@@ -105,6 +106,43 @@ def detect_platform_from_url(url: str) -> Optional[str]:
     return None
 
 
+def normalize_any_reup_platform(value: Any) -> Optional[str]:
+    """Normalize any supported Reup platform (douyin, bilibili, tiktok, youtube, facebook)."""
+    s = str(value or "").strip().lower()
+    if s in ("douyin", "dy"):
+        return "douyin"
+    if s in ("bilibili", "bili"):
+        return "bilibili"
+    if s in ("tiktok", "tt"):
+        return "tiktok"
+    if s in ("youtube", "yt", "youtu.be"):
+        return "youtube"
+    if s in ("facebook", "fb", "fb.watch"):
+        return "facebook"
+    return None
+
+
+def detect_any_reup_platform_from_url(url: str) -> Optional[str]:
+    """Detect any Reup platform (douyin, bilibili, tiktok, youtube, facebook) from URL."""
+    base = detect_platform_from_url(url)
+    if base:
+        return base
+    try:
+        parsed = urlparse(str(url or "").strip())
+        host = (parsed.hostname or "").lower()
+    except ValueError:
+        return None
+    if parsed.scheme not in ("https", "http") or parsed.username is not None:
+        return None
+    if host == "tiktok.com" or host.endswith(".tiktok.com"):
+        return "tiktok"
+    if host in ("youtube.com", "youtu.be") or host.endswith(".youtube.com"):
+        return "youtube"
+    if host in ("facebook.com", "fb.watch") or host.endswith(".facebook.com"):
+        return "facebook"
+    return None
+
+
 def parse_profile_identifier(profile_url: str, platform: Optional[str] = None) -> Dict[str, Optional[str]]:
     """Extract canonical profile ID (`sec_uid` or Bilibili `mid`) from profile URL."""
     raw = str(profile_url or "").strip()
@@ -159,6 +197,34 @@ def extract_video_id_from_url(video_url: str, platform: Optional[str] = None) ->
             return "video", m_av.group(1).lower()
         return None, None
 
+    if plat == "tiktok" or "tiktok.com" in raw.lower():
+        m_tt = re.search(r"/(?:video|photo)/(\d+)", path)
+        if m_tt:
+            return "video", m_tt.group(1)
+        return None, None
+
+    if plat == "youtube" or "youtube.com" in raw.lower() or "youtu.be" in raw.lower():
+        if (parsed.hostname or "").lower() == "youtu.be":
+            seg = path.strip("/").split("/")[0]
+            if seg:
+                return "video", seg
+        m_sh = re.search(r"/(?:shorts|embed|live)/([A-Za-z0-9_\-]+)", path)
+        if m_sh:
+            return "video", m_sh.group(1)
+        v_vals = qs.get("v") or []
+        if v_vals and v_vals[0].strip():
+            return "video", v_vals[0].strip()
+        return None, None
+
+    if plat == "facebook" or "facebook.com" in raw.lower() or "fb.watch" in raw.lower():
+        m_fb = re.search(r"/(?:reel|videos|share/v|share/r)/([A-Za-z0-9_\-]+)", path)
+        if m_fb:
+            return "video", m_fb.group(1)
+        v_vals = qs.get("v") or []
+        if v_vals and v_vals[0].strip():
+            return "video", v_vals[0].strip()
+        return None, None
+
     return None, None
 
 
@@ -169,7 +235,7 @@ def canonicalize_video_url(
 ) -> str:
     """Return canonical deduplicated URL stripped of tracking parameters."""
     raw = str(video_url or "").strip()
-    plat = normalize_platform(platform) or detect_platform_from_url(raw)
+    plat = normalize_any_reup_platform(platform) or detect_any_reup_platform_from_url(raw)
     kind, extracted_id = extract_video_id_from_url(raw, plat)
     vid = extracted_id or (str(video_id).strip() if video_id else "")
 
@@ -178,6 +244,12 @@ def canonicalize_video_url(
         return f"https://www.douyin.com/{prefix}/{vid}"
     if plat == "bilibili" and vid:
         return f"https://www.bilibili.com/video/{vid}"
+    if plat == "youtube" and vid:
+        return f"https://www.youtube.com/watch?v={vid}"
+    if plat == "tiktok" and vid:
+        parsed = urlparse(raw)
+        if "/video/" in (parsed.path or ""):
+            return f"https://www.tiktok.com{parsed.path.rstrip('/')}"
     if raw:
         parsed = urlparse(raw)
         if parsed.scheme and parsed.netloc:

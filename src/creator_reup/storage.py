@@ -16,6 +16,8 @@ from .models import (
     RIGHTS_STATUSES,
     SUPPORTED_PLATFORMS,
     canonicalize_video_url,
+    normalize_any_reup_platform,
+    normalize_bilibili_secondary_id,
     normalize_platform,
     sanitize_job_config,
     utc_now_iso,
@@ -211,7 +213,15 @@ class CreatorReupStore:
                 """
             )
             self._ensure_column(conn, "creator_videos", "secondary_video_key", "TEXT")
+            self._ensure_column(conn, "creator_videos", "source_kind", "TEXT DEFAULT 'creator_crawler'")
             self._ensure_column(conn, "creator_reup_jobs", "secondary_video_key", "TEXT")
+            self._ensure_column(conn, "creator_reup_jobs", "job_stage", "TEXT")
+            self._ensure_column(conn, "creator_reup_jobs", "work_dir", "TEXT")
+            self._ensure_column(conn, "creator_reup_jobs", "source_local_path", "TEXT")
+            self._ensure_column(conn, "creator_reup_jobs", "worker_id", "TEXT")
+            self._ensure_column(conn, "creator_reup_jobs", "progress_percent", "INTEGER DEFAULT 0")
+            self._ensure_column(conn, "creator_reup_jobs", "progress_message", "TEXT")
+            self._ensure_column(conn, "creator_reup_jobs", "log_path", "TEXT")
             self._ensure_column(conn, "creator_raw_files", "result_json", "TEXT")
             conn.executescript(
                 """
@@ -1135,7 +1145,36 @@ class CreatorReupStore:
                 updated += 1
             return {"updated": updated, "passed": passed}
 
-    def _row_to_video(self, row: sqlite3.Row) -> Dict[str, Any]:
+    @staticmethod
+    def _compute_video_lifecycle_status(
+        video: Dict[str, Any],
+        job_info: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Compute unified lifecycle status (`pending_approval`/`approved`/`queued`/`downloading`/`processing`/`completed`/`failed`/`retry_pending`)."""
+        if job_info:
+            j_status = str(job_info.get("status") or "").strip().lower()
+            j_stage = str(job_info.get("job_stage") or "").strip().lower()
+            if j_status == "completed":
+                return "completed"
+            if j_status in ("failed", "cancelled", "interrupted"):
+                return "failed"
+            if j_status == "running":
+                if j_stage == "downloading":
+                    return "downloading"
+                return "processing"
+            if j_status == "queued":
+                return "retry_pending" if j_stage == "retry_pending" else "queued"
+
+        dedup_status = str(video.get("dedup_status") or "new").strip().lower()
+        if dedup_status == "duplicate_processed":
+            return "completed"
+        if dedup_status == "duplicate_in_queue":
+            return "queued"
+        if str(video.get("rights_status") or "").strip().lower() == "approved_for_reup":
+            return "approved"
+        return "pending_approval"
+
+    def _row_to_video(self, row: sqlite3.Row, job_info: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         d = dict(row)
         d["passed_filter"] = bool(d.get("passed_filter"))
         d["age_exception_applied"] = bool(d.get("age_exception_applied"))
@@ -1157,6 +1196,13 @@ class CreatorReupStore:
                 d[key] = value
         for key in ("metrics_source", "crawled_at"):
             d[key] = raw_item.get(key)
+        d["job_status"] = job_info.get("status") if job_info else None
+        d["job_stage"] = job_info.get("job_stage") if job_info else None
+        d["job_error"] = job_info.get("error_message") if job_info else None
+        d["worker_id"] = job_info.get("worker_id") if job_info else None
+        d["progress_percent"] = job_info.get("progress_percent", 0) if job_info else 0
+        d["progress_message"] = job_info.get("progress_message") if job_info else None
+        d["lifecycle_status"] = self._compute_video_lifecycle_status(d, job_info)
         return d
 
     def query_videos(
@@ -1176,7 +1222,7 @@ class CreatorReupStore:
         clauses: List[str] = []
         params: List[Any] = []
         if platform and platform != "all":
-            plat = normalize_platform(platform)
+            plat = normalize_any_reup_platform(platform) or normalize_platform(platform)
             if plat:
                 clauses.append("source_platform = ?")
                 params.append(plat)
@@ -1200,8 +1246,29 @@ class CreatorReupStore:
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         with self._lock, self._connect() as conn:
             rows = conn.execute(f"SELECT * FROM creator_videos {where_sql}", tuple(params)).fetchall()
+            job_rows = conn.execute(
+                """
+                SELECT job_id, video_key, status, job_stage, work_dir, source_local_path,
+                       worker_id, progress_percent, progress_message, error_message, updated_at
+                FROM creator_reup_jobs
+                ORDER BY updated_at DESC, rowid DESC
+                """
+            ).fetchall()
 
-        videos = [self._row_to_video(r) for r in rows]
+        jobs_by_id: Dict[str, Dict[str, Any]] = {}
+        latest_job_by_vk: Dict[str, Dict[str, Any]] = {}
+        for jr in job_rows:
+            jd = dict(jr)
+            jobs_by_id[jd["job_id"]] = jd
+            latest_job_by_vk.setdefault(jd["video_key"], jd)
+
+        videos = []
+        for r in rows:
+            matched_id = r["matched_job_id"]
+            jinfo = jobs_by_id.get(matched_id) if matched_id else None
+            if jinfo is None:
+                jinfo = latest_job_by_vk.get(r["video_key"])
+            videos.append(self._row_to_video(r, job_info=jinfo))
         ordered = sort_and_filter_videos(
             videos,
             sort_by=sort_by,
@@ -1281,17 +1348,19 @@ class CreatorReupStore:
                 "matched_job_id": job_row["job_id"] if job_row else vid.get("matched_job_id"),
             }
 
-        if vid.get("needs_verification"):
-            return None, {
-                "video_key": vk,
-                "reason": "needs_verification",
-            }
+        is_bulk = str(vid.get("source_kind") or "") == "bulk_link"
+        if not is_bulk:
+            if vid.get("needs_verification"):
+                return None, {
+                    "video_key": vk,
+                    "reason": "needs_verification",
+                }
 
-        if vid.get("filter_status") != "passed" or not vid.get("passed_filter"):
-            return None, {
-                "video_key": vk,
-                "reason": f"filter_not_passed:{vid.get('filter_status')}",
-            }
+            if vid.get("filter_status") != "passed" or not vid.get("passed_filter"):
+                return None, {
+                    "video_key": vk,
+                    "reason": f"filter_not_passed:{vid.get('filter_status')}",
+                }
 
         if vid.get("rights_status") != "approved_for_reup":
             return None, {
@@ -1491,15 +1560,443 @@ class CreatorReupStore:
                 conn.execute("ROLLBACK;")
                 raise
 
+    def ingest_bulk_links(self, items: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Flow 2: Dedup and ingest Bulk Link Crawler metadata into Common Reup Store (`creator_videos`).
+
+        Never auto-approves rights (`rights_status='pending_review'`) and never starts download/edit.
+        """
+        now = utc_now_iso()
+        per_link: List[Dict[str, Any]] = []
+        inserted_count = 0
+        duplicate_count = 0
+        failed_count = 0
+        needs_verif_count = 0
+
+        with self._lock, self._connect(manual_tx=True) as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                for raw in items or []:
+                    if not isinstance(raw, dict):
+                        continue
+                    in_url = str(raw.get("input_url") or raw.get("canonical_url") or "").strip()
+                    st = str(raw.get("status") or "failed").strip().lower()
+                    plat = normalize_any_reup_platform(raw.get("platform"))
+                    vid = str(raw.get("video_id") or "").strip()
+                    canonical = str(raw.get("canonical_url") or in_url).strip()
+
+                    if st == "failed" or not plat or not vid:
+                        failed_count += 1
+                        per_link.append({
+                            "input_url": in_url,
+                            "canonical_url": canonical,
+                            "platform": plat,
+                            "video_id": vid or None,
+                            "result_status": "failed",
+                            "error": raw.get("error") or "Không lấy được metadata video.",
+                        })
+                        continue
+
+                    vk = f"{plat}:{vid}"
+                    sec_key = None
+                    if plat == "bilibili":
+                        norm_sec = normalize_bilibili_secondary_id(raw.get("video_id_secondary"))
+                        if norm_sec and norm_sec.lower() != vid.lower():
+                            sec_key = f"bilibili:{norm_sec}"
+
+                    alias_keys, alias_urls = self._alias_keys_for_item(
+                        video_key=vk,
+                        canonical_url=canonical,
+                        secondary_video_key=sec_key,
+                        platform=plat,
+                    )
+                    placeholders_k = ",".join("?" for _ in alias_keys)
+                    placeholders_u = ",".join("?" for _ in alias_urls)
+                    existing_v = conn.execute(
+                        f"""
+                        SELECT video_key, rights_status, dedup_status, matched_job_id
+                        FROM creator_videos
+                        WHERE video_key IN ({placeholders_k})
+                           OR secondary_video_key IN ({placeholders_k})
+                           OR canonical_url IN ({placeholders_u})
+                        LIMIT 1
+                        """,
+                        (*alias_keys, *alias_keys, *alias_urls),
+                    ).fetchone()
+                    if existing_v:
+                        duplicate_count += 1
+                        per_link.append({
+                            "input_url": in_url,
+                            "canonical_url": canonical,
+                            "platform": plat,
+                            "video_id": vid,
+                            "video_key": existing_v["video_key"],
+                            "result_status": "duplicate",
+                            "error": None,
+                        })
+                        continue
+
+                    is_nv = st == "needs_verification"
+                    if is_nv:
+                        needs_verif_count += 1
+                    creator_id = str(raw.get("creator_id") or "bulk_link").strip()
+                    creator_key = f"{plat}:{creator_id}"
+                    likes_val = raw.get("likes")
+                    views_val = raw.get("views")
+                    dur_val = raw.get("duration_seconds")
+                    conn.execute(
+                        """
+                        INSERT INTO creator_videos (
+                            video_key, secondary_video_key, source_platform, source_video_id,
+                            creator_key, creator_id, creator_name,
+                            request_id, crawl_id, raw_file_id, video_url, canonical_url,
+                            content_type, title, thumbnail, views, views_display, effective_views,
+                            likes, likes_display, effective_likes, metrics_precision,
+                            comments, shares, favorites, duration_seconds, published_at, published_at_display,
+                            registry_status, filter_status, passed_filter, age_exception_applied,
+                            exclusion_reasons_json, needs_verification, verification_reasons_json,
+                            applied_filters_json, rights_status, dedup_status, matched_job_id,
+                            first_seen_at, last_seen_at, raw_json, source_kind
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'video', ?, ?, ?, ?, ?, ?, ?, ?, 'exact', ?, ?, NULL, ?, ?, ?, 'new', ?, ?, 0, '[]', ?, ?, '{}', 'pending_review', 'new', NULL, ?, ?, ?, 'bulk_link')
+                        """,
+                        (
+                            vk,
+                            sec_key,
+                            plat,
+                            vid,
+                            creator_key,
+                            creator_id,
+                            raw.get("creator_name"),
+                            None,
+                            None,
+                            None,
+                            in_url or canonical,
+                            canonical,
+                            raw.get("title") or canonical,
+                            raw.get("thumbnail"),
+                            views_val,
+                            str(views_val) if views_val is not None else None,
+                            views_val,
+                            likes_val,
+                            str(likes_val) if likes_val is not None else None,
+                            likes_val,
+                            raw.get("comments"),
+                            raw.get("shares"),
+                            dur_val,
+                            raw.get("published_at"),
+                            raw.get("published_at"),
+                            "needs_verification" if is_nv else "passed",
+                            0 if is_nv else 1,
+                            1 if is_nv else 0,
+                            json.dumps(["missing_metrics_metadata"] if is_nv else []),
+                            now,
+                            now,
+                            json.dumps(raw, ensure_ascii=False),
+                        ),
+                    )
+                    inserted_count += 1
+                    per_link.append({
+                        "input_url": in_url,
+                        "canonical_url": canonical,
+                        "platform": plat,
+                        "video_id": vid,
+                        "video_key": vk,
+                        "result_status": "needs_verification" if is_nv else "added",
+                        "error": None,
+                    })
+                conn.execute("COMMIT;")
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+
+        return {
+            "total": len(per_link),
+            "added": inserted_count,
+            "duplicate": duplicate_count,
+            "needs_verification": needs_verif_count,
+            "failed": failed_count,
+            "items": per_link,
+        }
+
+    def update_reup_job_stage(
+        self,
+        job_id: str,
+        *,
+        job_stage: str,
+        work_dir: Optional[str] = None,
+        source_local_path: Optional[str] = None,
+        worker_id: Optional[str] = None,
+        progress_percent: Optional[int] = None,
+        progress_message: Optional[str] = None,
+        log_path: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Update execution stage (`downloading`/`processing`/`downloaded`) and per-job progress."""
+        now = utc_now_iso()
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM creator_reup_jobs WHERE job_id = ?", (job_id,)).fetchone()
+            if not row:
+                return None
+            conn.execute(
+                """
+                UPDATE creator_reup_jobs SET
+                    job_stage = ?,
+                    work_dir = COALESCE(?, work_dir),
+                    source_local_path = COALESCE(?, source_local_path),
+                    worker_id = COALESCE(?, worker_id),
+                    progress_percent = COALESCE(?, progress_percent),
+                    progress_message = COALESCE(?, progress_message),
+                    log_path = COALESCE(?, log_path),
+                    updated_at = ?
+                WHERE job_id = ?
+                """,
+                (job_stage, work_dir, source_local_path, worker_id, progress_percent, progress_message, log_path, now, job_id),
+            )
+            updated = conn.execute("SELECT * FROM creator_reup_jobs WHERE job_id = ?", (job_id,)).fetchone()
+            return self._row_to_job(updated) if updated else None
+
+    def claim_next_queued_job(self, worker_id: str) -> Optional[Dict[str, Any]]:
+        """Atomically claim the oldest queued/retry_pending approved job for a parallel worker."""
+        now = utc_now_iso()
+        with self._lock, self._connect(manual_tx=True) as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM creator_reup_jobs
+                    WHERE status = 'queued'
+                    ORDER BY created_at ASC, rowid ASC
+                    LIMIT 25
+                    """
+                ).fetchall()
+                for job_row in rows:
+                    jid = job_row["job_id"]
+                    vk = job_row["video_key"]
+                    _, blk = self._validate_single_video_for_production_conn(conn, vk, exclude_job_id=jid)
+                    if blk is not None:
+                        conn.execute(
+                            """
+                            UPDATE creator_reup_jobs SET
+                                status = 'cancelled',
+                                error_message = ?,
+                                updated_at = ?
+                            WHERE job_id = ?
+                            """,
+                            (f"Pre-run re-validation blocked: {blk['reason']}", now, jid),
+                        )
+                        conn.execute(
+                            """
+                            UPDATE creator_videos SET
+                                dedup_status = CASE WHEN matched_job_id = ? AND dedup_status = 'duplicate_in_queue' THEN 'new' ELSE dedup_status END,
+                                matched_job_id = CASE WHEN matched_job_id = ? AND dedup_status = 'duplicate_in_queue' THEN NULL ELSE matched_job_id END
+                            WHERE video_key = ?
+                            """,
+                            (jid, jid, vk),
+                        )
+                        continue
+
+                    next_stage = "processing" if job_row["source_local_path"] else "downloading"
+                    conn.execute(
+                        """
+                        UPDATE creator_reup_jobs SET
+                            status = 'running',
+                            job_stage = ?,
+                            worker_id = ?,
+                            progress_percent = CASE WHEN progress_percent > 5 THEN progress_percent ELSE 5 END,
+                            updated_at = ?
+                        WHERE job_id = ? AND status = 'queued'
+                        """,
+                        (next_stage, worker_id, now, jid),
+                    )
+                    claimed = conn.execute("SELECT * FROM creator_reup_jobs WHERE job_id = ?", (jid,)).fetchone()
+                    conn.execute("COMMIT;")
+                    return self._row_to_job(claimed) if claimed else None
+                conn.execute("COMMIT;")
+                return None
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+
+    def retry_failed_reup_jobs(
+        self,
+        job_ids: Optional[List[str]] = None,
+        *,
+        config: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """Re-queue failed/interrupted jobs in-place (`retry_pending` -> `queued`) without touching completed jobs."""
+        now = utc_now_iso()
+        safe_cfg = sanitize_job_config(config or {}) if config is not None else None
+        safe_cfg_json = json.dumps(safe_cfg, ensure_ascii=False) if safe_cfg is not None else None
+
+        requeued: List[Dict[str, Any]] = []
+        blocked: List[Dict[str, Any]] = []
+        with self._lock, self._connect(manual_tx=True) as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                if job_ids is None:
+                    target_ids = [
+                        r["job_id"]
+                        for r in conn.execute(
+                            "SELECT job_id FROM creator_reup_jobs WHERE status IN ('failed', 'interrupted') ORDER BY created_at ASC"
+                        ).fetchall()
+                    ]
+                else:
+                    target_ids = [str(j).strip() for j in job_ids if str(j).strip()]
+
+                for jid in target_ids:
+                    job_row = conn.execute("SELECT * FROM creator_reup_jobs WHERE job_id = ?", (jid,)).fetchone()
+                    if not job_row:
+                        blocked.append({"job_id": jid, "reason": "job_not_found"})
+                        continue
+                    if job_row["status"] not in ("failed", "cancelled", "interrupted"):
+                        blocked.append({"job_id": jid, "reason": f"invalid_retry_status:{job_row['status']}"})
+                        continue
+                    vk = job_row["video_key"]
+                    _, blk = self._validate_single_video_for_production_conn(conn, vk, exclude_job_id=jid)
+                    if blk is not None:
+                        blocked.append({"job_id": jid, "video_key": vk, "reason": blk["reason"]})
+                        continue
+
+                    conn.execute(
+                        """
+                        UPDATE creator_reup_jobs SET
+                            status = 'queued',
+                            job_stage = 'retry_pending',
+                            worker_id = NULL,
+                            progress_percent = 0,
+                            progress_message = 'Đang chờ worker thử lại...',
+                            config_json = COALESCE(?, config_json),
+                            error_message = NULL,
+                            updated_at = ?
+                        WHERE job_id = ?
+                        """,
+                        (safe_cfg_json, now, jid),
+                    )
+                    conn.execute(
+                        """
+                        UPDATE creator_videos SET
+                            dedup_status = 'duplicate_in_queue',
+                            matched_job_id = ?
+                        WHERE video_key = ? AND dedup_status != 'duplicate_processed'
+                        """,
+                        (jid, vk),
+                    )
+                    updated = conn.execute("SELECT * FROM creator_reup_jobs WHERE job_id = ?", (jid,)).fetchone()
+                    if updated:
+                        requeued.append(self._row_to_job(updated))
+                conn.execute("COMMIT;")
+                return requeued, blocked
+            except sqlite3.IntegrityError:
+                conn.execute("ROLLBACK;")
+                return [], [{"job_id": "batch", "reason": "already_in_queue"}]
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+
+    def requeue_interrupted_jobs(self) -> int:
+        """On App startup, requeue any interrupted/running jobs back to `queued` (`retry_pending`) so queue persists across restarts."""
+        now = utc_now_iso()
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT job_id, video_key FROM creator_reup_jobs WHERE status IN ('running', 'interrupted')"
+            ).fetchall()
+            if not rows:
+                return 0
+            conn.execute(
+                """
+                UPDATE creator_reup_jobs SET
+                    status = 'queued',
+                    job_stage = 'retry_pending',
+                    worker_id = NULL,
+                    error_message = NULL,
+                    progress_message = 'Khôi phục hàng đợi sau khi khởi động lại App',
+                    updated_at = ?
+                WHERE status IN ('running', 'interrupted')
+                """,
+                (now,),
+            )
+            for r in rows:
+                conn.execute(
+                    """
+                    UPDATE creator_videos SET
+                        dedup_status = 'duplicate_in_queue',
+                        matched_job_id = ?
+                    WHERE video_key = ? AND dedup_status != 'duplicate_processed'
+                    """,
+                    (r["job_id"], r["video_key"]),
+                )
+            return len(rows)
+
+    def enqueue_approved_videos(
+        self,
+        video_keys: Optional[List[str]] = None,
+        *,
+        config: Dict[str, Any],
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """Queue specified video_keys or all approved & unqueued videos into Approved Reup Queue."""
+        if video_keys is None:
+            with self._lock, self._connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT video_key FROM creator_videos
+                    WHERE rights_status = 'approved_for_reup'
+                      AND dedup_status = 'new'
+                    ORDER BY first_seen_at ASC
+                    """
+                ).fetchall()
+                video_keys = [r["video_key"] for r in rows]
+        if not video_keys:
+            return [], []
+        return self.claim_and_create_reup_jobs(video_keys, config=config)
+
+    def get_warehouse_summary(self) -> Dict[str, Any]:
+        """Return unified warehouse & queue counts for UI Section 6A."""
+        with self._lock, self._connect() as conn:
+            vrow = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total,
+                    SUM(CASE WHEN rights_status != 'approved_for_reup' AND dedup_status = 'new' THEN 1 ELSE 0 END) AS pending_approval,
+                    SUM(CASE WHEN rights_status = 'approved_for_reup' AND dedup_status = 'new' THEN 1 ELSE 0 END) AS approved
+                FROM creator_videos
+                """
+            ).fetchone()
+            jrow = conn.execute(
+                """
+                SELECT
+                    SUM(CASE WHEN status = 'queued' AND COALESCE(job_stage, '') != 'retry_pending' THEN 1 ELSE 0 END) AS queued,
+                    SUM(CASE WHEN status = 'queued' AND job_stage = 'retry_pending' THEN 1 ELSE 0 END) AS retry_pending,
+                    SUM(CASE WHEN status = 'running' AND job_stage = 'downloading' THEN 1 ELSE 0 END) AS downloading,
+                    SUM(CASE WHEN status = 'running' AND COALESCE(job_stage, 'processing') != 'downloading' THEN 1 ELSE 0 END) AS processing,
+                    SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
+                    SUM(CASE WHEN status IN ('failed', 'interrupted') THEN 1 ELSE 0 END) AS failed
+                FROM creator_reup_jobs
+                """
+            ).fetchone()
+        return {
+            "total": int((vrow["total"] if vrow else 0) or 0),
+            "pending_approval": int((vrow["pending_approval"] if vrow else 0) or 0),
+            "approved": int((vrow["approved"] if vrow else 0) or 0),
+            "queued": int((jrow["queued"] if jrow else 0) or 0),
+            "retry_pending": int((jrow["retry_pending"] if jrow else 0) or 0),
+            "downloading": int((jrow["downloading"] if jrow else 0) or 0),
+            "processing": int((jrow["processing"] if jrow else 0) or 0),
+            "completed": int((jrow["completed"] if jrow else 0) or 0),
+            "failed": int((jrow["failed"] if jrow else 0) or 0),
+        }
+
     def update_reup_job_status(
         self,
         job_id: str,
         *,
         status: str,
+        job_stage: Optional[str] = None,
+        work_dir: Optional[str] = None,
+        source_local_path: Optional[str] = None,
         output_filename: Optional[str] = None,
         output_path: Optional[str] = None,
         caption: Optional[str] = None,
         error_message: Optional[str] = None,
+        progress_percent: Optional[int] = None,
+        progress_message: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Transition a Reup job; completion requires a verified local MP4 output file."""
         now = utc_now_iso()
@@ -1512,7 +2009,9 @@ class CreatorReupStore:
                 target_status = "failed"
                 target_error = f"MP4 output verification failed: {mp4_err}"
 
+        target_stage = job_stage or ("completed" if target_status == "completed" else ("failed" if target_status in ("failed", "cancelled", "interrupted") else None))
         completed_at = now if target_status == "completed" else None
+        final_pct = 100 if target_status == "completed" else progress_percent
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT * FROM creator_reup_jobs WHERE job_id = ?", (job_id,)).fetchone()
             if not row:
@@ -1521,6 +2020,12 @@ class CreatorReupStore:
                 """
                 UPDATE creator_reup_jobs SET
                     status = ?,
+                    job_stage = COALESCE(?, job_stage),
+                    work_dir = COALESCE(?, work_dir),
+                    source_local_path = COALESCE(?, source_local_path),
+                    worker_id = CASE WHEN ? IN ('completed', 'failed', 'cancelled', 'interrupted') THEN NULL ELSE worker_id END,
+                    progress_percent = COALESCE(?, progress_percent),
+                    progress_message = COALESCE(?, progress_message),
                     output_filename = COALESCE(?, output_filename),
                     output_path = COALESCE(?, output_path),
                     caption = COALESCE(?, caption),
@@ -1529,7 +2034,22 @@ class CreatorReupStore:
                     completed_at = COALESCE(?, completed_at)
                 WHERE job_id = ?
                 """,
-                (target_status, output_filename, output_path, caption, target_error, now, completed_at, job_id),
+                (
+                    target_status,
+                    target_stage,
+                    work_dir,
+                    source_local_path,
+                    target_status,
+                    final_pct,
+                    progress_message,
+                    output_filename,
+                    output_path,
+                    caption,
+                    target_error,
+                    now,
+                    completed_at,
+                    job_id,
+                ),
             )
             if target_status == "completed":
                 conn.execute(
@@ -1621,6 +2141,7 @@ class CreatorReupStore:
         except json.JSONDecodeError:
             raw_cfg = {}
         d["config"] = sanitize_job_config(raw_cfg)
+        d["lifecycle_status"] = self._compute_video_lifecycle_status({}, d)
         return d
 
     def list_reup_jobs(self, limit: int = 50) -> List[Dict[str, Any]]:
