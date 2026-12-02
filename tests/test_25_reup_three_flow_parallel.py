@@ -208,3 +208,47 @@ def test_9_cookie_passed_per_platform_without_leaking(tmp_path):
         # Chrome live session option passes --cookies-from-browser chrome
         ch_args = reup_pipeline._build_ytdlp_auth_and_net_args("https://www.bilibili.com/video/BV1xx411c7mD", browser_cookies="chrome")
         assert "--cookies-from-browser" in ch_args and "chrome" in ch_args
+
+
+def test_10_cookie_error_classification_early_stop_and_retry_keeps_cookie(tmp_path):
+    cookie_main = tmp_path / "reup_cookies.txt"
+    with mock.patch.object(reup_pipeline, "REUP_MANUAL_COOKIES_PATH", str(cookie_main)):
+        # 1) Missing auth key -> classified clearly and stops immediately without retrying format 2
+        reup_pipeline.save_manual_cookies("foo=bar", platform_source="douyin")
+        popen_calls = []
+
+        def _fake_popen(cmd, **kw):
+            popen_calls.append(cmd)
+            m = mock.MagicMock()
+            m.stdout.readline.side_effect = [
+                "ERROR: [Douyin] 123: Fresh cookies (not necessarily logged in) are needed\n",
+                "",
+            ]
+            m.poll.return_value = 1
+            m.returncode = 1
+            return m
+
+        with mock.patch("subprocess.Popen", side_effect=_fake_popen):
+            with pytest.raises(RuntimeError, match="thiếu cookie xác thực cần thiết"):
+                reup_pipeline.download_video_from_url("https://www.douyin.com/video/7689276803429168249", str(tmp_path / "w1"))
+        assert len(popen_calls) == 1  # Did NOT waste time retrying lighter format!
+        assert cookie_main.exists()  # Never auto-deletes cookie on error!
+
+        # 2) Valid auth keys present, but extractor 403 -> classified as extractor block
+        reup_pipeline.save_manual_cookies("ttwid=ok1; s_v_web_id=ok2; sessionid=ok3", platform_source="douyin")
+        popen_calls.clear()
+        with mock.patch("subprocess.Popen", side_effect=_fake_popen):
+            with pytest.raises(RuntimeError, match="Lỗi extractor yt-dlp"):
+                reup_pipeline.download_video_from_url("https://www.douyin.com/video/7689276803429168249", str(tmp_path / "w2"))
+        assert len(popen_calls) == 1
+        assert "--cookies" in popen_calls[0]
+
+        # 3) Expired cookie -> classified as expired
+        expired_netscape = ".douyin.com\tTRUE\t/\tTRUE\t1000000\tttwid\told\n"
+        cookie_main.write_text(expired_netscape, encoding="utf-8")
+        is_fatal, msg = reup_pipeline._classify_ytdlp_error(
+            "Fresh cookies are needed",
+            "https://www.douyin.com/video/7689276803429168249",
+            ["--cookies", str(cookie_main)],
+        )
+        assert is_fatal is True and "hết hạn" in msg

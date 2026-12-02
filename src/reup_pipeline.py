@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 from pathlib import Path
@@ -424,38 +425,129 @@ def get_manual_cookies_status(cookies_path: Optional[str] = None) -> Dict:
     return {"has_cookies": False, "source": None, "cookie_count": 0, "domains": [], "platforms": platform_status, "updated_at": None}
 
 
+_cookie_write_lock = threading.Lock()
+
+_PLATFORM_AUTH_COOKIE_NAMES = {
+    "douyin": ("ttwid", "sessionid", "s_v_web_id", "odin_tt"),
+    "bilibili": ("SESSDATA", "bili_jct", "DedeUserID"),
+    "tiktok": ("ttwid", "sessionid", "msToken"),
+    "youtube": ("SAPISID", "SID", "HSID", "__Secure-3PSID"),
+    "facebook": ("c_user", "xs"),
+}
+
+
+def _atomic_write_text(path: str, content: str) -> None:
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    tmp_path = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
+    with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(content)
+    os.replace(tmp_path, path)
+
+
+def _inspect_platform_cookie_auth(path: str, platform: str) -> Dict[str, Any]:
+    """Inspect Netscape cookie file for a platform without ever returning cookie values."""
+    result: Dict[str, Any] = {"exists": False, "valid_count": 0, "expired_count": 0, "has_auth_key": False}
+    if not path or not os.path.exists(path) or os.path.getsize(path) <= 10:
+        return result
+    result["exists"] = True
+    auth_keys = set(_PLATFORM_AUTH_COOKIE_NAMES.get((platform or "").lower(), ()))
+    now_ts = int(time.time())
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            for ln in f:
+                s = ln.strip()
+                if not s or s.startswith("#"):
+                    continue
+                parts = s.split("\t")
+                if len(parts) < 7 or not parts[5].strip():
+                    continue
+                cname = parts[5].strip()
+                try:
+                    exp = int(float(parts[4].strip() or "0"))
+                except ValueError:
+                    exp = 0
+                if exp > 0 and exp < now_ts:
+                    result["expired_count"] += 1
+                    continue
+                result["valid_count"] += 1
+                if cname in auth_keys:
+                    result["has_auth_key"] = True
+    except OSError:
+        pass
+    return result
+
+
+def _classify_ytdlp_error(err_text: str, clean_url: str, auth_args: List[str]) -> Tuple[bool, str]:
+    """Classify yt-dlp error into expired cookie / missing auth / extractor block vs transient format error."""
+    low = (err_text or "").lower()
+    plat = _domain_to_platform(_infer_cookie_domain(clean_url)) or "nền tảng"
+    is_auth_like = any(
+        k in low
+        for k in ("fresh cookies", "cookies", "sign in", "login", "logged in", "403", "forbidden", "unauthorized")
+    )
+    if not is_auth_like:
+        return False, err_text[-300:]
+
+    cookie_file = None
+    if "--cookies" in auth_args:
+        idx = auth_args.index("--cookies")
+        if idx + 1 < len(auth_args):
+            cookie_file = auth_args[idx + 1]
+
+    if not cookie_file:
+        return True, (
+            f"Thiếu cookie xác thực cho {plat}. "
+            f"Vui lòng dán cookie {plat} vào ô nhập cookie và bấm 'Lưu và sử dụng'."
+        )
+
+    info = _inspect_platform_cookie_auth(cookie_file, plat)
+    if info["valid_count"] == 0 and info["expired_count"] > 0:
+        return True, (
+            f"Cookie {plat} đã hết hạn ({info['expired_count']} cookie hết hạn). "
+            f"Vui lòng lấy cookie {plat} mới và bấm 'Lưu và sử dụng'."
+        )
+    if not info["has_auth_key"] and plat in _PLATFORM_AUTH_COOKIE_NAMES:
+        return True, (
+            f"Cookie {plat} thiếu cookie xác thực cần thiết ({', '.join(_PLATFORM_AUTH_COOKIE_NAMES[plat][:2])}). "
+            f"Vui lòng copy đầy đủ cookie khi đã đăng nhập {plat} và bấm 'Lưu và sử dụng'."
+        )
+    return True, (
+        f"Lỗi extractor yt-dlp cho {plat} (bị chặn/403 dù đã truyền {info['valid_count']} cookie hợp lệ). "
+        f"Chi tiết: {err_text[-180:]}"
+    )
+
+
 def save_manual_cookies(
     raw_text: str,
     target_url: str = "",
     platform_source: str = "",
     cookies_path: Optional[str] = None,
 ) -> Dict:
-    """Validate, convert to Netscape format, and save pasted cookies on disk safely per platform."""
+    """Validate, convert to Netscape format, and save pasted cookies atomically per platform."""
     target_path = cookies_path or REUP_MANUAL_COOKIES_PATH
     netscape_text, meta = normalize_cookie_text_to_netscape(
         raw_text,
         target_url=target_url,
         platform_source=platform_source,
     )
-    os.makedirs(os.path.dirname(os.path.abspath(target_path)), exist_ok=True)
-    with open(target_path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(netscape_text)
+    with _cookie_write_lock:
+        _atomic_write_text(target_path, netscape_text)
 
-    if cookies_path is None:
-        header = "# Netscape HTTP Cookie File\n# Generated by App_Video Reup Direct Cookie Input\n"
-        per_plat_lines: Dict[str, List[str]] = {}
-        fallback_plat = _domain_to_platform(_infer_cookie_domain(target_url, platform_source)) or "douyin"
-        for line in netscape_text.splitlines():
-            s = line.strip()
-            if not s or s.startswith("#"):
-                continue
-            parts = s.split("\t")
-            p = _domain_to_platform(parts[0]) if parts else None
-            per_plat_lines.setdefault(p or fallback_plat, []).append(s)
-        for plat_key, lines in per_plat_lines.items():
-            p_path = _platform_cookie_path(plat_key)
-            with open(p_path, "w", encoding="utf-8", newline="\n") as pf:
-                pf.write(header + "\n".join(lines) + "\n")
+        if cookies_path is None:
+            header = "# Netscape HTTP Cookie File\n# Generated by App_Video Reup Direct Cookie Input\n"
+            per_plat_lines: Dict[str, List[str]] = {}
+            fallback_plat = _domain_to_platform(_infer_cookie_domain(target_url, platform_source)) or "douyin"
+            for line in netscape_text.splitlines():
+                s = line.strip()
+                if not s or s.startswith("#"):
+                    continue
+                parts = s.split("\t")
+                p = _domain_to_platform(parts[0]) if parts else None
+                per_plat_lines.setdefault(p or fallback_plat, []).append(s)
+            for plat_key, lines in per_plat_lines.items():
+                p_path = _platform_cookie_path(plat_key)
+                _atomic_write_text(p_path, header + "\n".join(lines) + "\n")
 
     st = get_manual_cookies_status(cookies_path=target_path)
     return {**st, "format": meta["format"]}
@@ -464,12 +556,13 @@ def save_manual_cookies(
 def clear_manual_cookies(cookies_path: Optional[str] = None) -> Dict:
     """Delete saved manual cookie files if present and return updated status."""
     target_path = cookies_path or REUP_MANUAL_COOKIES_PATH
-    for p in ([target_path] + ([_platform_cookie_path(pl) for pl in ("douyin", "bilibili", "tiktok", "youtube", "facebook")] if cookies_path is None else [])):
-        if os.path.exists(p):
-            try:
-                os.remove(p)
-            except OSError:
-                pass
+    with _cookie_write_lock:
+        for p in ([target_path] + ([_platform_cookie_path(pl) for pl in ("douyin", "bilibili", "tiktok", "youtube", "facebook")] if cookies_path is None else [])):
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
     return get_manual_cookies_status(cookies_path=target_path)
 
 
@@ -763,6 +856,7 @@ def download_video_from_url(
         "bv*[height<=720]+ba/b[height<=720]/b",
     ]
 
+    auth_args = _build_ytdlp_auth_and_net_args(clean_url, browser_cookies=browser_cookies, custom_cookies=custom_cookies)
     last_err = ""
     for attempt_idx, fmt in enumerate(format_candidates):
         default_tracker.check_cancelled()
@@ -783,7 +877,7 @@ def download_video_from_url(
             "--retries", "2",
             "--ffmpeg-location", ffmpeg_exe,
             "-o", out_tpl,
-        ] + _build_ytdlp_auth_and_net_args(clean_url, browser_cookies=browser_cookies, custom_cookies=custom_cookies) + [clean_url]
+        ] + auth_args + [clean_url]
 
         proc = subprocess.Popen(
             cmd,
@@ -831,19 +925,16 @@ def download_video_from_url(
                         return os.path.join(work_dir, fn)
             else:
                 last_err = "\n".join(tail_lines[-5:]) or f"Mã lỗi yt-dlp: {proc.returncode}"
+                is_fatal_auth, classified_msg = _classify_ytdlp_error(last_err, clean_url, auth_args)
+                if is_fatal_auth:
+                    raise RuntimeError(classified_msg)
         finally:
             default_tracker.unregister_process(proc)
 
         default_tracker.log(f"⚠️ Thử tải lần {attempt_idx + 1} chưa thành công, chuyển sang định dạng nhẹ hơn...", level="WARN")
 
-    low_err = (last_err or "").lower()
-    if any(k in low_err for k in ("fresh cookies", "cookies", "sign in", "login", "logged in")):
-        plat_name = detect_platform(clean_url) or "nền tảng"
-        raise RuntimeError(
-            f"Cookie {plat_name} đã hết hạn hoặc chưa hợp lệ ({last_err[-200:]}). "
-            f"Hãy chọn trình duyệt Chrome/Edge đã đăng nhập {plat_name} hoặc dán cookie mới cho {plat_name}."
-        )
-    raise RuntimeError(f"Tải video thất bại: {last_err[-300:]}")
+    _, final_msg = _classify_ytdlp_error(last_err, clean_url, auth_args)
+    raise RuntimeError(f"Tải video thất bại: {final_msg}")
 
 
 def crawl_bulk_video_urls(

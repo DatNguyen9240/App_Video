@@ -5121,68 +5121,20 @@ HTML_TEMPLATE = """
             <span>{{ reup.isCrawling ? 'Đang Crawl...' : 'Crawl Danh Sách' }}</span>
           </button>
         </div>
-        <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-          <span>Mẹo: Có thể dán nguyên đoạn text chia sẻ copy từ app Douyin/Bilibili — hệ thống tự tách link sạch.</span>
-          <div class="flex flex-wrap items-center gap-2">
-            <span>Cookie (Douyin/Bilibili):</span>
-            <select v-model="reup.browserCookies" class="glass-input rounded-lg px-2 py-1 text-[11px] text-slate-200">
-              <option value="">Tự động (Cookie đã lưu / không dùng)</option>
-              <option value="manual">📋 Cookie nhập trực tiếp</option>
-              <option value="chrome">Chrome</option>
-              <option value="edge">Microsoft Edge</option>
-            </select>
-            <button type="button" @click="reup.showCookieInput = !reup.showCookieInput"
-              :class="reup.cookieStatus.has_cookies ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200' : 'bg-slate-800/90 border-slate-700 text-amber-200 hover:border-amber-500/50'"
-              class="px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition">
-              📋 {{ reup.showCookieInput ? 'Ẩn ô nhập Cookie' : (reup.cookieStatus.has_cookies ? ('Cookie đã lưu (' + reup.cookieStatus.cookie_count + ')') : 'Nhập Cookie trực tiếp') }}
-            </button>
-          </div>
-        </div>
-
         <div v-if="reup.crawlError" class="p-3 rounded-xl bg-rose-950/60 border border-rose-500/40 text-xs text-rose-200">
           {{ reup.crawlError }}
         </div>
 
-        <div v-if="reup.showCookieInput || reup.browserCookies === 'manual' || (reup.crawlError && /cookie/i.test(reup.crawlError))"
-          class="p-3.5 rounded-xl bg-slate-900/85 border border-amber-500/35 space-y-2.5 text-xs">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="font-semibold text-amber-200 flex items-center gap-2">
-              <i class="fa-solid fa-cookie-bite"></i>
-              <span>Nhập trực tiếp Cookie (không cần tìm hay tạo file cookies.txt)</span>
-            </div>
-            <span v-if="reup.cookieStatus.has_cookies"
-              class="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 text-[10px] font-semibold">
-              ✅ Đang có {{ reup.cookieStatus.cookie_count }} cookie ({{ (reup.cookieStatus.domains || []).join(', ') || 'sẵn sàng' }})
-            </span>
-          </div>
-          <div class="flex flex-wrap items-center gap-2 text-[11px]">
-            <span class="text-slate-300">Nền tảng cookie:</span>
-            <select v-model="reup.cookiePlatform" class="glass-input rounded-lg px-2 py-1 text-[11px] text-white">
-              <option value="auto">Tự nhận diện theo link / JSON</option>
-              <option value="douyin">Douyin (.douyin.com)</option>
-              <option value="bilibili">Bilibili (.bilibili.com)</option>
-              <option value="tiktok">TikTok (.tiktok.com)</option>
-              <option value="youtube">YouTube (.youtube.com)</option>
-              <option value="facebook">Facebook (.facebook.com)</option>
-            </select>
-          </div>
-          <textarea v-model="reup.customCookiesText" rows="3"
-            placeholder="Dán trực tiếp chuỗi Cookie (VD: ttwid=...; sessionid=...), JSON (Cookie-Editor) hoặc nội dung Netscape cookies.txt — bấm Lưu hoặc bấm thẳng Crawl/Reup..."
-            class="w-full glass-input rounded-lg px-3 py-2 text-[11px] font-mono text-slate-100 placeholder-slate-500"></textarea>
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="text-[10px] text-slate-400">
-              Lấy nhanh: Mở Douyin/Bilibili trên Chrome → <kbd class="px-1 py-0.5 bg-slate-800 rounded">F12</kbd> → tab Network → chọn 1 request → copy giá trị dòng <code>cookie:</code> rồi dán vào đây.
-            </span>
-            <div class="flex items-center gap-2 shrink-0">
-              <button v-if="reup.cookieStatus.has_cookies" type="button" @click="clearReupCookies" :disabled="reup.isSavingCookies"
-                class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-rose-300 border border-slate-700 text-[11px] cursor-pointer">
-                🗑️ Xóa cookie đã lưu
-              </button>
-              <button type="button" @click="saveReupCookies" :disabled="reup.isSavingCookies || !reup.customCookiesText.trim()"
-                class="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer">
-                {{ reup.isSavingCookies ? 'Đang lưu...' : '💾 Lưu Cookie dùng ngay' }}
-              </button>
-            </div>
+        <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2 text-xs">
+          <div class="text-[11px] font-semibold text-amber-200">🍪 Nhập Cookie trực tiếp (tự nhận diện nền tảng theo URL / domain)</div>
+          <div class="flex flex-col sm:flex-row gap-2 items-stretch sm:items-end">
+            <textarea v-model="reup.customCookiesText" rows="2"
+              placeholder="Dán cookie Douyin / Bilibili / TikTok / YouTube / FB (chuỗi Cookie header, JSON hoặc Netscape)..."
+              class="flex-1 glass-input rounded-lg px-3 py-2 text-[11px] font-mono text-slate-100 placeholder-slate-500"></textarea>
+            <button type="button" @click="saveReupCookies" :disabled="reup.isSavingCookies || !reup.customCookiesText.trim()"
+              class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold cursor-pointer shrink-0">
+              {{ reup.isSavingCookies ? 'Đang lưu...' : 'Lưu và sử dụng' }}
+            </button>
           </div>
         </div>
 
@@ -8338,9 +8290,6 @@ HTML_TEMPLATE = """
                 domains: Array.isArray(data.domains) ? data.domains : [],
                 source: data.source || null
               };
-              if (data.has_cookies && !this.reup.browserCookies) {
-                this.reup.browserCookies = 'manual';
-              }
             }
           } catch (e) {}
         },
@@ -8357,8 +8306,8 @@ HTML_TEMPLATE = """
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 cookies_text: raw,
-                url: this.reup.crawlQuery,
-                platform: this.reup.cookiePlatform !== 'auto' ? this.reup.cookiePlatform : this.reup.crawlPlatform
+                url: this.reup.crawlQuery || this.reup.bulkLinksText || '',
+                platform: this.reup.crawlPlatform
               })
             });
             const data = await res.json();
@@ -8369,10 +8318,10 @@ HTML_TEMPLATE = """
                 domains: Array.isArray(data.domains) ? data.domains : [],
                 source: data.source || 'manual'
               };
-              this.reup.browserCookies = 'manual';
+              this.reup.browserCookies = '';
               this.reup.customCookiesText = '';
               this.reup.crawlError = '';
-              this.notify(`✅ Đã lưu ${data.cookie_count || 0} cookie! Giờ có thể bấm Crawl hoặc Reup ngay.`, 'success');
+              this.notify('✅ Đã lưu và áp dụng cookie theo nền tảng!', 'success');
             } else {
               this.notify(data.error || 'Không lưu được cookie.', 'error');
             }
