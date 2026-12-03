@@ -9,9 +9,9 @@
   --datta-canvas-bg: #F4F7FA;
   --datta-card-bg: #FFFFFF;
   --datta-card-border: #E5E9F0;
-  --datta-text-main: #2B3445;
-  --datta-text-muted: #6E7B8F;
-  --datta-input-bg: #F8FAFC;
+  --datta-text-main: #1E293B;
+  --datta-text-muted: #64748B;
+  --datta-input-bg: #FFFFFF;
   --datta-input-border: #CBD5E1;
   --datta-topbar-bg: #FFFFFF;
 }
@@ -39,6 +39,19 @@
   display: flex;
   min-height: 100vh;
   width: 100%;
+}
+
+/* Global Grid/Flex Select & Input Overflow Prevention */
+.datta-content .grid > *,
+.datta-content .flex > * {
+  min-width: 0;
+}
+
+.datta-content select.glass-input,
+.datta-content input.glass-input,
+.datta-content textarea.glass-input {
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* Sidebar */
@@ -218,12 +231,14 @@
   background: linear-gradient(90deg, #899FD4 0%, #A389D4 100%);
 }
 
-/* Light Mode Compatibility Overrides for Existing Legacy Panels */
+/* ============================================================================
+   Light Mode Complete Overrides (Covers ALL dark slate backgrounds & pastels)
+   ============================================================================ */
 .theme-light .datta-content .glass-panel {
   background: #FFFFFF !important;
   border: 1px solid #E5E9F0 !important;
   box-shadow: 0 1px 20px 0 rgba(69, 90, 100, 0.08) !important;
-  color: #2B3445 !important;
+  color: #1E293B !important;
 }
 
 .theme-light .datta-content .glass-input {
@@ -232,22 +247,25 @@
   color: #0F172A !important;
 }
 
-.theme-light .datta-content .bg-slate-900,
-.theme-light .datta-content .bg-slate-900\/80,
-.theme-light .datta-content .bg-slate-900\/70,
-.theme-light .datta-content .bg-slate-900\/60,
-.theme-light .datta-content .bg-slate-950,
-.theme-light .datta-content .bg-slate-950\/90,
-.theme-light .datta-content .bg-slate-950\/50 {
+.theme-light .datta-content [class*="bg-slate-950"],
+.theme-light .datta-content [class*="bg-slate-900"] {
   background-color: #F8FAFC !important;
   border-color: #E2E8F0 !important;
 }
 
-.theme-light .datta-content .bg-slate-800,
-.theme-light .datta-content .bg-slate-800\/80 {
+.theme-light .datta-content [class*="bg-slate-800"] {
   background-color: #EEF2F7 !important;
   border-color: #CBD5E1 !important;
   color: #1E293B !important;
+}
+
+.theme-light .datta-content .bg-black\/80 {
+  background-color: #0F172A !important;
+  color: #F8FAFC !important;
+}
+
+.theme-light .datta-content .bg-black\/80 * {
+  color: #F8FAFC !important;
 }
 
 .theme-light .datta-content .text-slate-100,
@@ -259,28 +277,91 @@
   color: #334155 !important;
 }
 
-.theme-light .datta-content .text-slate-400 {
-  color: #64748B !important;
+.theme-light .datta-content .text-slate-400,
+.theme-light .datta-content .text-slate-500 {
+  color: #475569 !important;
 }
 
-.theme-light .datta-content .text-white:not(button):not(a):not(.keep-white) {
+.theme-light .datta-content .text-white:not(button):not(a):not(.keep-white):not(.bg-black\/80) {
   color: #1E293B !important;
 }
 
-.theme-light .datta-content button.bg-slate-800,
-.theme-light .datta-content button.bg-slate-900 {
+.theme-light .datta-content button[class*="bg-slate-800"],
+.theme-light .datta-content button[class*="bg-slate-900"] {
   color: #1E293B !important;
 }
+
+/* Pastel Accents -> High-contrast readable shades in Light Mode */
+.theme-light .datta-content .text-indigo-200,
+.theme-light .datta-content .text-indigo-300,
+.theme-light .datta-content .text-indigo-400 { color: #4338CA !important; }
+
+.theme-light .datta-content .text-amber-200,
+.theme-light .datta-content .text-amber-300,
+.theme-light .datta-content .text-amber-400,
+.theme-light .datta-content .text-amber-600 { color: #B45309 !important; }
+
+.theme-light .datta-content .text-emerald-200,
+.theme-light .datta-content .text-emerald-300,
+.theme-light .datta-content .text-emerald-400,
+.theme-light .datta-content .text-emerald-600 { color: #047857 !important; }
+
+.theme-light .datta-content .text-teal-200,
+.theme-light .datta-content .text-teal-300,
+.theme-light .datta-content .text-teal-400 { color: #0F766E !important; }
+
+.theme-light .datta-content .text-cyan-200,
+.theme-light .datta-content .text-cyan-300,
+.theme-light .datta-content .text-cyan-400 { color: #0E7490 !important; }
+
+.theme-light .datta-content .text-rose-200,
+.theme-light .datta-content .text-rose-300,
+.theme-light .datta-content .text-rose-400 { color: #BE123C !important; }
+
+.theme-light .datta-content .text-pink-300,
+.theme-light .datta-content .text-pink-400 { color: #BE185D !important; }
+
+.theme-light .datta-content .text-violet-200,
+.theme-light .datta-content .text-fuchsia-200 { color: #6D28D9 !important; }
+
+.theme-light .datta-content .text-yellow-300,
+.theme-light .datta-content .text-yellow-400 { color: #A16207 !important; }
+
+.theme-light .datta-content .text-red-400 { color: #B91C1C !important; }
+.theme-light .datta-content .text-purple-300,
+.theme-light .datta-content .text-purple-400 { color: #6D28D9 !important; }
+.theme-light .datta-content .text-sky-300 { color: #0369A1 !important; }
+.theme-light .datta-content .text-orange-300 { color: #C2410C !important; }
+.theme-light .datta-content [class*="text-amber-300"] { color: #B45309 !important; }
+.theme-light .datta-content [class*="text-emerald-300"] { color: #047857 !important; }
+
+.theme-light .datta-content [class*="-950"],
+.theme-light .datta-content .bg-black\/30 {
+  background-color: #F1F5F9 !important;
+  border-color: #CBD5E1 !important;
+}
+
+/* Dark Mode Contrast Overrides for -600 / -700 headings & pills */
+.theme-dark .datta-content .text-indigo-600 { color: #818CF8 !important; }
+.theme-dark .datta-content .text-rose-600 { color: #FB7185 !important; }
+.theme-dark .datta-content .text-amber-600,
+.theme-dark .datta-content .text-amber-700 { color: #FCD34D !important; }
+.theme-dark .datta-content .text-emerald-600,
+.theme-dark .datta-content .text-emerald-700 { color: #6EE7B7 !important; }
+.theme-dark .datta-content .text-sky-600,
+.theme-dark .datta-content .text-sky-700 { color: #7DD3FC !important; }
+.theme-dark .datta-content .text-cyan-700 { color: #67E8F9 !important; }
+.theme-dark .datta-content .text-slate-600 { color: #94A3B8 !important; }
 
 /* Action Badges matching Datta Able table */
 .datta-btn-teal {
   background: linear-gradient(90deg, #1DE9B6 0%, #1DC4E9 100%);
-  color: #0F172A;
+  color: #0F172A !important;
   font-weight: 700;
 }
 
 .datta-btn-purple {
   background: linear-gradient(90deg, #899FD4 0%, #A389D4 100%);
-  color: #FFFFFF;
+  color: #FFFFFF !important;
   font-weight: 600;
 }

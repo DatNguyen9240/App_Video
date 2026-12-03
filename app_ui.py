@@ -874,26 +874,64 @@ HTML_TEMPLATE = """
 
     <!-- VIEW: HỆ THỐNG (API Keys & Proxy dùng chung) -->
     <main v-show="currentTab === 'system'" class="space-y-5">
-      <div class="datta-card p-6 space-y-4">
-        <div class="flex items-center justify-between border-b border-slate-200/70 pb-3">
-          <div>
-            <h2 class="text-base font-bold">🔑 Trung tâm API Keys, Proxy &amp; Workers</h2>
-            <p class="text-xs opacity-70">Quản lý cấu hình hạ tầng dùng chung cho cả Luồng 1 (Threads Studio) và Luồng 2 (Reup Studio).</p>
-          </div>
-          <button type="button" @click="currentTab = 'config'" class="px-3.5 py-1.5 rounded-lg text-xs datta-btn-purple cursor-pointer">Mở Chi Tiết Keys/Proxy &rarr;</button>
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+        <div class="datta-card p-4">
+          <div class="opacity-70 font-semibold">Gemini API Key Pool</div>
+          <div class="text-2xl font-extrabold mt-1">{{ (geminiKeys || []).length }} keys</div>
         </div>
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-          <div class="p-4 rounded-lg border border-slate-200/80">
-            <div class="font-bold">Gemini API Key Pool</div>
-            <div class="text-xl font-extrabold mt-1">{{ (geminiKeys || []).length }} keys</div>
+        <div class="datta-card p-4">
+          <div class="opacity-70 font-semibold">Proxy Pool</div>
+          <div class="text-2xl font-extrabold mt-1">{{ (proxiesList || []).length }} proxies</div>
+        </div>
+        <div class="datta-card p-4">
+          <div class="opacity-70 font-semibold">TTS Engine Sẵn Sàng</div>
+          <div class="text-sm font-bold text-emerald-600 mt-2">CapCut TTS + VieNeu-TTS</div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs">
+        <!-- Gemini API Keys -->
+        <div class="datta-card p-5 space-y-3">
+          <div class="flex items-center justify-between border-b border-slate-200/70 pb-2.5">
+            <h2 class="text-sm font-bold"><i class="fa-solid fa-key text-amber-500 mr-1.5"></i>Quản lý Gemini API Keys</h2>
+            <button type="button" @click="loadGeminiKeys()" class="px-2.5 py-1 rounded border text-xs cursor-pointer"><i class="fa-solid fa-rotate"></i></button>
           </div>
-          <div class="p-4 rounded-lg border border-slate-200/80">
-            <div class="font-bold">Proxy Pool</div>
-            <div class="text-xl font-extrabold mt-1">{{ (proxiesList || []).length }} proxies</div>
+          <div class="flex items-center gap-2 min-w-0">
+            <input v-model="newGeminiKey" type="password" placeholder="Dán GEMINI_API_KEY mới (AIza...)" class="flex-1 min-w-0 glass-input rounded-lg px-3 py-2 text-xs">
+            <button type="button" @click="addGeminiKey()" class="px-3.5 py-2 rounded-lg text-xs datta-btn-teal shrink-0 cursor-pointer">+ Thêm Key</button>
           </div>
-          <div class="p-4 rounded-lg border border-slate-200/80">
-            <div class="font-bold">TTS Engine Sẵn Sàng</div>
-            <div class="text-sm font-bold text-emerald-600 mt-1">CapCut TTS + VieNeu-TTS</div>
+          <div class="space-y-1.5 max-h-64 overflow-y-auto">
+            <div v-if="!(geminiKeys || []).length" class="opacity-70 py-4 text-center">Chưa có key nào trong DB.</div>
+            <div v-for="k in (geminiKeys || [])" :key="k.id" class="p-2.5 rounded-lg border border-slate-200/80 flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="font-mono font-semibold truncate">{{ k.masked_key || ('Key #' + k.id) }}</div>
+                <div class="text-[10px] opacity-70">{{ k.is_active ? 'Đang bật' : 'Đã tắt' }}</div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button type="button" @click="toggleGeminiKey(k)" class="px-2 py-1 rounded border text-[11px] cursor-pointer">{{ k.is_active ? 'Tắt' : 'Bật' }}</button>
+                <button type="button" @click="deleteGeminiKey(k.id)" class="px-2 py-1 rounded bg-rose-600 text-white text-[11px] cursor-pointer">Xóa</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Proxy Pool -->
+        <div class="datta-card p-5 space-y-3">
+          <div class="flex items-center justify-between border-b border-slate-200/70 pb-2.5">
+            <h2 class="text-sm font-bold"><i class="fa-solid fa-shield-halved text-sky-500 mr-1.5"></i>Quản lý Proxy Pool</h2>
+            <button type="button" @click="loadProxies()" class="px-2.5 py-1 rounded border text-xs cursor-pointer"><i class="fa-solid fa-rotate"></i></button>
+          </div>
+          <div class="flex items-center gap-2 min-w-0">
+            <input v-model="newProxyInput" type="text" placeholder="http://user:pass@ip:port hoặc socks5://..." class="flex-1 min-w-0 glass-input rounded-lg px-3 py-2 text-xs">
+            <button type="button" @click="testProxyInput()" class="px-2.5 py-2 rounded-lg border text-xs shrink-0 cursor-pointer">Test</button>
+            <button type="button" @click="addProxy()" class="px-3.5 py-2 rounded-lg text-xs datta-btn-purple shrink-0 cursor-pointer">+ Thêm</button>
+          </div>
+          <div class="space-y-1.5 max-h-64 overflow-y-auto">
+            <div v-if="!(proxiesList || []).length" class="opacity-70 py-4 text-center">Chưa có proxy trong DB.</div>
+            <div v-for="px in (proxiesList || [])" :key="px.id" class="p-2.5 rounded-lg border border-slate-200/80 flex items-center justify-between gap-2">
+              <div class="font-mono truncate">{{ px.proxy_url || px.url }}</div>
+              <button type="button" @click="deleteProxy(px.id)" class="px-2 py-1 rounded bg-rose-600 text-white text-[11px] shrink-0 cursor-pointer">Xóa</button>
+            </div>
           </div>
         </div>
       </div>
@@ -1111,13 +1149,13 @@ HTML_TEMPLATE = """
                 <span class="text-xs text-slate-400 block">Chuẩn video dài trên 1 phút giúp kiếm tiền TikTok Creator Rewards</span>
               </div>
 
-              <div class="space-y-1.5">
+              <div class="space-y-1.5 min-w-0">
                 <label class="text-xs font-bold text-slate-300 flex items-center gap-1.5">
                   <i class="fa-solid fa-microphone-lines text-pink-400"></i>
                   <span>Giọng đọc dẫn chuyện chính:</span>
                 </label>
-                <div class="flex items-center gap-2">
-                  <select v-model="authorVoiceInput" @change="settings.voice = authorVoiceInput" class="flex-1 glass-input rounded-xl px-3 py-2 text-xs bg-slate-800 text-slate-200">
+                <div class="flex items-center gap-2 min-w-0">
+                  <select v-model="authorVoiceInput" @change="settings.voice = authorVoiceInput" class="flex-1 min-w-0 w-full glass-input rounded-xl px-3 py-2 text-xs bg-slate-800 text-slate-200">
                     <option value="nam_hai">🎙️ OmniVoice Nam Kể Chuyện (Ấm áp, rõ nét - Khuyên dùng)</option>
                     <option value="nam_tram_hai">🎬 OmniVoice Nam Trầm Điện Ảnh (Hồ sơ, Phóng sự)</option>
                     <option value="hoai_my">🌸 OmniVoice Nữ Truyền Cảm (Tự nhiên, cuốn hút)</option>
@@ -1836,14 +1874,14 @@ HTML_TEMPLATE = """
                 <i class="fa-solid fa-headphones"></i> Giọng Đọc, Tốc Độ & Nhạc Nền
               </h3>
 
-              <div class="grid grid-cols-2 gap-2.5">
+              <div class="grid grid-cols-1 gap-2.5">
                 <!-- Giọng đọc tác giả -->
-                <div class="space-y-1">
+                <div class="space-y-1 min-w-0">
                   <label class="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
                     <i class="fa-solid fa-microphone text-emerald-400"></i> Giọng đọc chính:
                   </label>
-                  <div class="flex items-center gap-1.5">
-                    <select v-model="settings.voice" @change="authorVoiceInput = settings.voice" class="flex-1 glass-input rounded-xl px-2.5 py-2 text-xs bg-slate-800 text-slate-200">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <select v-model="settings.voice" @change="authorVoiceInput = settings.voice" class="flex-1 min-w-0 w-full glass-input rounded-xl px-2.5 py-2 text-xs bg-slate-800 text-slate-200">
                       <option value="nam_hai">🎙️ OmniVoice Nam Kể Chuyện (Khuyên dùng)</option>
                       <option value="nam_tram_hai">🎬 OmniVoice Nam Trầm Điện Ảnh</option>
                       <option value="hoai_my">🌸 OmniVoice Nữ Truyền Cảm</option>
@@ -3030,33 +3068,37 @@ HTML_TEMPLATE = """
               </select>
             </div>
 
-            <button @click="testMarketConnection" :disabled="isTestingConnection"
-              class="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50">
-              <i class="fa-solid fa-plug-circle-check text-cyan-400" :class="{'fa-spin': isTestingConnection}"></i>
-              <span>Kiểm tra Cloudflare</span>
-            </button>
-
-            <button @click="showCloudflareSetup = !showCloudflareSetup"
-              class="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition flex items-center gap-1.5 cursor-pointer">
-              <i class="fa-solid fa-link text-indigo-300"></i><span>Thiết lập kết nối</span>
-            </button>
-
-            <button @click="toggleCloudflareCredentialAdmin" :disabled="isLoadingCloudflareCredentials"
-              class="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50">
-              <i class="fa-solid fa-users-gear text-amber-300"></i><span>Credential thành viên</span>
-            </button>
-
             <button @click="triggerMarketSyncNow" :disabled="marketStatus.is_syncing"
               class="px-4 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-emerald-600 to-teal-600 hover:opacity-95 text-white shadow-lg shadow-emerald-600/25 transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50">
               <i class="fa-solid fa-arrows-rotate" :class="{'fa-spin': marketStatus.is_syncing}"></i>
               <span>{{ marketStatus.is_syncing ? 'Đang đồng bộ...' : 'Sync Now' }}</span>
             </button>
 
-            <label title="Nhập file JSON cục bộ để kiểm tra"
-              class="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs font-semibold cursor-pointer">
-              <i class="fa-solid fa-file-import text-amber-400 mr-1"></i> Nhập JSON
-              <input type="file" accept=".json,application/json" class="hidden" @change="uploadLocalMarketJson">
-            </label>
+            <button type="button" @click="showMarketTechTools = !showMarketTechTools"
+              class="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition flex items-center gap-1.5 cursor-pointer">
+              <i class="fa-solid fa-sliders"></i><span>⚙️ Kết nối &amp; JSON</span>
+            </button>
+
+            <div v-if="showMarketTechTools" class="w-full flex flex-wrap items-center gap-2 pt-1.5">
+              <button @click="testMarketConnection" :disabled="isTestingConnection"
+                class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50">
+                <i class="fa-solid fa-plug-circle-check text-cyan-400" :class="{'fa-spin': isTestingConnection}"></i>
+                <span>Kiểm tra Cloudflare</span>
+              </button>
+              <button @click="showCloudflareSetup = !showCloudflareSetup"
+                class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition flex items-center gap-1.5 cursor-pointer">
+                <i class="fa-solid fa-link text-indigo-300"></i><span>Thiết lập kết nối</span>
+              </button>
+              <button @click="toggleCloudflareCredentialAdmin" :disabled="isLoadingCloudflareCredentials"
+                class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50">
+                <i class="fa-solid fa-users-gear text-amber-300"></i><span>Credential thành viên</span>
+              </button>
+              <label title="Nhập file JSON cục bộ để kiểm tra"
+                class="py-1.5 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs font-semibold cursor-pointer">
+                <i class="fa-solid fa-file-import text-amber-400 mr-1"></i> Nhập JSON
+                <input type="file" accept=".json,application/json" class="hidden" @change="uploadLocalMarketJson">
+              </label>
+            </div>
           </div>
         </div>
 
@@ -5025,675 +5067,174 @@ HTML_TEMPLATE = """
       </div>
     </div>
 
-    <!-- TAB 5: REUP & CRAWL LINK VIDEO STUDIO -->
-    <main v-show="currentTab === 'reup'" class="flex-1 max-w-[1760px] w-full mx-auto px-4 sm:px-8 py-6 grid grid-cols-1 xl:grid-cols-12 gap-6">
-      <!-- TOP FULL-WIDTH: CREATOR CRAWLER & BATCH REUP (PHASE 1 — DOUYIN / BILIBILI) -->
-      <section class="xl:col-span-12 glass-panel rounded-2xl p-5 sm:p-6 space-y-5 border border-cyan-500/25">
-        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+    <!-- TAB 5: LUỒNG 2 — SMART AUTO-DETECT REUP HUB & CREATOR WAREHOUSE -->
+    <main v-show="currentTab === 'reup'" class="space-y-5">
+      <!-- TẦNG 1: HỘP NHẬP NGUỒN THÔNG MINH (AUTO-DETECT URL) -->
+      <section class="datta-card p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70 pb-3">
           <div>
-            <h2 class="text-base font-bold text-white flex items-center gap-2">
-              <i class="fa-solid fa-user-astronaut text-cyan-400"></i>
-              <span>Khu vực A — Creator Crawler &amp; Kho Video Reup (Douyin / Bilibili — Theo Profile)</span>
+            <h2 class="text-base font-bold flex items-center gap-2">
+              <i class="fa-solid fa-wand-magic-sparkles text-sky-600"></i>
+              <span>Smart Reup Hub — Nhập Link Profile / Link Video / Từ Khóa</span>
             </h2>
-            <p class="text-xs text-slate-400 mt-0.5">
-              Tách biệt hoàn toàn với Market Intelligence. Nhập link profile, tạo Prompt cho Muse, đồng bộ JSON từ Drive hoặc Import thủ công, duyệt quyền sử dụng &amp; chống trùng trước khi dựng video.
-            </p>
+            <p class="text-xs opacity-70 mt-0.5">Tự động nhận diện URL Douyin, Bilibili, TikTok, YouTube, Facebook để Crawl kênh hoặc tạo Job Reup ngay.</p>
           </div>
-          <div class="flex flex-wrap items-center gap-2 text-[11px]">
-            <span class="px-2.5 py-1 rounded-full bg-slate-900 border border-slate-700 text-slate-300">
-              Tổng: <strong class="text-white">{{ creatorCrawler.summary.total_videos || 0 }}</strong>
+          <div class="flex items-center gap-2">
+            <span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-sky-500/15 text-sky-700">
+              {{ reupHubDetected.badge }}
             </span>
-            <span class="px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
-              Đạt lọc: <strong>{{ creatorCrawler.summary.passed_count || 0 }}</strong>
-            </span>
-            <span class="px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300">
-              Cần xác minh: <strong>{{ creatorCrawler.summary.needs_verification_count || 0 }}</strong>
-            </span>
-            <span class="px-2.5 py-1 rounded-full bg-cyan-500/15 border border-cyan-500/30 text-cyan-300">
-              Đã duyệt quyền: <strong>{{ creatorCrawler.summary.approved_rights_count || 0 }}</strong>
-            </span>
-            <span class="px-2.5 py-1 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-300">
-              Đã Reup/Trùng: <strong>{{ creatorCrawler.summary.duplicate_count || 0 }}</strong>
-            </span>
-          </div>
-        </div>
-
-        <!-- Request & Prompt Generator Bar -->
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-center">
-          <select v-model="creatorCrawler.form.platform" class="lg:col-span-2 glass-input rounded-xl px-3 py-2.5 text-xs text-slate-200">
-            <option value="auto">🤖 Tự nhận diện URL</option>
-            <option value="douyin">🎵 Douyin Profile</option>
-            <option value="bilibili">📺 Bilibili Space</option>
-          </select>
-          <input v-model="creatorCrawler.form.profileUrl" @change="onCreatorProfileInputChange" type="text"
-            placeholder="Dán Profile URL (VD: https://www.douyin.com/user/MS4wLjAB... hoặc https://space.bilibili.com/12345)"
-            class="lg:col-span-5 glass-input rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-cyan-500/50">
-          <div class="lg:col-span-2 flex items-center gap-1.5">
-            <span class="text-[11px] text-slate-400 shrink-0">Số bài:</span>
-            <input v-model.number="creatorCrawler.form.requestedCount" type="number" min="1" max="200"
-              class="w-full glass-input rounded-xl px-3 py-2 text-xs text-white">
-          </div>
-          <button type="button" @click="createCreatorCrawlRequest" :disabled="creatorCrawler.isCreatingRequest"
-            class="lg:col-span-3 px-4 py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r from-cyan-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white shadow-lg shadow-cyan-600/20 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
-            <i :class="creatorCrawler.isCreatingRequest ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-wand-magic-sparkles'"></i>
-            <span>{{ creatorCrawler.isCreatingRequest ? 'Đang tạo...' : 'Tạo Request &amp; Prompt Muse' }}</span>
-          </button>
-        </div>
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-start">
-          <textarea v-model="creatorCrawler.form.cookiesText" rows="2"
-            placeholder="Nhập Cookie cho lượt crawl này (Netscape cookies.txt, Cookie: a=b; c=d, hoặc JSON/Playwright storage_state — tự nhận diện Douyin/Bilibili theo URL, không lưu lại)"
-            class="lg:col-span-9 glass-input rounded-xl px-3.5 py-2 text-xs text-white placeholder-slate-500 font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/40"></textarea>
-          <button type="button" @click="startCreatorCookieCrawl" :disabled="creatorCrawler.isRunningCookieCrawl"
-            class="lg:col-span-3 px-4 py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white shadow-lg shadow-emerald-600/20 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
-            <i :class="creatorCrawler.isRunningCookieCrawl ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-play'"></i>
-            <span>{{ creatorCrawler.isRunningCookieCrawl ? 'Đang Crawl...' : 'Bắt đầu Crawl' }}</span>
-          </button>
-        </div>
-
-        <!-- Toolbar: Filters Drawer Toggle, Drive Sync, Manual Import -->
-        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div class="flex flex-wrap items-center gap-2">
-            <button type="button" @click="creatorCrawler.showFiltersConfig = !creatorCrawler.showFiltersConfig"
-              class="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-cyan-500/40 text-slate-200 cursor-pointer flex items-center gap-1.5">
-              <i class="fa-solid fa-sliders text-cyan-400"></i>
-              <span>{{ creatorCrawler.showFiltersConfig ? 'Ẩn cấu hình bộ lọc' : 'Cấu hình bộ lọc Douyin / Bilibili' }}</span>
-            </button>
-            <button type="button" @click="creatorCrawler.showManualImport = !creatorCrawler.showManualImport"
-              class="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-amber-500/40 text-amber-200 cursor-pointer flex items-center gap-1.5">
-              <i class="fa-solid fa-file-import text-amber-400"></i>
-              <span>{{ creatorCrawler.showManualImport ? 'Ẩn Import JSON' : 'Import JSON Thủ Công' }}</span>
-            </button>
-            <button type="button" @click="syncCreatorDriveNow" :disabled="creatorCrawler.isSyncing"
-              class="px-3 py-1.5 rounded-lg bg-emerald-900/50 border border-emerald-500/40 hover:bg-emerald-800/60 text-emerald-200 font-semibold cursor-pointer flex items-center gap-1.5 disabled:opacity-50">
-              <i :class="creatorCrawler.isSyncing ? 'fa-solid fa-rotate fa-spin' : 'fa-brands fa-google-drive'"></i>
-              <span>{{ creatorCrawler.isSyncing ? 'Đang đồng bộ Drive...' : 'Đồng Bộ Drive Ngay' }}</span>
-            </button>
-          </div>
-          <div class="text-[11px] text-slate-400 flex flex-wrap items-center gap-3">
-            <span v-if="creatorCrawler.summary.pending_requests > 0" class="text-amber-300 font-semibold">
-              <i class="fa-solid fa-clock fa-pulse mr-1"></i>Đang chờ Muse ({{ creatorCrawler.summary.pending_requests }} request) — tự đồng bộ 30s/lần
-            </span>
-            <span v-if="creatorCrawler.summary.last_sync_at">
-              Sync gần nhất: <strong class="text-slate-300">{{ formatCreatorDate(creatorCrawler.summary.last_sync_at) }}</strong> ({{ creatorCrawler.summary.last_sync_status || 'ok' }})
-            </span>
-          </div>
-        </div>
-
-        <div class="px-3.5 py-2 rounded-xl bg-slate-900/70 border border-slate-800 text-[11px] text-slate-400 flex flex-wrap items-center justify-between gap-2">
-          <span>
-            <i class="fa-solid fa-circle-info text-cyan-400 mr-1.5"></i>
-            {{ creatorCrawler.driveSyncBlocker }}
-          </span>
-          <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] shrink-0">
-            Chống trùng Phase 1: SQLite cục bộ
-          </span>
-        </div>
-
-        <!-- Expandable Filter Thresholds Config -->
-        <div v-if="creatorCrawler.showFiltersConfig" class="p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-3 text-xs">
-          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div class="space-y-2">
-              <div class="font-bold text-rose-300">🎵 Douyin mặc định</div>
-              <div class="grid grid-cols-2 gap-2">
-                <label class="block">
-                  <span class="text-[10px] text-slate-400">Likes &gt;=</span>
-                  <input v-model.number="creatorCrawler.filters.douyin.min_likes" type="number" min="0" class="w-full glass-input rounded-lg px-2.5 py-1.5 text-xs text-white">
-                </label>
-                <label class="block">
-                  <span class="text-[10px] text-slate-400">Ngoại lệ cũ Likes &gt;=</span>
-                  <input v-model.number="creatorCrawler.filters.douyin.old_video_exception_min_likes" type="number" min="0" class="w-full glass-input rounded-lg px-2.5 py-1.5 text-xs text-white">
-                </label>
-              </div>
-            </div>
-            <div class="space-y-2">
-              <div class="font-bold text-sky-300">📺 Bilibili mặc định</div>
-              <div class="grid grid-cols-2 gap-2">
-                <label class="block">
-                  <span class="text-[10px] text-slate-400">Views &gt;= (AND)</span>
-                  <input v-model.number="creatorCrawler.filters.bilibili.min_views" type="number" min="0" class="w-full glass-input rounded-lg px-2.5 py-1.5 text-xs text-white">
-                </label>
-                <label class="block">
-                  <span class="text-[10px] text-slate-400">Likes &gt;=</span>
-                  <input v-model.number="creatorCrawler.filters.bilibili.min_likes" type="number" min="0" class="w-full glass-input rounded-lg px-2.5 py-1.5 text-xs text-white">
-                </label>
-                <label class="block">
-                  <span class="text-[10px] text-slate-400">Ngoại lệ cũ Views &gt;= (OR)</span>
-                  <input v-model.number="creatorCrawler.filters.bilibili.old_video_exception_min_views" type="number" min="0" class="w-full glass-input rounded-lg px-2.5 py-1.5 text-xs text-white">
-                </label>
-                <label class="block">
-                  <span class="text-[10px] text-slate-400">Ngoại lệ cũ Likes &gt;=</span>
-                  <input v-model.number="creatorCrawler.filters.bilibili.old_video_exception_min_likes" type="number" min="0" class="w-full glass-input rounded-lg px-2.5 py-1.5 text-xs text-white">
-                </label>
-              </div>
-            </div>
-            <div class="space-y-2">
-              <div class="font-bold text-emerald-300">⏱️ Chung (Thời lượng &amp; Độ mới)</div>
-              <div class="grid grid-cols-2 gap-2">
-                <label class="block">
-                  <span class="text-[10px] text-slate-400">Thời lượng &lt; (giây)</span>
-                  <input v-model.number="creatorCrawler.filters.common.max_duration_seconds" type="number" min="1" class="w-full glass-input rounded-lg px-2.5 py-1.5 text-xs text-white">
-                </label>
-                <label class="block">
-                  <span class="text-[10px] text-slate-400">Trong vòng (ngày)</span>
-                  <input v-model.number="creatorCrawler.filters.common.max_age_days" type="number" min="1" class="w-full glass-input rounded-lg px-2.5 py-1.5 text-xs text-white">
-                </label>
-              </div>
-              <label class="block">
-                <span class="text-[10px] text-slate-400">Drive Folder ID (tùy chọn cho prompt Muse)</span>
-                <input v-model="creatorCrawler.form.driveFolderId" type="text" placeholder="Để trống nếu dùng mặc định" class="w-full glass-input rounded-lg px-2.5 py-1.5 text-xs text-white">
-              </label>
-            </div>
-          </div>
-          <div class="flex items-center justify-end gap-2 pt-1">
-            <button type="button" @click="resetCreatorFilterDefaults" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer">
-              Khôi phục mặc định
-            </button>
-            <button type="button" @click="reapplyCreatorFilters" class="px-3.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-semibold cursor-pointer">
-              Áp dụng lại lọc lên kho hiện có
+            <button type="button" @click="currentTab = 'reup_settings'; loadReupSettings();"
+              class="px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer">
+              <i class="fa-solid fa-gear mr-1"></i>Cài đặt Reup
             </button>
           </div>
         </div>
 
-        <!-- Active Muse Prompt Card -->
-        <div v-if="creatorCrawler.activePrompt" class="p-4 rounded-xl bg-indigo-950/35 border border-indigo-500/35 space-y-2 text-xs">
+        <!-- 1 Ô nhập nguồn duy nhất -->
+        <div class="space-y-2">
+          <textarea v-model="reupHubInput" @input="syncReupHubInput()" rows="3"
+            placeholder="Dán link Profile Creator (douyin.com/user/... hoặc space.bilibili.com/...) HOẶC dán 1 / nhiều link Video (mỗi dòng 1 link) HOẶC nhập từ khóa tìm kiếm..."
+            class="w-full glass-input rounded-xl px-3.5 py-2.5 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-sky-500/40"></textarea>
+
+          <!-- Thanh hành động thông minh theo loại URL phát hiện -->
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex flex-wrap items-center gap-2">
-              <span class="font-bold text-indigo-300">Prompt Muse sẵn sàng</span>
-              <code class="px-2 py-0.5 rounded bg-slate-900 text-cyan-300 text-[11px]">{{ creatorCrawler.activePrompt.request_id }}</code>
-              <code class="px-2 py-0.5 rounded bg-slate-900 text-emerald-300 text-[11px]">{{ creatorCrawler.activePrompt.crawl_id }}</code>
-            </div>
-            <div class="flex items-center gap-2">
-              <button type="button" @click="copyCreatorPrompt" class="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer">
-                📋 Copy Prompt Muse
+              <button v-if="reupHubDetected.mode === 'profile'" type="button" @click="startCreatorCookieCrawl()"
+                :disabled="creatorCrawler.isCookieCrawling"
+                class="px-4 py-2 rounded-lg text-xs datta-btn-teal cursor-pointer disabled:opacity-50 flex items-center gap-1.5">
+                <i :class="creatorCrawler.isCookieCrawling ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-spider'"></i>
+                <span>{{ creatorCrawler.isCookieCrawling ? 'Đang Crawl kênh...' : 'Crawl Kênh & Lưu Kho' }}</span>
               </button>
-              <a :href="creatorCrawler.museWebUrl || 'https://muse.ai/'" target="_blank" class="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">
-                🌐 Mở Muse
-              </a>
-              <button type="button" @click="creatorCrawler.activePrompt = null" class="text-slate-400 hover:text-white px-2 py-1 cursor-pointer">✕</button>
+
+              <template v-else-if="reupHubDetected.mode === 'videos'">
+                <button type="button" @click="createReupEditorJob()"
+                  class="px-4 py-2 rounded-lg text-xs datta-btn-purple cursor-pointer flex items-center gap-1.5">
+                  <i class="fa-solid fa-scissors"></i>
+                  <span>Tạo Job &amp; Biên Tập Từng Câu ({{ reupHubDetected.count }})</span>
+                </button>
+                <button type="button" @click="startReupPipeline()" :disabled="pipelineState.is_running"
+                  class="px-4 py-2 rounded-lg text-xs datta-btn-teal cursor-pointer disabled:opacity-50 flex items-center gap-1.5">
+                  <i class="fa-solid fa-bolt"></i>
+                  <span>Chạy Reup Tự Động</span>
+                </button>
+                <button type="button" @click="crawlReupLinks()" :disabled="reup.isCrawling"
+                  class="px-3 py-2 rounded-lg border text-xs font-semibold cursor-pointer">
+                  <i class="fa-solid fa-magnifying-glass mr-1"></i>Kiểm tra Info
+                </button>
+              </template>
+
+              <button v-else type="button" @click="crawlReupLinks()" :disabled="reup.isCrawling"
+                class="px-4 py-2 rounded-lg text-xs datta-btn-teal cursor-pointer disabled:opacity-50 flex items-center gap-1.5">
+                <i class="fa-solid fa-magnifying-glass"></i>
+                <span>Tìm Video Nguồn</span>
+              </button>
+            </div>
+
+            <div class="flex items-center gap-2">
+              <button type="button" @click="showReupCookieBox = !showReupCookieBox"
+                class="px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer">
+                <i class="fa-solid fa-cookie-bite text-amber-500 mr-1"></i>
+                Cookie nền tảng <span v-if="reup.cookieStatus && reup.cookieStatus.has_cookies" class="text-emerald-600">({{ reup.cookieStatus.cookie_count }})</span>
+              </button>
+              <button type="button" @click="showReupAdvanced = !showReupAdvanced"
+                class="px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer">
+                <i class="fa-solid fa-ellipsis mr-1"></i>Nâng cao
+              </button>
             </div>
           </div>
-          <pre class="bg-slate-950/80 border border-slate-800 rounded-lg p-3 text-[11px] font-mono text-slate-200 whitespace-pre-wrap max-h-44 overflow-y-auto">{{ creatorCrawler.activePrompt.prompt_text }}</pre>
         </div>
 
-        <!-- Manual JSON Import Drawer -->
-        <div v-if="creatorCrawler.showManualImport" class="p-4 rounded-xl bg-amber-950/20 border border-amber-500/35 space-y-2.5 text-xs">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="font-bold text-amber-300">Import JSON Muse (Schema 1.0 hoặc 1.1)</span>
-            <div class="flex flex-wrap items-center gap-2">
-              <select v-model="creatorCrawler.manualImportRequestId" class="glass-input rounded-lg px-2.5 py-1 text-[11px] text-slate-200">
-                <option value="">Tự ghép theo request_id / profile_url trong JSON</option>
-                <option v-for="rq in creatorCrawler.requests" :key="rq.request_id" :value="rq.request_id">
-                  {{ rq.request_id }} ({{ rq.platform }}{{ rq.last_result?.stop_reason ? ' · ' + rq.last_result.stop_reason : '' }})
-                </option>
-              </select>
-              <input type="file" accept=".json,application/json" @change="onCreatorJsonFileSelected"
-                class="text-[11px] text-slate-300 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:bg-slate-800 file:text-amber-300 file:cursor-pointer">
+        <!-- 1 Hộp Cookie duy nhất (thu gọn) -->
+        <div v-if="showReupCookieBox" class="p-3.5 rounded-xl border border-slate-200/80 space-y-2 bg-slate-900/50">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-semibold">Dán Cookie (Netscape, Cookie header a=b; c=d, hoặc JSON Cookie-Editor) — tự động tách theo domain:</span>
+            <button type="button" @click="saveReupCookies()" :disabled="reup.isSavingCookies"
+              class="px-3 py-1 rounded-lg text-xs datta-btn-teal cursor-pointer">Lưu và sử dụng</button>
+          </div>
+          <textarea v-model="sharedReupCookiesText" @input="syncSharedCookieText()" rows="2"
+            placeholder="Dán Cookie Douyin / Bilibili / TikTok / YouTube / Facebook..."
+            class="w-full glass-input rounded-lg px-3 py-2 text-xs font-mono"></textarea>
+        </div>
+
+        <!-- Tùy chọn Nâng cao (Drive Sync, Import JSON, Muse Request) -->
+        <div v-if="showReupAdvanced" class="p-3.5 rounded-xl border border-slate-200/80 flex flex-wrap items-center gap-2.5 text-xs">
+          <div class="flex items-center gap-1.5">
+            <span class="opacity-70">Số bài Crawl:</span>
+            <input v-model.number="creatorCrawler.form.requestedCount" type="number" min="1" max="200" class="w-20 glass-input rounded-lg px-2 py-1 text-xs">
+          </div>
+          <button type="button" @click="syncCreatorDriveNow()" class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">
+            <i class="fa-brands fa-google-drive mr-1 text-emerald-600"></i>Đồng bộ Drive
+          </button>
+          <button type="button" @click="createCreatorCrawlRequest()" class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">
+            <i class="fa-solid fa-terminal mr-1 text-sky-600"></i>Tạo Prompt Muse
+          </button>
+          <label class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">
+            <i class="fa-solid fa-file-import mr-1 text-amber-600"></i>Import JSON
+            <input type="file" accept=".json,application/json" class="hidden" @change="importCreatorManualJson">
+          </label>
+        </div>
+      </section>
+
+      <!-- Kết quả tìm kiếm nhanh / kiểm tra link (nếu có) -->
+      <section v-if="reup.crawledItems && reup.crawledItems.length" class="datta-card p-5 space-y-3">
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-bold">Kết quả kiểm tra Link ({{ reup.crawledItems.length }})</h3>
+          <button type="button" @click="reup.crawledItems = []" class="text-xs opacity-70 hover:underline cursor-pointer">Ẩn</button>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          <div v-for="item in reup.crawledItems" :key="item.url" class="p-3 rounded-xl border border-slate-200/80 flex items-center justify-between gap-2 text-xs">
+            <div class="min-w-0">
+              <div class="font-bold truncate">{{ item.title || item.url }}</div>
+              <div class="text-[11px] opacity-70">{{ item.platform }} • {{ item.duration_str || '' }}</div>
+            </div>
+            <button type="button" @click="reupHubInput = item.url; syncReupHubInput(); createReupEditorJob();"
+              class="px-2.5 py-1 rounded datta-btn-purple shrink-0 cursor-pointer">Biên tập</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TẦNG 2: KHO VIDEO CREATOR (DOUYIN / BILIBILI) -->
+      <section class="datta-card p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70 pb-3">
+          <div>
+            <h3 class="text-sm font-bold">Kho Video Creator ({{ creatorCrawler.summary.total_videos || 0 }})</h3>
+            <div class="flex flex-wrap gap-2 text-[11px] mt-1">
+              <span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 font-semibold">Đạt lọc: {{ creatorCrawler.summary.passed_count || 0 }}</span>
+              <span class="px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-700 font-semibold">Đã duyệt: {{ creatorCrawler.summary.approved_rights_count || 0 }}</span>
+              <span class="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 font-semibold">Cần xác minh: {{ creatorCrawler.summary.needs_verification_count || 0 }}</span>
             </div>
           </div>
-          <textarea v-model="creatorCrawler.manualJsonText" rows="4"
-            placeholder="Hoặc dán trực tiếp nội dung JSON kết quả từ Muse vào đây..."
-            class="w-full glass-input rounded-lg px-3 py-2 text-[11px] font-mono text-slate-100 placeholder-slate-500"></textarea>
-          <div class="flex items-center justify-end gap-2">
-            <button type="button" @click="creatorCrawler.manualJsonText = ''" class="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 cursor-pointer">Xóa</button>
-            <button type="button" @click="importCreatorManualJson" :disabled="creatorCrawler.isImporting || !creatorCrawler.manualJsonText.trim()"
-              class="px-4 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-bold cursor-pointer">
-              {{ creatorCrawler.isImporting ? 'Đang xử lý...' : '📥 Nhập &amp; Lọc JSON' }}
-            </button>
-          </div>
-        </div>
-
-        <!-- Videos List Filter & Bulk Production Action Bar -->
-        <div class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 flex flex-wrap items-center justify-between gap-2.5 text-xs">
-          <div class="flex flex-wrap items-center gap-2">
-            <select v-model="creatorCrawler.query.platform" @change="loadCreatorCrawlerVideos" class="glass-input rounded-lg px-2.5 py-1.5 text-[11px] text-slate-200">
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <select v-model="creatorCrawler.filterPlatform" @change="loadCreatorCrawlerVideos()" class="glass-input rounded-lg px-2.5 py-1.5 text-xs">
               <option value="all">Tất cả nền tảng</option>
               <option value="douyin">Douyin</option>
               <option value="bilibili">Bilibili</option>
             </select>
-            <select v-model="creatorCrawler.query.creatorId" @change="loadCreatorCrawlerVideos" class="glass-input rounded-lg px-2.5 py-1.5 text-[11px] text-slate-200 max-w-[180px]">
-              <option value="">Tất cả Creator</option>
-              <option v-for="p in creatorCrawler.profiles" :key="p.profile_key" :value="p.creator_id">
-                {{ p.creator_name || p.creator_id }} ({{ p.platform }})
-              </option>
-            </select>
-            <select v-model="creatorCrawler.query.filterStatus" @change="loadCreatorCrawlerVideos" class="glass-input rounded-lg px-2.5 py-1.5 text-[11px] text-slate-200">
-              <option value="all">Tất cả trạng thái lọc</option>
-              <option value="passed">Đạt bộ lọc</option>
-              <option value="needs_verification">Cần xác minh</option>
-              <option value="filtered_out">Bị loại bởi bộ lọc</option>
-            </select>
-            <select v-model="creatorCrawler.query.rightsStatus" @change="loadCreatorCrawlerVideos" class="glass-input rounded-lg px-2.5 py-1.5 text-[11px] text-slate-200">
-              <option value="all">Tất cả quyền sử dụng</option>
-              <option value="pending_review">Chờ duyệt quyền</option>
-              <option value="approved_for_reup">Đã duyệt Reup</option>
-              <option value="rejected">Từ chối</option>
-            </select>
-            <select v-model="creatorCrawler.query.sortBy" @change="loadCreatorCrawlerVideos" class="glass-input rounded-lg px-2.5 py-1.5 text-[11px] text-slate-200">
-              <option value="likes_desc">Sắp xếp: Likes cao nhất</option>
-              <option value="views_desc">Sắp xếp: Views cao nhất</option>
-              <option value="recent_desc">Sắp xếp: Mới nhất</option>
-            </select>
-            <input v-model="creatorCrawler.query.search" @keyup.enter="loadCreatorCrawlerVideos" type="text"
-              placeholder="Tìm tiêu đề / creator / ID..."
-              class="glass-input rounded-lg px-2.5 py-1.5 text-[11px] text-white placeholder-slate-500 w-44">
-          </div>
-
-          <div class="flex flex-wrap items-center gap-2">
-            <button type="button" @click="toggleSelectAllPassedCreatorVideos"
-              class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] cursor-pointer">
-              ☑️ Chọn đạt lọc ({{ creatorCrawler.selectedKeys.length }})
-            </button>
-            <button type="button" @click="bulkUpdateCreatorRights('approved_for_reup')" :disabled="creatorCrawler.selectedKeys.length === 0"
-              class="px-2.5 py-1.5 rounded-lg bg-emerald-700/80 hover:bg-emerald-600 disabled:opacity-40 text-white text-[11px] font-semibold cursor-pointer">
-              ✅ Duyệt Quyền
-            </button>
-            <button type="button" @click="bulkUpdateCreatorRights('rejected')" :disabled="creatorCrawler.selectedKeys.length === 0"
-              class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-800/70 disabled:opacity-40 text-rose-300 border border-slate-700 text-[11px] cursor-pointer">
-              ⛔ Từ Chối
-            </button>
-            <button type="button" @click="runSelectedCreatorVideos" :disabled="creatorCrawler.selectedKeys.length === 0 || pipelineState.is_running"
-              class="px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-cyan-600 to-emerald-600 hover:brightness-110 disabled:opacity-40 text-white text-[11px] font-bold cursor-pointer">
-              🚀 Reup Video Đã Chọn ({{ creatorCrawler.selectedKeys.length }})
+            <button type="button" @click="bulkUpdateCreatorRights('approved')" class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">Duyệt đã chọn</button>
+            <button type="button" @click="runSelectedCreatorVideos()" class="px-3 py-1.5 rounded-lg datta-btn-teal cursor-pointer">
+              Reup Đã Chọn ({{ (creatorCrawler.selectedKeys || []).length }})
             </button>
           </div>
         </div>
 
-        <!-- Creator Video Cards Grid -->
-        <div v-if="creatorCrawler.videos.length === 0" class="py-10 text-center text-slate-500 text-xs border border-dashed border-slate-800 rounded-xl">
-          Chưa có video nào trong kho Creator Crawler. Tạo Request cho Muse, đồng bộ Drive hoặc Import JSON ở trên để bắt đầu.
+        <div v-if="!(creatorCrawler.videos || []).length" class="text-xs opacity-70 py-8 text-center">
+          Chưa có video nào trong kho Creator. Dán link Profile Douyin/Bilibili ở ô phía trên rồi bấm <strong>Crawl Kênh &amp; Lưu Kho</strong>.
         </div>
-        <div v-else class="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-3 max-h-[540px] overflow-y-auto pr-1">
-          <div v-for="v in creatorCrawler.videos" :key="v.video_key"
-            :class="creatorCrawler.selectedKeys.includes(v.video_key) ? 'border-cyan-400/70 bg-cyan-950/20' : 'border-slate-800 bg-slate-900/80'"
-            class="p-3 rounded-xl border transition flex flex-col justify-between gap-2.5">
-            <div class="flex gap-3 items-start">
-              <input type="checkbox" :value="v.video_key" v-model="creatorCrawler.selectedKeys" class="mt-1 accent-cyan-400 cursor-pointer shrink-0">
-              <div class="w-24 h-16 rounded-lg bg-slate-800 overflow-hidden shrink-0 relative">
-                <img v-if="v.thumbnail" :src="v.thumbnail" referrerpolicy="no-referrer" class="w-full h-full object-cover" alt="">
-                <div v-else class="w-full h-full flex items-center justify-center text-slate-600 text-[10px]">{{ v.source_platform.toUpperCase() }}</div>
-                <span class="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/80 text-[10px] text-white font-mono">
-                  {{ formatCreatorDuration(v.duration_seconds) }}
-                </span>
-              </div>
+        <div v-else class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          <div v-for="v in creatorCrawler.videos" :key="v.video_key" class="p-3 rounded-xl border border-slate-200/80 space-y-2 text-xs">
+            <div class="flex items-start gap-2.5">
+              <input type="checkbox" :value="v.video_key" v-model="creatorCrawler.selectedKeys" class="mt-1 accent-sky-600">
+              <img v-if="v.thumbnail" :src="v.thumbnail" referrerpolicy="no-referrer" @error="$event.target.style.display='none'"
+                class="w-16 h-20 object-cover rounded-lg bg-slate-200 shrink-0">
               <div class="min-w-0 flex-1 space-y-1">
-                <div class="text-xs font-semibold text-white line-clamp-2">{{ v.title || '(Thiếu tiêu đề)' }}</div>
-                <div class="text-[10px] text-slate-400 flex flex-wrap items-center gap-1.5">
-                  <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 uppercase">{{ v.source_platform }}</span>
-                  <span class="truncate">{{ v.creator_name || v.creator_id }}</span>
-                  <span>•</span>
-                  <span>{{ formatCreatorDate(v.published_at_display || v.published_at) }}</span>
-                </div>
-                <div class="flex flex-wrap items-center gap-2 text-[10px] text-slate-300 font-mono">
-                  <span>❤️ {{ v.likes_display ? (v.likes_display + (v.likes === null ? ' (hiển thị)' : '')) : formatCreatorCount(v.likes) }}</span>
-                  <span>👁️ {{ v.views === null ? 'N/A' : formatCreatorCount(v.views) }}</span>
-                  <a :href="v.video_url" target="_blank" class="text-cyan-400 hover:underline ml-auto">Mở link ↗</a>
-                </div>
+                <div class="font-bold line-clamp-2">{{ v.title || '(Thiếu tiêu đề)' }}</div>
+                <div class="text-[11px] opacity-70">{{ v.platform }} • {{ v.duration_seconds ? (v.duration_seconds + 's') : '--' }} • {{ v.rights_status || 'pending' }}</div>
               </div>
             </div>
-
-            <!-- Status Badges + Inline Rights & Production Trigger -->
-            <div class="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-slate-800/80 text-[10px]">
-              <div class="flex flex-wrap items-center gap-1">
-                <span v-if="v.filter_status === 'passed'" class="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-semibold">
-                  Đạt lọc{{ v.age_exception_applied ? ' (Ngoại lệ cũ)' : '' }}
-                </span>
-                <span v-else-if="v.filter_status === 'needs_verification'" :title="(v.verification_reasons || []).join(', ')"
-                  class="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-300 font-semibold">
-                  Cần xác minh
-                </span>
-                <span v-else :title="(v.exclusion_reasons || []).join(', ')"
-                  class="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400">
-                  Loại ({{ (v.exclusion_reasons || [])[0] || 'filter' }})
-                </span>
-
-                <span v-if="v.dedup_status !== 'new'" class="px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-rose-300 font-semibold">
-                  {{ v.dedup_status === 'duplicate_processed' ? 'Đã Reup' : 'Đang trong hàng đợi' }}
-                </span>
-              </div>
-
-              <div class="flex items-center gap-1.5">
-                <select :value="v.rights_status" @change="updateCreatorVideoRights(v.video_key, $event.target.value)"
-                  :class="v.rights_status === 'approved_for_reup' ? 'border-emerald-500/50 text-emerald-300' : (v.rights_status === 'rejected' ? 'border-rose-500/40 text-rose-300' : 'border-slate-700 text-slate-300')"
-                  class="glass-input rounded-lg px-2 py-0.5 text-[10px] bg-slate-950">
-                  <option value="pending_review">⏳ Chờ duyệt quyền</option>
-                  <option value="approved_for_reup">✅ Đã duyệt quyền</option>
-                  <option value="needs_verification">⚠️ Cần xác minh quyền</option>
-                  <option value="rejected">⛔ Từ chối quyền</option>
-                </select>
-                <button type="button" @click="runSingleCreatorVideo(v)"
-                  :disabled="pipelineState.is_running || v.rights_status !== 'approved_for_reup' || v.dedup_status !== 'new'"
-                  class="px-2 py-0.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-35 text-white font-semibold cursor-pointer">
-                  ▶ Reup 1 bài
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- Left: Khu vực B — Multi-platform Video Downloader (TikTok / YouTube / Facebook) -->
-      <section class="xl:col-span-7 glass-panel rounded-2xl p-6 space-y-5 border border-rose-500/20">
-        <div class="flex items-center justify-between border-b border-slate-800 pb-3">
-          <div>
-            <h2 class="text-base font-bold text-white flex items-center gap-2">
-              <i class="fa-solid fa-cloud-arrow-down text-rose-400"></i>
-              <span>Khu vực B — Multi-platform Video Downloader (TikTok / YouTube / Facebook)</span>
-            </h2>
-            <p class="text-xs text-slate-400 mt-0.5">Dán nhiều link video (mỗi dòng một link) → Crawl metadata → Tải video → Đưa vào hàng đợi Reup. (Profile Douyin/Bilibili vui lòng dùng Khu vực A ở trên.)</p>
-          </div>
-          <span class="px-2.5 py-1 rounded-full bg-rose-500/15 border border-rose-500/30 text-[11px] font-semibold text-rose-300">
-            yt-dlp + OmniVoice
-          </span>
-        </div>
-
-        <div class="space-y-2.5">
-          <textarea v-model="reup.crawlQuery" rows="3"
-            placeholder="Dán nhiều link video (mỗi dòng 1 link):&#10;https://www.tiktok.com/@.../video/...&#10;https://www.youtube.com/watch?v=...&#10;https://www.facebook.com/watch/?v=..."
-            class="w-full glass-input rounded-xl px-4 py-2.5 text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-rose-500/60"></textarea>
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="text-[11px] text-slate-400">Tự nhận diện nền tảng TikTok / YouTube / Facebook &amp; chống trùng link trước khi đưa vào hàng đợi.</span>
-            <button @click="crawlReupLinks" :disabled="reup.isCrawling"
-              class="px-5 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-rose-600 to-amber-600 hover:from-rose-500 hover:to-amber-500 text-white shadow-lg shadow-rose-600/30 transition flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer">
-              <i :class="reup.isCrawling ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-magnifying-glass'"></i>
-              <span>{{ reup.isCrawling ? 'Đang kiểm tra...' : 'Crawl &amp; Kiểm Tra Link' }}</span>
-            </button>
-          </div>
-        </div>
-
-        <div v-if="reup.crawlError" class="p-3 rounded-xl bg-rose-950/60 border border-rose-500/40 text-xs text-rose-200">
-          {{ reup.crawlError }}
-        </div>
-
-        <div class="p-3.5 rounded-xl bg-slate-900/85 border border-amber-500/35 space-y-2 text-xs">
-          <div class="font-semibold text-amber-200 flex items-center gap-2">
-            <i class="fa-solid fa-cookie-bite"></i>
-            <span>Nhập Cookie trực tiếp (tự nhận diện nền tảng phục vụ tải video yt-dlp)</span>
-          </div>
-          <textarea v-model="reup.customCookiesText" rows="2"
-            placeholder="Dán Cookie (Netscape cookies.txt, Cookie: a=b; c=d, hoặc JSON) — hệ thống tự nhận diện nền tảng và lưu riêng..."
-            class="w-full glass-input rounded-lg px-3 py-2 text-[11px] font-mono text-slate-100 placeholder-slate-500"></textarea>
-          <div class="flex justify-end">
-            <button type="button" @click="saveReupCookies" :disabled="reup.isSavingCookies || !reup.customCookiesText.trim()"
-              class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer">
-              {{ reup.isSavingCookies ? 'Đang lưu...' : 'Lưu và sử dụng' }}
-            </button>
-          </div>
-        </div>
-
-        <div v-if="reup.crawledItems.length === 0" class="py-16 text-center text-slate-500 text-xs border border-dashed border-slate-800 rounded-2xl">
-          <i class="fa-solid fa-cloud-arrow-down text-3xl text-slate-600 mb-2 block"></i>
-          Chưa có video crawl nào. Nhập link kênh/playlist hoặc từ khóa ở trên để quét danh sách.
-        </div>
-
-        <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[560px] overflow-y-auto pr-1">
-          <div v-for="item in reup.crawledItems" :key="item.url"
-            class="p-3 rounded-xl bg-slate-900/80 border border-slate-800 hover:border-rose-500/40 transition flex gap-3">
-            <div class="w-24 h-16 rounded-lg bg-slate-800 overflow-hidden shrink-0 relative">
-              <img v-if="item.thumbnail" :src="item.thumbnail" referrerpolicy="no-referrer" class="w-full h-full object-cover" alt="">
-              <span class="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-mono text-white">{{ item.duration_str }}</span>
-            </div>
-            <div class="flex-1 min-w-0 flex flex-col justify-between">
-              <div>
-                <div class="text-xs font-semibold text-slate-100 line-clamp-2">{{ item.title }}</div>
-                <div class="text-[10px] text-slate-400 mt-0.5 truncate">{{ item.platform }} • {{ item.uploader || 'Creator' }}</div>
-              </div>
-              <div class="flex items-center gap-1.5 mt-2">
-                <button @click="addReupItemToUrls(item)"
-                  class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-semibold text-slate-200 transition cursor-pointer">
-                  + Thêm vào hàng đợi
-                </button>
-                <button @click="startReupPipeline(item.url)" :disabled="pipelineState.is_running"
-                  class="px-2.5 py-1 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-[11px] font-bold text-white transition disabled:opacity-50 cursor-pointer">
-                  ▶ Reup Ngay
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- Right: Dán Link Trực Tiếp & Cấu Hình Reup -->
-      <section class="xl:col-span-5 glass-panel rounded-2xl p-6 space-y-4 border border-amber-500/20">
-        <div class="border-b border-slate-800 pb-3">
-          <h2 class="text-base font-bold text-white flex items-center gap-2">
-            <i class="fa-solid fa-link text-amber-400"></i>
-            <span>Dán Link Tạo Video Reup (Auto Lồng Tiếng &amp; Chống Trùng Lặp)</span>
-          </h2>
-          <p class="text-xs text-slate-400 mt-0.5">Hỗ trợ dán 1 hoặc nhiều link (mỗi dòng 1 link). Hệ thống tự tải, nghe bóc thoại, dịch viral, lồng tiếng OmniVoice &amp; che sub cũ.</p>
-        </div>
-
-        <div>
-          <label class="block text-xs font-semibold text-slate-300 mb-1.5">Danh sách Link Video nguồn (mỗi dòng 1 link):</label>
-          <textarea v-model="reup.urlsText" rows="4"
-            placeholder="https://www.tiktok.com/@.../video/...&#10;https://www.youtube.com/shorts/..."
-            class="w-full glass-input rounded-xl px-3.5 py-2.5 text-xs font-mono text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-amber-500/50"></textarea>
-        </div>
-
-        <div class="grid grid-cols-2 gap-3">
-          <div>
-            <label class="block text-[11px] font-semibold text-slate-400 mb-1">Giọng đọc AI (CapCut / VieNeu / Edge)</label>
-            <div class="flex items-center gap-1.5">
-              <select v-model="reup.voice" class="flex-1 glass-input rounded-xl px-3 py-2 text-xs text-slate-100">
-                <optgroup label="🎙️ CapCut TTS (Khuyên dùng - Nhanh)">
-                  <option value="capcut:BV075_streaming">🎙️ [CapCut] Thanh Niên Tự Tin (Review Phim)</option>
-                  <option value="capcut:BV074_streaming">🎙️ [CapCut] Cô Gái Hoạt Ngôn (Thịnh hành)</option>
-                  <option value="capcut:multi_female_richgirl_uranus_bigtts">🎙️ [CapCut] Nữ Review Phim Hot</option>
-                  <option value="capcut:multi_male_felipe_uranus_bigtts">🎙️ [CapCut] Giọng Nam Trầm</option>
-                  <option value="capcut:BV421_vivn_streaming">🎙️ [CapCut] Nhỏ Ngọt Ngào</option>
-                  <option value="capcut:multi_female_yangguangnv_uranus_bigtts">🎙️ [CapCut] Nữ Ban Mai</option>
-                  <option value="capcut:BV074_streaming_dsp">🎙️ [CapCut] Giọng Bé Đáng Yêu</option>
-                  <option value="capcut:BV562_streaming">🎙️ [CapCut] Nữ Mai Trầm Ấm</option>
-                  <option value="capcut:multi_female_quanweinv_uranus_bigtts">🎙️ [CapCut] Nữ Bản Tin 1</option>
-                  <option value="capcut:BV075_streaming_demon_dsp">🎙️ [CapCut] Kenny Đại Đế (Biến giọng)</option>
-                </optgroup>
-                <optgroup label="🧠 VieNeu-TTS (Local / Voice Cloning)">
-                  <option value="vieneu:default">🧠 [VieNeu] Mặc định tiếng Việt</option>
-                  <option value="vieneu:thanh_nien">🧠 [VieNeu] Clone Thanh Niên Tự Tin</option>
-                  <option value="vieneu:hoat_ngon">🧠 [VieNeu] Clone Cô Gái Hoạt Ngôn</option>
-                </optgroup>
-                <optgroup label="🔊 Edge-TTS (Microsoft Neural)">
-                  <option value="vi-VN-NamMinhNeural">🔊 [Edge-TTS] Nam Minh (VN)</option>
-                  <option value="vi-VN-HoaiMyNeural">🔊 [Edge-TTS] Hoài Mỹ (VN)</option>
-                </optgroup>
-                <optgroup label="🎭 Giọng Studio (Tương thích cũ)">
-                  <option value="nam_hai">🔥 Nam Hài Hước</option>
-                  <option value="nu_cakhia">🌸 Nữ Cà Khịa</option>
-                  <option value="nam_tram_hai">🎙️ Nam Trầm Hài</option>
-                  <option value="nu_nhinhanh">✨ Nữ Nhí Nhảnh</option>
-                  <option value="nam_minh">🇻🇳 Nam Minh Chuẩn</option>
-                  <option value="hoai_my">🌸 Hoài My Chuẩn</option>
-                </optgroup>
-              </select>
-              <button type="button" @click="previewVoice(reup.voice, '+15%', 'reup')"
-                title="Nghe thử giọng Reup"
-                class="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-amber-600/80 border border-slate-700 text-xs text-slate-200 transition shrink-0 cursor-pointer flex items-center gap-1">
-                <i :class="previewingVoiceKey === 'reup' ? 'fa-solid fa-spinner fa-spin text-amber-400' : 'fa-solid fa-volume-high text-amber-400'"></i>
-                <span class="hidden sm:inline">Thử</span>
-              </button>
-            </div>
-          </div>
-          <div>
-            <label class="block text-[11px] font-semibold text-slate-400 mb-1">Phong cách dịch / viết lại</label>
-            <select v-model="reup.translationMode" class="w-full glass-input rounded-xl px-3 py-2 text-xs text-slate-100">
-              <option value="review_phim">🎬 Review Phim / Kể chuyện cuốn</option>
-              <option value="viral">🔥 Viral / Bắt trend VN</option>
-              <option value="natural">💬 Tự nhiên kể chuyện</option>
-              <option value="literal">📖 Sát nghĩa gốc</option>
-            </select>
-          </div>
-          <div>
-            <label class="block text-[11px] font-semibold text-slate-400 mb-1">Khung hình 9:16 (1080x1920)</label>
-            <select v-model="reup.frameMode" class="w-full glass-input rounded-xl px-3 py-2 text-xs text-slate-100">
-              <option value="blur_bg">🌫️ Nền mờ giữ đủ khung</option>
-              <option value="fill_crop">📐 Crop đầy màn hình 9:16</option>
-              <option value="ratio_4x5">🖼️ Tỷ lệ 4:5 (1080x1350 Reels/Feed)</option>
-            </select>
-          </div>
-          <div>
-            <label class="block text-[11px] font-semibold text-slate-400 mb-1">Âm lượng tiếng video gốc</label>
-            <select v-model.number="reup.originalVolume" class="w-full glass-input rounded-xl px-3 py-2 text-xs text-slate-100">
-              <option :value="0.0">🔇 0% (Tắt hẳn chống bản quyền)</option>
-              <option :value="0.15">🔉 15% (Giữ tiếng nền nhẹ)</option>
-              <option :value="0.3">🔊 30% (Tiếng nền rõ)</option>
-            </select>
-          </div>
-          <div class="col-span-2">
-            <label class="block text-[11px] font-semibold text-slate-400 mb-1">Nhạc nền Reup (Auto Ducking khi đọc)</label>
-            <select v-model="reup.bgmChoice" class="w-full glass-input rounded-xl px-3 py-2 text-xs text-slate-100">
-              <option v-for="b in bgmList" :key="b.id" :value="b.id">{{ b.name }}</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
-          <label class="flex items-center gap-2 p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs text-slate-200 cursor-pointer">
-            <input type="checkbox" v-model="reup.maskOldSub" class="accent-rose-500">
-            <span>Che sub cũ (Blur)</span>
-          </label>
-          <label class="flex items-center gap-2 p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs text-slate-200 cursor-pointer">
-            <input type="checkbox" v-model="reup.antiReup" class="accent-amber-500">
-            <span>Anti-Reup (Crop/Màu)</span>
-          </label>
-          <label class="flex items-center gap-2 p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs text-slate-200 cursor-pointer">
-            <input type="checkbox" v-model="reup.mirrorVideo" class="accent-indigo-500">
-            <span>Lật gương (Mirror)</span>
-          </label>
-        </div>
-
-        <div>
-          <label class="block text-[11px] font-semibold text-slate-400 mb-1">Ghi chú thêm cho AI viết lại lời thoại (tuỳ chọn):</label>
-          <input v-model="reup.customPrompt" type="text" placeholder="Ví dụ: Giọng kể trinh thám giật gân, xưng hô 'mình - các bạn'..."
-            class="w-full glass-input rounded-xl px-3.5 py-2 text-xs text-slate-100 placeholder-slate-500">
-        </div>
-
-        <div class="pt-1">
-          <button type="button" @click="showReupSettings = !showReupSettings"
-            class="w-full py-2 px-3 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 text-xs font-semibold text-amber-300 flex items-center justify-between cursor-pointer transition">
-            <span><i class="fa-solid fa-sliders mr-1.5"></i>⚙️ Bộ Cài Đặt Reup Độc Lập (TTS / Sub / BGM / Meme / CTA)</span>
-            <i :class="showReupSettings ? 'fa-solid fa-chevron-up' : 'fa-solid fa-chevron-down'"></i>
-          </button>
-
-          <div v-if="showReupSettings" class="mt-2 p-3.5 rounded-xl bg-slate-950/90 border border-amber-500/30 space-y-3 text-xs">
-            <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-              <div>
-                <label class="block text-[10px] text-slate-400 mb-1">Tốc độ đọc mặc định</label>
-                <input v-model="reupSettings.rate" type="text" placeholder="+15%" class="w-full glass-input rounded-lg px-2.5 py-1.5 text-xs">
-              </div>
-              <div>
-                <label class="block text-[10px] text-slate-400 mb-1">Kiểu che sub cũ</label>
-                <select v-model="reupSettings.subtitle_cover_mode" class="w-full glass-input rounded-lg px-2 py-1.5 text-xs">
-                  <option value="blur_band">Làm mờ (Blur Band)</option>
-                  <option value="solid_box">Hộp đen (Solid Box)</option>
-                  <option value="none">Không che</option>
-                </select>
-              </div>
-              <div>
-                <label class="block text-[10px] text-slate-400 mb-1">Vị trí che Y (0-0.9)</label>
-                <input v-model.number="reupSettings.mask_y_percent" type="number" step="0.02" min="0" max="0.9" class="w-full glass-input rounded-lg px-2.5 py-1.5 text-xs">
-              </div>
-              <div>
-                <label class="block text-[10px] text-slate-400 mb-1">Âm lượng TTS</label>
-                <input v-model.number="reupSettings.tts_volume" type="number" step="0.1" min="0.2" max="2.0" class="w-full glass-input rounded-lg px-2.5 py-1.5 text-xs">
-              </div>
-              <div>
-                <label class="block text-[10px] text-slate-400 mb-1">Âm lượng Nhạc nền (BGM)</label>
-                <input v-model.number="reupSettings.bgm_volume" type="number" step="0.05" min="0" max="1.0" class="w-full glass-input rounded-lg px-2.5 py-1.5 text-xs">
-              </div>
-              <div>
-                <label class="block text-[10px] text-slate-400 mb-1">Cỡ chữ Sub mới (px)</label>
-                <input v-model.number="reupSettings.subtitle_font_size" type="number" step="2" min="28" max="96" class="w-full glass-input rounded-lg px-2.5 py-1.5 text-xs">
-              </div>
-              <div>
-                <label class="block text-[10px] text-slate-400 mb-1">Vị trí Sub mới Y (0-0.95)</label>
-                <input v-model.number="reupSettings.subtitle_y_percent" type="number" step="0.02" min="0.1" max="0.95" class="w-full glass-input rounded-lg px-2.5 py-1.5 text-xs">
-              </div>
-              <div>
-                <label class="block text-[10px] text-slate-400 mb-1">Zoom chống bản quyền (%)</label>
-                <input v-model.number="reupSettings.zoom_percent" type="number" step="1" min="100" max="120" class="w-full glass-input rounded-lg px-2.5 py-1.5 text-xs">
-              </div>
-              <div>
-                <label class="block text-[10px] text-slate-400 mb-1">Âm lượng Meme</label>
-                <input v-model.number="reupSettings.meme_volume" type="number" step="0.05" min="0" max="1.5" class="w-full glass-input rounded-lg px-2.5 py-1.5 text-xs">
-              </div>
-            </div>
-
-            <div class="flex flex-wrap gap-3 pt-1">
-              <label class="flex items-center gap-1.5 cursor-pointer text-slate-200">
-                <input type="checkbox" v-model="reupSettings.auto_fit_speed" class="accent-amber-500">
-                <span>Tự khớp tốc độ TTS theo câu gốc</span>
-              </label>
-              <label class="flex items-center gap-1.5 cursor-pointer text-slate-200">
-                <input type="checkbox" v-model="reupSettings.subtitles_enabled" class="accent-amber-500">
-                <span>Đè phụ đề mới (ASS)</span>
-              </label>
-              <label class="flex items-center gap-1.5 cursor-pointer text-slate-200">
-                <input type="checkbox" v-model="reupSettings.enable_meme_inserts" class="accent-rose-500">
-                <span>Chèn Meme có âm thanh</span>
-              </label>
-              <label class="flex items-center gap-1.5 cursor-pointer text-slate-200">
-                <input type="checkbox" v-model="reupSettings.enable_voice_cta" class="accent-emerald-500">
-                <span>Voice CTA cuối video</span>
-              </label>
-            </div>
-
-            <div v-if="reupSettings.enable_meme_inserts" class="grid grid-cols-2 gap-2 pt-1 border-t border-slate-800/80">
-              <div>
-                <label class="block text-[10px] text-slate-400 mb-1">Chế độ chèn Meme</label>
-                <select v-model="reupSettings.meme_mode" class="w-full glass-input rounded-lg px-2 py-1.5 text-xs">
-                  <option value="auto">Tự động chọn theo nhịp video</option>
-                  <option value="manual">Chọn tay (dùng meme bên dưới)</option>
-                </select>
-              </div>
-              <div>
-                <label class="block text-[10px] text-slate-400 mb-1">Vị trí Meme</label>
-                <select v-model="reupSettings.meme_position" class="w-full glass-input rounded-lg px-2 py-1.5 text-xs">
-                  <option value="bottom_center">Giữa dưới</option>
-                  <option value="top_right">Góc trên phải</option>
-                  <option value="center">Chính giữa</option>
-                </select>
-              </div>
-              <div v-if="reupSettings.meme_mode === 'manual'" class="col-span-2 flex items-center gap-2">
-                <select v-model="manualMemeDraft.meme_file" class="flex-1 glass-input rounded-lg px-2 py-1.5 text-xs">
-                  <option value="">-- Chọn Meme có tiếng --</option>
-                  <option v-for="m in reupMemesCatalog" :key="m.id" :value="m.filename">{{ m.filename }} {{ m.has_audio ? '🔊' : '🔇' }}</option>
-                </select>
-                <input v-model.number="manualMemeDraft.time_sec" type="number" step="0.5" min="0" placeholder="Giây" class="w-20 glass-input rounded-lg px-2 py-1.5 text-xs">
-                <button type="button" @click="addManualReupMeme()" class="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer">+ Thêm</button>
-              </div>
-              <div v-if="reupSettings.meme_mode === 'manual' && reupSettings.manual_memes && reupSettings.manual_memes.length" class="col-span-2 flex flex-wrap gap-1.5">
-                <span v-for="(mm, mIdx) in reupSettings.manual_memes" :key="mIdx" class="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[11px] flex items-center gap-1.5">
-                  {{ mm.meme_file }} @ {{ mm.time_sec }}s
-                  <button type="button" @click="reupSettings.manual_memes.splice(mIdx, 1)" class="text-rose-400 hover:text-rose-300 cursor-pointer">&times;</button>
-                </span>
-              </div>
-            </div>
-
-            <div class="flex justify-end pt-1">
-              <button type="button" @click="saveReupSettings()" class="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold cursor-pointer">
-                💾 Lưu Bộ Cài Đặt Reup
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <button @click="startReupPipeline()" :disabled="pipelineState.is_running"
-          class="w-full py-3 rounded-xl text-sm font-bold bg-gradient-to-r from-rose-600 via-amber-600 to-orange-600 hover:brightness-110 text-white shadow-xl shadow-rose-600/30 transition flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer">
-          <i :class="pipelineState.is_running ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-wand-magic-sparkles'"></i>
-          <span>{{ pipelineState.is_running ? '⏳ Đang chạy quy trình Reup...' : '🚀 BẮT ĐẦU REUP & DỰNG VIDEO' }}</span>
-        </button>
-        <button type="button" @click="createReupEditorJob()"
-          class="w-full py-2.5 rounded-xl text-xs font-bold datta-btn-purple hover:brightness-105 transition flex items-center justify-center gap-2 cursor-pointer">
-          <i class="fa-solid fa-scissors"></i>
-          <span>✂️ TẠO JOB &amp; DỪNG ĐỂ BIÊN TẬP TỪNG CÂU (CHUẨN REUP-DAT)</span>
-        </button>
-
-        <div v-if="reup.lastResults.length > 0" class="p-3 rounded-xl bg-emerald-950/40 border border-emerald-500/30 space-y-2">
-          <div class="text-xs font-bold text-emerald-300">Video Reup vừa hoàn thành:</div>
-          <div v-for="r in reup.lastResults" :key="r.video_filename" class="flex items-center justify-between gap-2 text-xs text-slate-200">
-            <span class="truncate">{{ r.video_title || r.video_filename }}</span>
-            <div class="flex items-center gap-2 shrink-0">
-              <a :href="'/api/video/' + encodeURIComponent(r.video_filename)" target="_blank" class="text-emerald-400 hover:underline">Mở video</a>
-              <a href="http://localhost:5173/create" target="_blank" rel="noreferrer" class="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white font-semibold text-[11px]">🚀 Đăng AutoPub</a>
+            <div class="flex items-center justify-end gap-1.5 pt-1 border-t border-slate-200/60">
+              <button type="button" @click="updateCreatorVideoRights(v.video_key, 'approved')" class="px-2 py-1 rounded border text-[11px] cursor-pointer">Duyệt</button>
+              <button type="button" @click="reupHubInput = v.video_url; syncReupHubInput(); createReupEditorJob();" class="px-2.5 py-1 rounded datta-btn-purple text-[11px] cursor-pointer">Biên tập</button>
+              <button type="button" @click="runSingleCreatorVideo(v)" class="px-2.5 py-1 rounded datta-btn-teal text-[11px] cursor-pointer">Reup</button>
             </div>
           </div>
         </div>
@@ -5777,6 +5318,11 @@ HTML_TEMPLATE = """
           reupJobs: [],
           selectedReupJob: null,
           reupPreviewBust: Date.now(),
+          showMarketTechTools: false,
+          reupHubInput: '',
+          sharedReupCookiesText: '',
+          showReupCookieBox: false,
+          showReupAdvanced: false,
           topicInput: '',
           storyModeInput: 'auto',
           reup: {
@@ -6084,6 +5630,21 @@ HTML_TEMPLATE = """
         }
       },
       computed: {
+        reupHubDetected() {
+          const raw = (this.reupHubInput || '').trim();
+          const sep = String.fromCharCode(10);
+          const lines = raw.split(sep).map(s => s.trim()).filter(Boolean);
+          if (!lines.length) return { mode: 'keyword', count: 0, badge: '💡 Sẵn sàng nhận Link hoặc Từ khóa' };
+          const first = lines[0];
+          const isUrl = first.startsWith('http://') || first.startsWith('https://');
+          if (lines.length === 1 && isUrl && this._isCreatorProfileUrl(first)) {
+            return { mode: 'profile', count: 1, badge: '👤 Phát hiện: Profile Creator (Douyin/Bilibili)' };
+          }
+          if (lines.some(u => u.startsWith('http://') || u.startsWith('https://'))) {
+            return { mode: 'videos', count: lines.length, badge: '🎬 Phát hiện: ' + lines.length + ' Link Video' };
+          }
+          return { mode: 'keyword', count: lines.length, badge: '🔎 Phát hiện: Từ khóa tìm kiếm' };
+        },
         pageMeta() {
           const map = {
             dashboard: { group: 'Tổng Quan', title: 'Dashboard' },
@@ -8887,6 +8448,21 @@ HTML_TEMPLATE = """
             this.reup.urlsText = existing.join(sep);
             this.notify('➕ Đã thêm link vào hàng đợi Reup!', 'success');
           }
+        },
+        syncReupHubInput() {
+          const raw = (this.reupHubInput || '').trim();
+          this.reup.urlsText = raw;
+          this.reup.crawlQuery = raw;
+          const sep = String.fromCharCode(10);
+          const first = (raw.split(sep)[0] || '').trim();
+          if (first && this._isCreatorProfileUrl(first)) {
+            this.creatorCrawler.form.profileUrl = first;
+            this.onCreatorProfileInputChange();
+          }
+        },
+        syncSharedCookieText() {
+          this.creatorCrawler.form.cookiesText = this.sharedReupCookiesText;
+          this.reup.customCookiesText = this.sharedReupCookiesText;
         },
         toggleUiTheme() {
           this.uiDarkMode = !this.uiDarkMode;

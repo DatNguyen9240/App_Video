@@ -255,7 +255,7 @@ class TestReupPipeline(unittest.TestCase):
                     self.assertFalse(del_res["has_cookies"])
 
         html = app_ui.app.test_client().get("/").get_data(as_text=True)
-        for token in ("reup.customCookiesText", "saveReupCookies", "Nhập Cookie trực tiếp", "/api/reup/cookies"):
+        for token in ("sharedReupCookiesText", "saveReupCookies", "Cookie nền tảng", "/api/reup/cookies"):
             self.assertIn(token, html)
 
 

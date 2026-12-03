@@ -20,22 +20,20 @@ def test_tab2_clean_separation_and_minimal_cookie_ui():
     app_ui.app.config["TESTING"] = True
     html = app_ui.app.test_client().get("/").get_data(as_text=True)
 
-    # Area A present & intact
-    assert "Khu vực A — Creator Crawler &amp; Kho Video Reup" in html
-    assert "creatorCrawler.form.cookiesText" in html
+    # Unified Smart Reup Hub (replaces duplicated Area A + Area B + Panel 3)
+    assert "Smart Reup Hub" in html
+    assert "reupHubInput" in html
+    assert "reupHubDetected" in html
+    assert "sharedReupCookiesText" in html
     assert "startCreatorCookieCrawl" in html
-    assert "createCreatorCrawlRequest" in html
-
-    # Area B present & focused on TikTok / YouTube / Facebook
-    assert "Khu vực B — Multi-platform Video Downloader (TikTok / YouTube / Facebook)" in html
-    assert "Crawl &amp; Kiểm Tra Link" in html
-    assert "reup.customCookiesText" in html
+    assert "createReupEditorJob" in html
     assert "saveReupCookies" in html
-    assert "Lưu và sử dụng" in html
     assert "_isCreatorProfileUrl" in html
-    assert "Khu vực A — Creator Crawler" in html
+    assert "Kho Video Creator" in html
 
-    # Removed redundant UI elements in Area B
+    # Removed redundant UI elements & duplicated cookie/URL boxes
+    assert "Khu vực A — Creator Crawler &amp;" not in html
+    assert "Khu vực B — Multi-platform" not in html
     assert "Xóa cookie đã lưu" not in html
     assert 'v-model="reup.crawlPlatform"' not in html
     assert 'v-model="reup.browserCookies"' not in html
