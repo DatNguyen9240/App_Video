@@ -46,6 +46,12 @@ assets/satisfying/**/*.avi
 assets/documentary/**/*.mp4
 !assets/documentary/**/.gitkeep
 
+# Video meme tải từ Google Drive (đồng bộ qua src/meme_drive_sync.py)
+assets/memes_video/*.mp4
+assets/memes_video/*.mov
+assets/memes_video/*.webm
+assets/memes_video/*.part
+
 # Thư mục xuất file sản phẩm (video render, audio tạm, ảnh card tạm)
 output/*
 !output/.gitkeep

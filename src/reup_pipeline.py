@@ -1282,13 +1282,24 @@ def resolve_reup_memes(
 
     dur = max(float(duration_sec or 0.0), (segments[-1]["end_ms"] / 1000.0) if segments else 12.0)
     slots = [dur * 0.25, dur * 0.55, dur * 0.80] if dur >= 18 else [dur * 0.45]
-    used: set[str] = set()
-    for slot in slots:
-        entry = meme_sound_manager.pick_meme_with_audio("funny", used_ids=used, require_audio=True)
+    ai_segs: List[Dict[str, str]] = []
+    for idx_s, slot in enumerate(slots):
+        slot_ms = int(slot * 1000)
+        seg_text = ""
+        for seg in segments or []:
+            if int(seg.get("start_ms") or 0) <= slot_ms <= int(seg.get("end_ms") or 0):
+                seg_text = str(seg.get("vi") or seg.get("text") or "")
+                break
+        if not seg_text and segments:
+            seg_text = str(segments[min(idx_s, len(segments) - 1)].get("vi") or "")
+        ai_segs.append({"key": f"slot_{idx_s}", "text": seg_text, "emotion": "funny"})
+
+    ai_picked = meme_sound_manager.pick_memes_for_script_ai(ai_segs, require_audio=True)
+    for idx_s, slot in enumerate(slots):
+        entry = ai_picked.get(f"slot_{idx_s}")
         if not entry:
-            break
-        used.add(entry["id"])
-        resolved.append({**entry, "time_sec": round(slot, 2), "duration_sec": 2.2, "position": pos})
+            continue
+        resolved.append({**entry, "time_sec": round(slot, 2), "duration_sec": 2.4, "position": pos})
     return resolved
 
 

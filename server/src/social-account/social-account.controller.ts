@@ -58,7 +58,7 @@ export class SocialAccountController {
     @Query('state') state: string,
     @Res() res: Response,
   ) {
-    const frontendUrl = this.configService.get<string>('FRONTEND_URL', 'http://localhost:5173');
+    const frontendUrl = this.configService.get<string>('FRONTEND_URL', 'http://localhost:5000');
     try {
       await this.socialAccountService.handleFacebookCallback(code, state);
       return res.redirect(`${frontendUrl}/accounts?status=success&platform=facebook`);
@@ -95,7 +95,7 @@ export class SocialAccountController {
     @Query('state') state: string,
     @Res() res: Response,
   ) {
-    const frontendUrl = this.configService.get<string>('FRONTEND_URL', 'http://localhost:5173');
+    const frontendUrl = this.configService.get<string>('FRONTEND_URL', 'http://localhost:5000');
     try {
       await this.socialAccountService.handleYouTubeCallback(code, state);
       return res.redirect(`${frontendUrl}/accounts?status=success&platform=youtube`);
@@ -122,7 +122,7 @@ export class SocialAccountController {
     @Query('state') state: string,
     @Res() res: Response,
   ) {
-    const frontendUrl = this.configService.get<string>('FRONTEND_URL', 'http://localhost:5173');
+    const frontendUrl = this.configService.get<string>('FRONTEND_URL', 'http://localhost:5000');
     try {
       await this.socialAccountService.handleThreadsCallback(code, state);
       return res.redirect(`${frontendUrl}/accounts?status=success&platform=threads`);
@@ -159,7 +159,7 @@ export class SocialAccountController {
     @Query('state') state: string,
     @Res() res: Response,
   ) {
-    const frontendUrl = this.configService.get<string>('FRONTEND_URL', 'http://localhost:5173');
+    const frontendUrl = this.configService.get<string>('FRONTEND_URL', 'http://localhost:5000');
     try {
       await this.socialAccountService.handleTikTokCallback(code, state);
       return res.redirect(`${frontendUrl}/accounts?status=success&platform=tiktok`);

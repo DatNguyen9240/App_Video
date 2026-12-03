@@ -478,9 +478,25 @@ def build_mixed_audio_with_sfx(audio_sequence: list[str], output_path: str, bg_m
         voice_sfx_merged
     )
 
-    # Chèn hiệu ứng âm thanh chuyển cảnh Foley (Whoosh, Pop, Camera shutter) đồng bộ với visual animation
+    # Chèn hiệu ứng âm thanh chuyển cảnh Foley (Whoosh, Pop, Camera shutter) & âm thanh Video Meme
     if overlay_sfx:
-        valid_overlays = [item for item in overlay_sfx if item.get("file") and os.path.exists(item["file"])]
+        def _has_audio_track(fpath: str) -> bool:
+            low = fpath.lower()
+            if low.endswith((".mp3", ".wav", ".m4a", ".aac", ".ogg")):
+                return True
+            try:
+                p = subprocess.run(
+                    ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_type", "-of", "csv=p=0", fpath],
+                    capture_output=True, text=True, timeout=6
+                )
+                return bool((p.stdout or "").strip())
+            except Exception:
+                return True
+
+        valid_overlays = [
+            item for item in overlay_sfx
+            if item.get("file") and os.path.exists(item["file"]) and _has_audio_track(item["file"])
+        ]
         if valid_overlays:
             foley_cmd = [exe, "-y", "-i", voice_sfx_merged]
             foley_filters = []
@@ -488,7 +504,13 @@ def build_mixed_audio_with_sfx(audio_sequence: list[str], output_path: str, bg_m
                 foley_cmd.extend(["-i", item["file"]])
                 delay_ms = max(0, int(item.get("time", 0.0) * 1000))
                 vol = item.get("vol", 0.35)
-                foley_filters.append(f"[{j+1}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume={vol},adelay={delay_ms}|{delay_ms}[ov{j}]")
+                max_dur = item.get("max_dur")
+                trim_chain = ""
+                if max_dur and float(max_dur) > 0.25:
+                    md = float(max_dur)
+                    fade_st = max(0.05, md - 0.15)
+                    trim_chain = f"atrim=0:{md:.2f},asetpts=PTS-STARTPTS,afade=t=out:st={fade_st:.2f}:d=0.15,"
+                foley_filters.append(f"[{j+1}:a]{trim_chain}aformat=sample_rates=44100:channel_layouts=stereo,volume={vol},adelay={delay_ms}|{delay_ms}[ov{j}]")
             ov_streams = "".join(f"[ov{j}]" for j in range(len(valid_overlays)))
             # QUAN TRỌNG: normalize=0 giữ nguyên 100% âm lượng giọng đọc, kèm alimiter ngăn ngừa triệt để méo rè/clipping
             foley_filters.append(f"[0:a]{ov_streams}amix=inputs={1+len(valid_overlays)}:duration=first:dropout_transition=0:normalize=0,alimiter=limit=-1.0dB:attack=5:release=50[v_foley]")

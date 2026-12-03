@@ -1,0 +1,925 @@
+/**
+ * AutoPub Unified Vue 3 Mixin (Migrated 100% from client/ port 5173 into Video Studio port 5000)
+ * Covers: Overview, Create Post (4-platform Live Preview + Studio Picker), Connected Accounts
+ * (OAuth + Manual Token), Content Library, Media Library, Publishing Calendar, Publishing Queue,
+ * Publishing History, Settings (OAuth DB + .env + Docs), and Workspace Auth (Login/Register/Demo).
+ */
+(function () {
+  const DEMO_USER_ID = 'demo-user-id-00000000-0000-0000';
+
+  function readStoredUser() {
+    try {
+      const raw = localStorage.getItem('autopub_user');
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  window.AutopubMixin = {
+    data() {
+      return {
+        autopub: {
+          subtab: 'accounts',
+          online: false,
+          dbReady: false,
+          healthError: '',
+          apiUrl: 'http://127.0.0.1:3000/api',
+          loading: false,
+
+          // Auth
+          token: (typeof localStorage !== 'undefined' && localStorage.getItem('autopub_token')) || '',
+          user: typeof localStorage !== 'undefined' ? readStoredUser() : null,
+          authModalOpen: false,
+          authMode: 'login',
+          authForm: { email: '', password: '', name: '' },
+          authError: '',
+          authLoading: false,
+
+          // OAuth callback banner
+          oauthBanner: null, // { type: 'success'|'error', title: '', message: '' }
+
+          // Overview
+          overview: {
+            connectedAccounts: { total: 0, facebook: 0, youtube: 0, threads: 0, tiktok: 0 },
+            publishing: { totalPublished: 0, scheduled: 0, failed: 0 }
+          },
+          recentActivity: [],
+          upcomingQueue: [],
+
+          // Accounts
+          accounts: [],
+          refreshingAccountId: '',
+          connectModal: {
+            open: false,
+            platform: '',
+            token: '',
+            busy: false
+          },
+
+          // Create Post
+          createForm: {
+            selectedPlatforms: ['FACEBOOK', 'YOUTUBE'],
+            selectedAccountIds: [],
+            title: '',
+            caption: '',
+            description: '',
+            hashtags: '#video #trending #shorts',
+            syncDescriptionWithCaption: true,
+            isScheduled: false,
+            scheduledAt: '',
+            uploadedMedia: [], // [{ id, originalName, mimeType, fileSize, url, thumbnailUrl, isPendingImport }]
+            previewTab: 'FACEBOOK',
+            importingFileName: '',
+            uploading: false,
+            submitting: false
+          },
+          studioVideos: [],
+          studioLoading: false,
+          studioModalOpen: false,
+          studioModalContext: 'create', // 'create' | 'media'
+          studioFilterTab: 'UNPUBLISHED', // 'UNPUBLISHED' | 'PUBLISHED' | 'ALL'
+          hasAutoLoadedStudio: false,
+
+          // Content Library
+          contents: [],
+          contentStatusFilter: '',
+          publishingContentId: '',
+
+          // Media Library
+          mediaItems: [],
+          mediaUploading: false,
+
+          // Publishing Queue & Calendar & History
+          queueTasks: [],
+          calendarTasks: [],
+          historyTasks: [],
+          historyFilters: { platform: '', status: '' },
+          retryingTaskId: '',
+          cancellingTaskId: '',
+          rescheduleModal: {
+            open: false,
+            task: null,
+            scheduledAt: '',
+            busy: false
+          },
+
+          // Settings
+          platformConfigs: [],
+          configDrafts: {}, // { FACEBOOK: { appId, appSecret, redirectUri }, ... }
+          savingConfigPlatform: '',
+          savedConfigPlatform: '',
+
+          // Backward-compat quick form (kept harmless if anything references it)
+          publishForm: { relVideo: '', title: '', caption: '', scheduledAt: '', accountIds: [] }
+        }
+      };
+    },
+
+    computed: {
+      apFilteredStudioVideos() {
+        const list = this.autopub.studioVideos || [];
+        if (this.autopub.studioFilterTab === 'UNPUBLISHED') return list.filter(v => !v.isPublished);
+        if (this.autopub.studioFilterTab === 'PUBLISHED') return list.filter(v => v.isPublished);
+        return list;
+      },
+      apStudioCounts() {
+        const list = this.autopub.studioVideos || [];
+        const pub = list.filter(v => v.isPublished).length;
+        return { total: list.length, published: pub, unpublished: list.length - pub };
+      },
+      apAvailableTargetAccounts() {
+        const plats = this.autopub.createForm.selectedPlatforms || [];
+        return (this.autopub.accounts || []).filter(a => plats.includes(a.platform));
+      },
+      apCalendarGroups() {
+        const groups = {};
+        const list = (this.autopub.calendarTasks || [])
+          .filter(t => t.scheduledAt)
+          .slice()
+          .sort((a, b) => new Date(a.scheduledAt) - new Date(b.scheduledAt));
+        for (const t of list) {
+          const d = new Date(t.scheduledAt);
+          if (Number.isNaN(d.getTime())) continue;
+          const y = d.getFullYear();
+          const m = String(d.getMonth() + 1).padStart(2, '0');
+          const day = String(d.getDate()).padStart(2, '0');
+          const key = `${y}-${m}-${day}`;
+          if (!groups[key]) groups[key] = [];
+          groups[key].push(t);
+        }
+        return Object.keys(groups).sort().map(key => ({
+          dateKey: key,
+          label: new Date(key + 'T00:00:00').toLocaleDateString('vi-VN', {
+            weekday: 'long', year: 'numeric', month: 'short', day: 'numeric'
+          }),
+          tasks: groups[key]
+        }));
+      },
+      apValidCreateMedia() {
+        return (this.autopub.createForm.uploadedMedia || []).filter(m => m && m.id && !m.isPendingImport);
+      }
+    },
+
+    methods: {
+      async apFetch(path, options = {}) {
+        const cleanPath = String(path || '').replace(/^\/+/, '');
+        const url = `/api/autopub/proxy/${cleanPath}`;
+        const headers = Object.assign({}, options.headers || {});
+        headers['x-user-id'] = DEMO_USER_ID;
+        if (this.autopub.token) {
+          headers['Authorization'] = `Bearer ${this.autopub.token}`;
+        }
+        if (!(options.body instanceof FormData) && options.body && !headers['Content-Type']) {
+          headers['Content-Type'] = 'application/json';
+        }
+        const res = await fetch(url, { ...options, headers });
+        const text = await res.text();
+        let data = null;
+        try {
+          data = text ? JSON.parse(text) : null;
+        } catch (e) {
+          data = { message: text };
+        }
+        if (!res.ok) {
+          const msg = (data && (data.message || data.error)) || `HTTP ${res.status}`;
+          throw new Error(Array.isArray(msg) ? msg.join(', ') : String(msg));
+        }
+        return data;
+      },
+
+      apPlatformMeta(platform) {
+        const p = String(platform || '').toUpperCase();
+        if (p === 'FACEBOOK') return { label: 'Facebook', short: 'FB', icon: 'f', bg: 'bg-[#1877F2] text-white', badge: 'bg-blue-500/15 text-blue-600' };
+        if (p === 'YOUTUBE') return { label: 'YouTube', short: 'YT', icon: '▶', bg: 'bg-[#FF0000] text-white', badge: 'bg-red-500/15 text-red-600' };
+        if (p === 'THREADS') return { label: 'Threads', short: 'TH', icon: '@', bg: 'bg-slate-900 text-white', badge: 'bg-slate-700/20 text-slate-500' };
+        if (p === 'TIKTOK') return { label: 'TikTok', short: 'TT', icon: '♪', bg: 'bg-black text-[#00f2fe]', badge: 'bg-pink-500/15 text-pink-600' };
+        return { label: p || 'Social', short: p.slice(0, 2) || '??', icon: '•', bg: 'bg-slate-600 text-white', badge: 'bg-slate-500/15 text-slate-500' };
+      },
+
+      apStatusBadge(status) {
+        const s = String(status || '').toUpperCase();
+        if (s === 'PUBLISHED' || s === 'CONNECTED') return 'bg-emerald-500/15 text-emerald-600 border border-emerald-500/30';
+        if (s === 'SCHEDULED' || s === 'PENDING') return 'bg-amber-500/15 text-amber-600 border border-amber-500/30';
+        if (s === 'PARTIALLY_PUBLISHED' || s === 'PROCESSING') return 'bg-purple-500/15 text-purple-600 border border-purple-500/30';
+        if (s === 'FAILED' || s === 'EXPIRED' || s === 'REVOKED' || s === 'CANCELLED') return 'bg-rose-500/15 text-rose-600 border border-rose-500/30';
+        return 'bg-slate-500/15 text-slate-500 border border-slate-500/30';
+      },
+
+      apFormatDate(val) {
+        if (!val) return '—';
+        const d = new Date(val);
+        return Number.isNaN(d.getTime()) ? String(val) : d.toLocaleString('vi-VN');
+      },
+
+      initAutopubFromUrl() {
+        try {
+          const params = new URLSearchParams(window.location.search || '');
+          const tab = params.get('tab');
+          const subtab = params.get('subtab');
+          const status = params.get('status');
+          const platform = params.get('platform');
+          const message = params.get('message');
+          if (tab === 'autopub' || status) {
+            this.currentTab = 'autopub';
+            if (subtab) this.autopub.subtab = subtab;
+            else if (status) this.autopub.subtab = 'accounts';
+
+            if (status === 'success') {
+              this.autopub.oauthBanner = {
+                type: 'success',
+                title: 'Kết nối thành công',
+                message: `🎉 Kết nối ${platform || 'tài khoản'} thành công!`
+              };
+            } else if (status === 'error') {
+              this.autopub.oauthBanner = {
+                type: 'error',
+                title: 'Lỗi kết nối',
+                message: message
+                  ? decodeURIComponent(message)
+                  : `Kết nối ${platform || 'tài khoản'} thất bại. Vui lòng kiểm tra quyền hoặc cấu hình OAuth.`
+              };
+            }
+            if (window.history && window.history.replaceState) {
+              window.history.replaceState({}, document.title, window.location.pathname);
+            }
+            this.loadAutopubAll();
+          }
+        } catch (e) {}
+      },
+
+      async openAutopub(subtab = 'overview', prefillItem = null) {
+        this.currentTab = 'autopub';
+        this.autopub.subtab = subtab || 'overview';
+        await this.loadAutopubSubtab(this.autopub.subtab);
+        if (prefillItem && prefillItem.rel_video) {
+          this.autopub.subtab = 'create';
+          await this.loadAutopubStudioVideos();
+          const match = (this.autopub.studioVideos || []).find(v => v.fileName === prefillItem.rel_video);
+          if (match) {
+            await this.apSelectStudioVideo(match);
+          } else {
+            await this.apSelectStudioVideo({
+              fileName: prefillItem.rel_video,
+              fileSize: 0,
+              videoUrl: `/output-final/${prefillItem.rel_video}`,
+              thumbnailUrl: prefillItem.rel_thumbnail ? `/output-final/${prefillItem.rel_thumbnail}` : null,
+              caption: prefillItem.caption || ''
+            });
+          }
+        }
+      },
+
+      sendOutputToAutopub(item) {
+        this.openAutopub('create', item);
+      },
+
+      async checkAutopubHealth() {
+        try {
+          const r = await fetch('/api/autopub/health');
+          const d = await r.json();
+          this.autopub.online = Boolean(d.online);
+          this.autopub.dbReady = Boolean(d.db_ready);
+          this.autopub.healthError = d.error || '';
+          if (d.api_url) this.autopub.apiUrl = d.api_url;
+        } catch (e) {
+          this.autopub.online = false;
+          this.autopub.dbReady = false;
+        }
+      },
+
+      async loadAutopubAll() {
+        await this.checkAutopubHealth();
+        await this.loadAutopubSubtab(this.autopub.subtab || 'overview');
+      },
+
+      async switchAutopubSubtab(subtab) {
+        this.autopub.subtab = subtab;
+        await this.loadAutopubSubtab(subtab);
+      },
+
+      async loadAutopubSubtab(subtab) {
+        this.autopub.loading = true;
+        try {
+          await this.checkAutopubHealth();
+          if (!this.autopub.online || !this.autopub.dbReady) return;
+          if (subtab === 'overview') {
+            await Promise.all([
+              this.loadAutopubOverview(),
+              this.loadAutopubAccounts()
+            ]);
+          } else if (subtab === 'accounts') {
+            await this.loadAutopubAccounts();
+          } else if (subtab === 'create') {
+            await Promise.all([
+              this.loadAutopubAccounts(),
+              this.loadAutopubStudioVideos(true)
+            ]);
+          } else if (subtab === 'content') {
+            await this.loadAutopubContents();
+          } else if (subtab === 'media') {
+            await Promise.all([
+              this.loadAutopubMedia(),
+              this.loadAutopubStudioVideos(false)
+            ]);
+          } else if (subtab === 'calendar') {
+            await this.loadAutopubCalendar();
+          } else if (subtab === 'queue') {
+            await this.loadAutopubQueue();
+          } else if (subtab === 'history') {
+            await this.loadAutopubHistory();
+          } else if (subtab === 'settings') {
+            await this.loadAutopubSettings();
+          }
+        } catch (e) {
+          this.notify('Lỗi tải dữ liệu AutoPub: ' + e.message, 'error');
+        } finally {
+          this.autopub.loading = false;
+        }
+      },
+
+      // --- Overview ---
+      async loadAutopubOverview() {
+        const [ov, act, upc] = await Promise.all([
+          this.apFetch('/dashboard/overview'),
+          this.apFetch('/dashboard/recent-activity?limit=6'),
+          this.apFetch('/dashboard/upcoming-queue?limit=5')
+        ]);
+        if (ov) this.autopub.overview = ov;
+        this.autopub.recentActivity = Array.isArray(act) ? act : [];
+        this.autopub.upcomingQueue = Array.isArray(upc) ? upc : [];
+      },
+
+      // --- Auth ---
+      openAutopubAuthModal(mode = 'login') {
+        this.autopub.authMode = mode;
+        this.autopub.authError = '';
+        this.autopub.authModalOpen = true;
+      },
+
+      async submitAutopubAuth() {
+        const f = this.autopub.authForm;
+        this.autopub.authError = '';
+        this.autopub.authLoading = true;
+        try {
+          const endpoint = this.autopub.authMode === 'register' ? '/auth/register' : '/auth/login';
+          const payload = this.autopub.authMode === 'register'
+            ? { email: f.email.trim(), password: f.password, name: f.name.trim() || undefined }
+            : { email: f.email.trim(), password: f.password };
+          const res = await this.apFetch(endpoint, { method: 'POST', body: JSON.stringify(payload) });
+          if (res && res.accessToken) {
+            localStorage.setItem('autopub_token', res.accessToken);
+            localStorage.setItem('autopub_user', JSON.stringify(res.user || { email: f.email }));
+            this.autopub.token = res.accessToken;
+            this.autopub.user = res.user || { email: f.email };
+            this.autopub.authModalOpen = false;
+            this.notify('Đăng nhập AutoPub Workspace thành công!', 'success');
+            await this.loadAutopubAll();
+          }
+        } catch (e) {
+          this.autopub.authError = e.message || 'Xác thực thất bại';
+        } finally {
+          this.autopub.authLoading = false;
+        }
+      },
+
+      switchAutopubDemoMode() {
+        localStorage.removeItem('autopub_token');
+        localStorage.removeItem('autopub_user');
+        this.autopub.token = '';
+        this.autopub.user = null;
+        this.autopub.authModalOpen = false;
+        this.notify('Đang sử dụng Demo Workspace (không cần đăng nhập).', 'success');
+        this.loadAutopubAll();
+      },
+
+      // --- Accounts ---
+      async loadAutopubAccounts() {
+        const list = await this.apFetch('/social-accounts');
+        this.autopub.accounts = Array.isArray(list) ? list : (list?.accounts || list?.data || []);
+      },
+
+      async connectAutopubPlatform(platform) {
+        const plat = String(platform || '').toLowerCase();
+        if (plat === 'youtube') {
+          await this.apStartOAuthRedirect('youtube');
+          return;
+        }
+        this.autopub.connectModal = {
+          open: true,
+          platform: plat,
+          token: '',
+          busy: false
+        };
+      },
+
+      async apStartOAuthRedirect(platform) {
+        this.autopub.connectModal.busy = true;
+        try {
+          const data = await this.apFetch(`/social-accounts/${encodeURIComponent(platform)}/connect`);
+          const url = data?.url || data?.authUrl;
+          if (url) {
+            this.autopub.connectModal.open = false;
+            window.location.href = url;
+          } else {
+            this.notify(`Không lấy được link OAuth cho ${platform}.`, 'error');
+          }
+        } catch (e) {
+          this.autopub.oauthBanner = {
+            type: 'error',
+            title: `Không khởi tạo được OAuth ${platform.toUpperCase()}`,
+            message: e.message
+          };
+          this.notify(e.message, 'error');
+        } finally {
+          this.autopub.connectModal.busy = false;
+        }
+      },
+
+      async apSubmitManualToken() {
+        const plat = this.autopub.connectModal.platform;
+        const tok = (this.autopub.connectModal.token || '').trim();
+        if (!tok) {
+          this.notify('Vui lòng dán Access Token.', 'error');
+          return;
+        }
+        this.autopub.connectModal.busy = true;
+        try {
+          await this.apFetch(`/social-accounts/${encodeURIComponent(plat)}/manual-token`, {
+            method: 'POST',
+            body: JSON.stringify({ token: tok })
+          });
+          this.autopub.connectModal.open = false;
+          this.autopub.oauthBanner = {
+            type: 'success',
+            title: 'Thành công',
+            message: `🎉 Kết nối tài khoản ${plat.toUpperCase()} bằng Token thành công!`
+          };
+          this.notify(`Kết nối ${plat.toUpperCase()} thành công!`, 'success');
+          await this.loadAutopubAccounts();
+        } catch (e) {
+          this.autopub.oauthBanner = {
+            type: 'error',
+            title: 'Lỗi kết nối',
+            message: e.message
+          };
+          this.notify(`Lỗi kết nối ${plat}: ${e.message}`, 'error');
+        } finally {
+          this.autopub.connectModal.busy = false;
+        }
+      },
+
+      async refreshAutopubAccount(id) {
+        this.autopub.refreshingAccountId = id;
+        try {
+          await this.apFetch(`/social-accounts/${encodeURIComponent(id)}/refresh`, { method: 'POST' });
+          this.notify('Đã làm mới OAuth token.', 'success');
+          await this.loadAutopubAccounts();
+        } catch (e) {
+          this.notify('Làm mới token thất bại: ' + e.message, 'error');
+        } finally {
+          this.autopub.refreshingAccountId = '';
+        }
+      },
+
+      async disconnectAutopubAccount(id, name = '') {
+        if (!window.confirm(`Ngắt kết nối tài khoản ${name || id}?`)) return;
+        try {
+          await this.apFetch(`/social-accounts/${encodeURIComponent(id)}`, { method: 'DELETE' });
+          this.notify('Đã ngắt kết nối tài khoản.', 'success');
+          await this.loadAutopubAccounts();
+        } catch (e) {
+          this.notify('Không ngắt được tài khoản: ' + e.message, 'error');
+        }
+      },
+
+      // --- Studio Videos & Create Post ---
+      async loadAutopubStudioVideos(autoLoadFirst = false) {
+        this.autopub.studioLoading = true;
+        try {
+          const list = await this.apFetch('/media/studio-videos');
+          this.autopub.studioVideos = Array.isArray(list) ? list : [];
+          const cf = this.autopub.createForm;
+          if (
+            autoLoadFirst &&
+            !this.autopub.hasAutoLoadedStudio &&
+            this.autopub.studioVideos.length > 0 &&
+            !(cf.uploadedMedia || []).length &&
+            !cf.title &&
+            !cf.caption
+          ) {
+            this.autopub.hasAutoLoadedStudio = true;
+            const firstUnpub = this.autopub.studioVideos.find(v => !v.isPublished) || this.autopub.studioVideos[0];
+            if (firstUnpub) {
+              await this.apSelectStudioVideo(firstUnpub);
+            }
+          }
+        } catch (e) {
+          this.autopub.studioVideos = [];
+        } finally {
+          this.autopub.studioLoading = false;
+        }
+      },
+
+      apTogglePlatform(plat) {
+        const list = this.autopub.createForm.selectedPlatforms;
+        const idx = list.indexOf(plat);
+        if (idx >= 0) list.splice(idx, 1);
+        else list.push(plat);
+        const validIds = new Set(this.apAvailableTargetAccounts.map(a => a.id));
+        this.autopub.createForm.selectedAccountIds = this.autopub.createForm.selectedAccountIds.filter(id => validIds.has(id));
+        if (list.length && !list.includes(this.autopub.createForm.previewTab)) {
+          this.autopub.createForm.previewTab = list[0];
+        }
+      },
+
+      apToggleTargetAccount(accId) {
+        const ids = this.autopub.createForm.selectedAccountIds;
+        const idx = ids.indexOf(accId);
+        if (idx >= 0) ids.splice(idx, 1);
+        else ids.push(accId);
+      },
+
+      apPreviewAccountFor(platform) {
+        const accounts = (this.autopub.accounts || []).filter(a => a.platform === platform);
+        const sel = this.autopub.createForm.selectedAccountIds || [];
+        if (sel.length) {
+          const hit = accounts.find(a => sel.includes(a.id));
+          if (hit) return hit;
+        }
+        return accounts[0] || null;
+      },
+
+      apParseStudioCaption(raw, fallbackName = '') {
+        const text = String(raw || '').trim();
+        let title = '';
+        let caption = '';
+        let hashtags = '';
+        if (text) {
+          const tm = text.match(/🎬\s*TIÊU ĐỀ:\s*([^\r\n]+)/i);
+          if (tm) title = tm[1].trim();
+          const cm = text.match(/📝\s*CAPTION[^\r\n:]*:\s*([\s\S]*?)(?=🏷️\s*HASHTAGS:|$)/i);
+          caption = cm ? cm[1].trim() : text;
+          const hm = text.match(/🏷️\s*HASHTAGS:\s*([\s\S]*)/i);
+          if (hm) hashtags = hm[1].replace(/[\r\n]+/g, ' ').trim();
+        }
+        if (!title && fallbackName) {
+          title = fallbackName.replace(/\/video\.mp4$/i, '').replace(/\.mp4$/i, '').replace(/_/g, ' ');
+        }
+        return {
+          title: title.slice(0, 100),
+          caption,
+          hashtags
+        };
+      },
+
+      async apSelectStudioVideo(item) {
+        const cf = this.autopub.createForm;
+        const parsed = this.apParseStudioCaption(item.caption, item.fileName);
+        if (parsed.title) cf.title = parsed.title;
+        if (parsed.caption) {
+          cf.caption = parsed.caption;
+          if (cf.syncDescriptionWithCaption) cf.description = parsed.caption;
+        }
+        if (parsed.hashtags) cf.hashtags = parsed.hashtags;
+
+        cf.uploadedMedia = [{
+          id: '',
+          isPendingImport: true,
+          originalName: item.fileName,
+          mimeType: 'video/mp4',
+          fileSize: item.fileSize || 0,
+          url: item.videoUrl || `/output-final/${item.fileName}`,
+          thumbnailUrl: item.thumbnailUrl || null
+        }];
+        cf.importingFileName = item.fileName;
+        this.autopub.studioModalOpen = false;
+
+        try {
+          const media = await this.apFetch('/media/import-studio-video', {
+            method: 'POST',
+            body: JSON.stringify({ fileName: item.fileName })
+          });
+          cf.uploadedMedia = [{
+            ...media,
+            thumbnailUrl: item.thumbnailUrl || null,
+            isPendingImport: false
+          }];
+          this.notify(`Đã nạp & đồng bộ video ${item.fileName} lên MinIO!`, 'success');
+        } catch (e) {
+          cf.uploadedMedia = [];
+          this.notify('Lỗi chuẩn bị video: ' + e.message, 'error');
+        } finally {
+          cf.importingFileName = '';
+        }
+      },
+
+      async apImportStudioVideoToLibrary(item) {
+        this.autopub.createForm.importingFileName = item.fileName;
+        try {
+          await this.apFetch('/media/import-studio-video', {
+            method: 'POST',
+            body: JSON.stringify({ fileName: item.fileName })
+          });
+          this.notify(`Đã nạp ${item.fileName} vào Thư viện Media!`, 'success');
+          await this.loadAutopubMedia();
+        } catch (e) {
+          this.notify('Lỗi import video: ' + e.message, 'error');
+        } finally {
+          this.autopub.createForm.importingFileName = '';
+        }
+      },
+
+      async apToggleStudioPublished(item) {
+        try {
+          await this.apFetch('/media/toggle-studio-video-published', {
+            method: 'POST',
+            body: JSON.stringify({ fileName: item.fileName, isPublished: !item.isPublished })
+          });
+          await this.loadAutopubStudioVideos(false);
+        } catch (e) {
+          this.notify('Không đổi được trạng thái: ' + e.message, 'error');
+        }
+      },
+
+      async apUploadCreateMedia(event) {
+        const file = event?.target?.files?.[0];
+        if (!file) return;
+        this.autopub.createForm.uploading = true;
+        try {
+          const fd = new FormData();
+          fd.append('file', file);
+          const media = await this.apFetch('/media/upload', { method: 'POST', body: fd });
+          this.autopub.createForm.uploadedMedia.push(media);
+          this.notify(`Đã tải lên ${file.name}!`, 'success');
+        } catch (e) {
+          this.notify('Upload thất bại: ' + e.message, 'error');
+        } finally {
+          this.autopub.createForm.uploading = false;
+          if (event?.target) event.target.value = '';
+        }
+      },
+
+      async apSubmitPost(action) {
+        const cf = this.autopub.createForm;
+        if (cf.importingFileName || (cf.uploadedMedia || []).some(m => m.isPendingImport)) {
+          this.notify('Video đang được chuẩn bị và đồng bộ. Vui lòng đợi vài giây.', 'error');
+          return;
+        }
+        const validMedia = this.apValidCreateMedia;
+        if (!validMedia.length) {
+          this.notify('Vui lòng chọn hoặc tải lên ít nhất 1 video/ảnh.', 'error');
+          return;
+        }
+        if (!(cf.selectedPlatforms || []).length) {
+          this.notify('Vui lòng chọn ít nhất 1 nền tảng muốn đăng.', 'error');
+          return;
+        }
+        if (action === 'schedule') {
+          if (!cf.scheduledAt) {
+            this.notify('Vui lòng chọn ngày giờ hẹn đăng.', 'error');
+            return;
+          }
+          if (new Date(cf.scheduledAt).getTime() <= Date.now()) {
+            this.notify('Thời gian hẹn giờ phải nằm trong tương lai.', 'error');
+            return;
+          }
+        }
+
+        cf.submitting = true;
+        try {
+          const payload = {
+            title: cf.title,
+            caption: cf.caption,
+            description: cf.syncDescriptionWithCaption ? cf.caption : cf.description,
+            hashtags: cf.hashtags,
+            targetPlatforms: cf.selectedPlatforms,
+            targetAccountIds: (cf.selectedAccountIds || []).length ? cf.selectedAccountIds : undefined,
+            mediaIds: validMedia.map(m => m.id),
+            scheduledAt: action === 'schedule' ? new Date(cf.scheduledAt).toISOString() : undefined,
+            publishImmediately: action === 'publish'
+          };
+          await this.apFetch('/contents', { method: 'POST', body: JSON.stringify(payload) });
+          this.notify(
+            action === 'publish'
+              ? '🚀 Đã gửi lệnh đăng đa kênh thành công!'
+              : (action === 'schedule' ? '📅 Đã lên lịch đăng bài!' : '💾 Đã lưu bản nháp!'),
+            'success'
+          );
+          await this.switchAutopubSubtab(action === 'schedule' ? 'queue' : 'content');
+        } catch (e) {
+          this.notify('Lỗi xuất bản: ' + e.message, 'error');
+        } finally {
+          cf.submitting = false;
+        }
+      },
+
+      // --- Content Library ---
+      async loadAutopubContents() {
+        const st = this.autopub.contentStatusFilter;
+        const q = st ? `?status=${encodeURIComponent(st)}` : '';
+        const res = await this.apFetch(`/contents${q}`);
+        this.autopub.contents = Array.isArray(res) ? res : (res?.data || []);
+      },
+
+      async apPublishContentNow(contentId) {
+        this.autopub.publishingContentId = contentId;
+        try {
+          await this.apFetch('/publishing/publish-now', {
+            method: 'POST',
+            body: JSON.stringify({ contentId })
+          });
+          this.notify('🚀 Đã đẩy bài viết vào hàng đợi đăng ngay!', 'success');
+          await this.loadAutopubContents();
+        } catch (e) {
+          this.notify('Lỗi đăng ngay: ' + e.message, 'error');
+        } finally {
+          this.autopub.publishingContentId = '';
+        }
+      },
+
+      async apDeleteContent(contentId) {
+        if (!window.confirm('Xóa bài viết này khỏi Kho Nội dung?')) return;
+        try {
+          await this.apFetch(`/contents/${encodeURIComponent(contentId)}`, { method: 'DELETE' });
+          this.notify('Đã xóa bài viết.', 'success');
+          await this.loadAutopubContents();
+        } catch (e) {
+          this.notify('Lỗi xóa bài viết: ' + e.message, 'error');
+        }
+      },
+
+      // --- Media Library ---
+      async loadAutopubMedia() {
+        const res = await this.apFetch('/media');
+        this.autopub.mediaItems = Array.isArray(res) ? res : (res?.data || []);
+      },
+
+      async apUploadLibraryMedia(event) {
+        const file = event?.target?.files?.[0];
+        if (!file) return;
+        this.autopub.mediaUploading = true;
+        try {
+          const fd = new FormData();
+          fd.append('file', file);
+          await this.apFetch('/media/upload', { method: 'POST', body: fd });
+          this.notify(`Đã tải lên ${file.name} vào MinIO!`, 'success');
+          await this.loadAutopubMedia();
+        } catch (e) {
+          this.notify('Upload thất bại: ' + e.message, 'error');
+        } finally {
+          this.autopub.mediaUploading = false;
+          if (event?.target) event.target.value = '';
+        }
+      },
+
+      async apDeleteMedia(item) {
+        if (!window.confirm(`Xóa file ${item.originalName}?`)) return;
+        try {
+          await this.apFetch(`/media/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+          this.notify('Đã xóa media.', 'success');
+          await this.loadAutopubMedia();
+        } catch (e) {
+          this.notify('Lỗi xóa media: ' + e.message, 'error');
+        }
+      },
+
+      // --- Calendar / Queue / History ---
+      async loadAutopubCalendar() {
+        const res = await this.apFetch('/publishing/tasks?limit=50');
+        this.autopub.calendarTasks = Array.isArray(res) ? res : (res?.data || []);
+      },
+
+      async loadAutopubQueue() {
+        const res = await this.apFetch('/publishing/tasks?status=PENDING&limit=30');
+        this.autopub.queueTasks = Array.isArray(res) ? res : (res?.data || []);
+      },
+
+      async loadAutopubHistory() {
+        const params = new URLSearchParams({ limit: '50' });
+        if (this.autopub.historyFilters.platform) params.set('platform', this.autopub.historyFilters.platform);
+        if (this.autopub.historyFilters.status) params.set('status', this.autopub.historyFilters.status);
+        const res = await this.apFetch(`/publishing/tasks?${params.toString()}`);
+        this.autopub.historyTasks = Array.isArray(res) ? res : (res?.data || []);
+      },
+
+      apOpenRescheduleModal(task) {
+        let localDefault = '';
+        if (task?.scheduledAt) {
+          const d = new Date(task.scheduledAt);
+          if (!Number.isNaN(d.getTime())) {
+            const pad = n => String(n).padStart(2, '0');
+            localDefault = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+          }
+        }
+        this.autopub.rescheduleModal = {
+          open: true,
+          task,
+          scheduledAt: localDefault,
+          busy: false
+        };
+      },
+
+      async apSubmitReschedule() {
+        const m = this.autopub.rescheduleModal;
+        if (!m.task || !m.scheduledAt) return;
+        if (new Date(m.scheduledAt).getTime() <= Date.now()) {
+          this.notify('Thời gian đổi lịch phải nằm trong tương lai.', 'error');
+          return;
+        }
+        m.busy = true;
+        try {
+          await this.apFetch(`/publishing/tasks/${encodeURIComponent(m.task.id)}/reschedule`, {
+            method: 'PATCH',
+            body: JSON.stringify({ scheduledAt: new Date(m.scheduledAt).toISOString() })
+          });
+          m.open = false;
+          this.notify('Đã cập nhật lịch đăng mới!', 'success');
+          await this.loadAutopubQueue();
+        } catch (e) {
+          this.notify('Đổi lịch thất bại: ' + e.message, 'error');
+        } finally {
+          m.busy = false;
+        }
+      },
+
+      async retryAutopubTask(id) {
+        this.autopub.retryingTaskId = id;
+        try {
+          await this.apFetch(`/publishing/tasks/${encodeURIComponent(id)}/retry`, { method: 'POST' });
+          this.notify('Đã kích hoạt thử lại task!', 'success');
+          await this.loadAutopubHistory();
+        } catch (e) {
+          this.notify('Thử lại thất bại: ' + e.message, 'error');
+        } finally {
+          this.autopub.retryingTaskId = '';
+        }
+      },
+
+      async cancelAutopubTask(id) {
+        if (!window.confirm('Hủy lệnh đăng đang chờ trong hàng đợi?')) return;
+        this.autopub.cancellingTaskId = id;
+        try {
+          await this.apFetch(`/publishing/tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+          this.notify('Đã hủy lệnh đăng.', 'success');
+          await this.loadAutopubQueue();
+        } catch (e) {
+          this.notify('Hủy lệnh thất bại: ' + e.message, 'error');
+        } finally {
+          this.autopub.cancellingTaskId = '';
+        }
+      },
+
+      // --- Settings ---
+      async loadAutopubSettings() {
+        const list = await this.apFetch('/settings/platform-configs');
+        const arr = Array.isArray(list) ? list : [];
+        this.autopub.platformConfigs = arr;
+        const drafts = {};
+        for (const cfg of arr) {
+          drafts[cfg.platform] = {
+            appId: cfg.appId || '',
+            appSecret: '',
+            redirectUri: cfg.redirectUri || ''
+          };
+        }
+        this.autopub.configDrafts = drafts;
+      },
+
+      async apSavePlatformConfig(platform) {
+        const draft = this.autopub.configDrafts[platform] || {};
+        this.autopub.savingConfigPlatform = platform;
+        try {
+          await this.apFetch(`/settings/platform-configs/${encodeURIComponent(platform)}`, {
+            method: 'PUT',
+            body: JSON.stringify({
+              appId: (draft.appId || '').trim(),
+              appSecret: (draft.appSecret || '').trim() || undefined,
+              redirectUri: (draft.redirectUri || '').trim() || undefined
+            })
+          });
+          this.autopub.savedConfigPlatform = platform;
+          this.notify(`Đã lưu cấu hình OAuth ${platform} vào PostgreSQL!`, 'success');
+          setTimeout(() => {
+            if (this.autopub.savedConfigPlatform === platform) this.autopub.savedConfigPlatform = '';
+          }, 2500);
+          await this.loadAutopubSettings();
+        } catch (e) {
+          this.notify(`Lỗi lưu cấu hình ${platform}: ${e.message}`, 'error');
+        } finally {
+          this.autopub.savingConfigPlatform = '';
+        }
+      },
+
+      async apDeletePlatformConfig(platform) {
+        try {
+          await this.apFetch(`/settings/platform-configs/${encodeURIComponent(platform)}`, { method: 'DELETE' });
+          this.notify(`Đã khôi phục cấu hình ${platform} về .env!`, 'success');
+          await this.loadAutopubSettings();
+        } catch (e) {
+          this.notify(`Lỗi khôi phục ${platform}: ${e.message}`, 'error');
+        }
+      }
+    }
+  };
+})();

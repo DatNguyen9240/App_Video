@@ -193,54 +193,85 @@ export class MediaService {
       return [];
     }
 
-    const files = fs.readdirSync(outputDir);
-    const videoFiles = files.filter((f) => f.endsWith('.mp4'));
+    const entries = fs.readdirSync(outputDir, { withFileTypes: true });
+    const discovered: Array<{
+      fileName: string;
+      fullPath: string;
+      captionFile: string;
+      thumbFile: string;
+    }> = [];
+
+    for (const entry of entries) {
+      if (entry.isFile() && entry.name.endsWith('.mp4') && !entry.name.startsWith('_')) {
+        const baseName = entry.name.slice(0, -4);
+        discovered.push({
+          fileName: entry.name,
+          fullPath: path.join(outputDir, entry.name),
+          captionFile: path.join(outputDir, `${baseName}_caption.txt`),
+          thumbFile: path.join(outputDir, `${baseName}_thumbnail.jpg`),
+        });
+      } else if (entry.isDirectory()) {
+        const subVideo = path.join(outputDir, entry.name, 'video.mp4');
+        if (fs.existsSync(subVideo)) {
+          discovered.push({
+            fileName: `${entry.name}/video.mp4`,
+            fullPath: subVideo,
+            captionFile: path.join(outputDir, entry.name, 'caption.txt'),
+            thumbFile: path.join(outputDir, entry.name, 'thumbnail.jpg'),
+          });
+        }
+      }
+    }
+
+    const videoFileNames = discovered.map((d) => d.fileName);
 
     // Check publication in DB
-    const mediaRecords = await this.prisma.media.findMany({
-      where: {
-        originalName: { in: videoFiles },
-      },
-      include: {
-        content: {
+    const mediaRecords = videoFileNames.length
+      ? await this.prisma.media.findMany({
+          where: {
+            originalName: { in: videoFileNames },
+          },
           include: {
-            publishingTasks: {
+            content: {
               include: {
-                socialAccount: {
-                  select: {
-                    accountName: true,
-                    platform: true,
+                publishingTasks: {
+                  include: {
+                    socialAccount: {
+                      select: {
+                        accountName: true,
+                        platform: true,
+                      },
+                    },
                   },
                 },
               },
             },
           },
-        },
-      },
-    });
+        })
+      : [];
 
     const dbMediaMap = new Map<string, any>();
     for (const m of mediaRecords) {
       dbMediaMap.set(m.originalName, m);
     }
 
-    const result = videoFiles.map((f) => {
-      const fullPath = path.join(outputDir, f);
-      const stat = fs.statSync(fullPath);
-      const baseName = f.slice(0, -4);
-      const captionFile = path.join(outputDir, `${baseName}_caption.txt`);
-      const thumbFile = path.join(outputDir, `${baseName}_thumbnail.jpg`);
+    const result = discovered.map((item) => {
+      const f = item.fileName;
+      const stat = fs.statSync(item.fullPath);
 
       let caption = '';
-      if (fs.existsSync(captionFile)) {
+      if (fs.existsSync(item.captionFile)) {
         try {
-          caption = fs.readFileSync(captionFile, 'utf8').trim();
+          caption = fs.readFileSync(item.captionFile, 'utf8').trim();
         } catch {
           // ignore
         }
       }
 
-      const hasThumbnail = fs.existsSync(thumbFile);
+      const hasThumbnail = fs.existsSync(item.thumbFile);
+      const relThumb = f.includes('/')
+        ? `${f.split('/')[0]}/thumbnail.jpg`
+        : `${f.slice(0, -4)}_thumbnail.jpg`;
 
       // Determine publish status
       const dbRecord = dbMediaMap.get(f);
@@ -287,7 +318,7 @@ export class MediaService {
         fileSize: stat.size,
         createdAt: stat.mtime,
         videoUrl: `/output-final/${f}`,
-        thumbnailUrl: hasThumbnail ? `/output-final/${baseName}_thumbnail.jpg` : null,
+        thumbnailUrl: hasThumbnail ? `/output-final/${relThumb}` : null,
         caption,
         isPublished,
         isScheduled,
@@ -311,21 +342,17 @@ export class MediaService {
       throw new BadRequestException('Invalid studio video fileName.');
     }
     const safeName = fileName.trim();
-    const baseWithoutExt = safeName.toLowerCase().endsWith('.mp4')
-      ? safeName.slice(0, -4).toLowerCase()
-      : safeName.toLowerCase();
+    const parts = safeName.split('/');
+    const badNames = new Set(['__proto__', 'constructor', 'prototype', '.', '..']);
     if (
       !safeName ||
       safeName !== fileName ||
       safeName.length > 240 ||
       safeName.includes('\0') ||
-      safeName.includes('/') ||
       safeName.includes('\\') ||
       safeName.includes('..') ||
-      baseWithoutExt === '__proto__' ||
-      baseWithoutExt === 'constructor' ||
-      baseWithoutExt === 'prototype' ||
-      path.basename(safeName) !== safeName ||
+      parts.length > 2 ||
+      parts.some((p) => !p || badNames.has(p.toLowerCase())) ||
       !safeName.toLowerCase().endsWith('.mp4')
     ) {
       throw new BadRequestException('Invalid studio video fileName.');
@@ -383,7 +410,9 @@ export class MediaService {
     }
 
     const baseName = safeName.slice(0, -4);
-    const captionFile = path.resolve(outputDir, `${baseName}_caption.txt`);
+    const captionFile = safeName.includes('/')
+      ? path.resolve(outputDir, safeName.split('/')[0], 'caption.txt')
+      : path.resolve(outputDir, `${baseName}_caption.txt`);
     let caption = '';
     if (captionFile.startsWith(outputDir + path.sep) && fs.existsSync(captionFile)) {
       try {
@@ -425,7 +454,7 @@ export class MediaService {
     const fileBuffer = fs.readFileSync(filePath);
     const stat = fs.statSync(filePath);
     const ext = path.extname(safeName) || '.mp4';
-    const sanitizedBase = path.basename(safeName, ext).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const sanitizedBase = safeName.slice(0, -4).replace(/[^a-zA-Z0-9_-]/g, '_');
     const storageKey = `media/${userId}/${uuidv4()}-${sanitizedBase}${ext}`;
 
     const uploadResult = await this.storageService.uploadFile(

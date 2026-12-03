@@ -28,7 +28,7 @@ This checklist walks you through validating the complete production flow of the 
    cd client
    npm run dev
    ```
-5. Open browser at `http://localhost:5173`.
+5. Open browser at `http://localhost:5000`.
 
 ---
 
@@ -40,7 +40,7 @@ This checklist walks you through validating the complete production flow of the 
 - [ ] The browser should redirect to `https://www.facebook.com/v21.0/dialog/oauth` with your `META_APP_ID`.
 - [ ] Authenticate with your Facebook account and select at least one Page you administer.
 - [ ] Grant requested permissions (`pages_show_list`, `pages_manage_posts`, `pages_read_engagement`).
-- [ ] You are redirected back to `http://localhost:5173/accounts?status=success&platform=facebook`.
+- [ ] You are redirected back to `http://localhost:5000/accounts?status=success&platform=facebook`.
 - [ ] Verify that your Facebook Page name, avatar, and Page ID appear in the Connected Accounts list with status `CONNECTED`.
 - [ ] In PostgreSQL `social_accounts` table, verify `accessTokenEncrypted` is populated with an `iv:authTag:ciphertext` string (never plain text).
 
@@ -51,7 +51,7 @@ This checklist walks you through validating the complete production flow of the 
 - [ ] The browser should redirect to Google OAuth consent screen (`accounts.google.com`).
 - [ ] Choose the Google account owning the target YouTube Channel.
 - [ ] Review scopes (`YouTube video upload`, `view account`). Click **Continue**.
-- [ ] You are redirected back to `http://localhost:5173/accounts?status=success&platform=youtube`.
+- [ ] You are redirected back to `http://localhost:5000/accounts?status=success&platform=youtube`.
 - [ ] Verify that the YouTube Channel title, avatar, subscriber count, and Channel ID appear in the Connected Accounts list.
 - [ ] In PostgreSQL `social_accounts` table, verify both `accessTokenEncrypted` and `refreshTokenEncrypted` are securely encrypted at rest.
 

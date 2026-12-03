@@ -49,7 +49,7 @@ npm run start:dev
 cd client
 npm run dev
 ```
-- Web Application: `http://localhost:5173`
+- Web Application: `http://localhost:5000`
 
 ---
 

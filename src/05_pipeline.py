@@ -14,6 +14,7 @@ Chức năng:
 
 import os
 import sys
+import json
 import subprocess
 import time
 import random
@@ -78,6 +79,15 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950):
     meme_h = 534
     meme_y = post_y + card_h
 
+    ai_segments = [{"key": "post", "text": getattr(post, "content", ""), "emotion": "shock"}]
+    for idx_c, c_item in enumerate(getattr(post, "comments", []) or [], 1):
+        ai_segments.append({
+            "key": f"cmt_{idx_c}",
+            "text": getattr(c_item, "content", ""),
+            "emotion": getattr(c_item, "emotion", "funny"),
+        })
+    ai_meme_map = meme_sound_manager.pick_memes_for_script_ai(ai_segments, require_audio=True)
+
     def _add_meme_for_segment(
         seg_start: float,
         seg_end: float,
@@ -85,6 +95,7 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950):
         text_hint: str,
         explicit_meme_file: str = "",
         beat_sec: float = 6.0,
+        seg_key: str = "",
     ):
         total_dur = max(0.5, seg_end - seg_start)
         slices: list[tuple[float, float]] = []
@@ -103,6 +114,10 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950):
             meme = None
             if s_idx == 0 and explicit_meme_file:
                 meme = meme_sound_manager.resolve_meme_entry(explicit_meme_file)
+            if not meme and s_idx == 0 and seg_key and seg_key in ai_meme_map:
+                cand = ai_meme_map[seg_key]
+                if cand["id"] not in used_memes:
+                    meme = cand
             if not meme:
                 meme = meme_sound_manager.pick_meme_with_audio(
                     emotion, keywords=text_hint, used_ids=used_memes, require_audio=True
@@ -115,6 +130,7 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950):
             if not meme:
                 continue
             used_memes.add(meme["id"])
+            slice_dur = max(0.5, sl_end - sl_start)
             timeline.append({
                 "image": meme["visual_path"],
                 "start": sl_start,
@@ -123,8 +139,8 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950):
                 "y": str(meme_y),
                 "width": card_w,
                 "max_height": max(360, 1840 - int(meme_y)),
-                "is_video": bool(meme.get("is_video")),
-                "is_gif": not bool(meme.get("is_video")) and meme["visual_path"].lower().endswith(".gif"),
+                "is_video": True,
+                "is_gif": False,
                 "type": "threads_split_meme_clip",
                 "transition": "none",
                 "enable_slide": False,
@@ -134,6 +150,7 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950):
                     "file": meme["audio_path"],
                     "time": round(sl_start + 0.15, 2),
                     "vol": 0.85,
+                    "max_dur": round(max(0.5, slice_dur - 0.15), 2),
                 })
 
     cur_t = 0.0
@@ -155,6 +172,7 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950):
         "shock",
         getattr(post, "content", ""),
         explicit_meme_file=str(getattr(post, "meme_file", "") or ""),
+        seg_key="post",
     )
     audio_sequence.append(post_aud)
     cur_t += post_dur
@@ -192,6 +210,7 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950):
             emo,
             str(cmt.get("text") or ""),
             explicit_meme_file=explicit_meme,
+            seg_key=f"cmt_{idx}",
         )
         audio_sequence.append(cmt["path"])
         cur_t += cmt_dur
@@ -433,42 +452,29 @@ def build_timeline_with_emotional_pacing(post, timing: dict, layout_preset: str 
     punchline_center = layout.get("punchline_meme_popup_center", True)
     punchline_sz = layout.get("punchline_meme_popup_size", 780)
 
-    # BỘ SƯU TẬP MEME ĐA PHÂN ĐOẠN:
-    # 1. Hook (Mở màn): tò mò, ngơ ngác, bất ngờ
-    hook_meme_pool = ["huh.gif", "shocked_cat.gif", "math.gif", "dancing_cat.gif"]
-    hook_choices = [m for m in hook_meme_pool if os.path.exists(os.path.join(MEME_DIR, m))]
-    hook_meme = random.choice(hook_choices) if hook_choices else "dancing_cat.gif"
-    hook_img_path = os.path.join(MEME_DIR, hook_meme)
+    # BỘ SƯU TẬP VIDEO MEME ĐA PHÂN ĐOẠN (100% MP4 từ assets/memes_video/):
+    import meme_sound_manager as _msm
+    _hook_entry = _msm.pick_meme_with_audio("confused", keywords=getattr(post, "content", ""), require_audio=True)
+    hook_meme = _hook_entry["filename"] if _hook_entry else ""
+    hook_img_path = _hook_entry["visual_path"] if _hook_entry else ""
 
-    if enable_anchor_meme:
-        print(f"  🎬 Hiển thị Meme đồng hành liên tục (Kích thước {sticker_sz}px):")
-        print(f"     [Hook Mở Màn] -> {hook_meme}")
-        if os.path.exists(hook_img_path):
-            timeline.append({
-                "type": "anchor_meme",
-                "start": cursor,
-                "end": comment_cursor,
-                "x": "(W-w)/2",
-                "y": str(meme_anchor_y),
-                "width": sticker_sz,
-                "camera_motion": "none",
-                "image": hook_img_path,
-                "is_video": hook_meme.endswith(".mp4"),
-                "is_gif": hook_meme.endswith(".gif"),
-                "enable_slide": True
-            })
+    if enable_anchor_meme and hook_img_path and os.path.exists(hook_img_path):
+        print(f"  🎬 Hiển thị Video Meme đồng hành (Kích thước {sticker_sz}px): {hook_meme}")
+        timeline.append({
+            "type": "anchor_meme",
+            "start": cursor,
+            "end": comment_cursor,
+            "x": "(W-w)/2",
+            "y": str(meme_anchor_y),
+            "width": sticker_sz,
+            "camera_motion": "none",
+            "image": hook_img_path,
+            "is_video": True,
+            "is_gif": False,
+            "enable_slide": True
+        })
     else:
         print(f"  ✨ Chế độ Tinh Gọn & Thỏa Mãn Thị Giác: Tắt meme chạy nền liên tục, nhường toàn bộ spotlight cho video thỏa mãn người xem!")
-
-    # Kho meme theo từng vai trò bình luận để tự đổi mới liên tục:
-    cmt_speaking_pools = {
-        1: ["dancing_cat.gif", "applause.gif", "laugh.gif"],
-        2: ["shocked_cat.gif", "clown.gif", "huh.gif"],
-        3: ["side_eye.gif", "awkward.gif", "facepalm.gif", "math.gif"],
-        4: ["shock.gif", "clown.gif", "huh.gif"],
-        5: ["bruh.gif", "facepalm.gif", "side_eye.gif"],
-        6: ["laugh.gif", "dancing_cat.gif", "bruh.gif"]
-    }
 
     # ─── ĐỒNG BỘ ĐIỂM RƠI BẰNG CHỨNG (PROOF SYNCHRONIZATION) ──────────────────
     # Xác định CHÍNH XÁC bình luận nào sẽ bung thẻ ảnh popup:
@@ -632,37 +638,20 @@ def build_timeline_with_emotional_pacing(post, timing: dict, layout_preset: str 
         if is_popup_target:
             popup_shown = True
 
-        # Tìm meme phản ứng sẵn có (Chỉ tải visual nếu meme_file được khai báo khác None)
+        # Tìm video meme phản ứng theo tên hoặc AI context
         meme_file_cand = None
         is_meme_video = False
         is_meme_gif = False
         target_meme_file = sfx_info.get("meme_file")
 
-        if target_meme_file:
-            cand_path = os.path.join(MEME_DIR, target_meme_file)
-            if os.path.exists(cand_path):
-                meme_file_cand = cand_path
-                is_meme_gif = target_meme_file.endswith(".gif")
-                is_meme_video = target_meme_file.endswith(".mp4")
-            else:
-                # Thử các định dạng khác cùng tên nếu file chỉ định bị thiếu đuôi
-                base_name = os.path.splitext(target_meme_file)[0]
-                for ext in [".gif", ".mp4", ".png"]:
-                    cand_alt = os.path.join(MEME_DIR, base_name + ext)
-                    if os.path.exists(cand_alt):
-                        meme_file_cand = cand_alt
-                        is_meme_gif = ext == ".gif"
-                        is_meme_video = ext == ".mp4"
-                        break
-
-        # Tự động trích xuất âm thanh nếu người dùng đưa file video meme (.mp4) trực tiếp
-        if is_meme_video and meme_file_cand and not sfx_file:
-            cand_sfx = os.path.join(SFX_DIR, f"{sfx_name}.mp3")
-            if not os.path.exists(cand_sfx):
-                exe = bg_mod.get_ffmpeg_exe()
-                subprocess.run([exe, "-y", "-i", meme_file_cand, "-vn", "-c:a", "libmp3lame", "-q:a", "2", cand_sfx], capture_output=True)
-            if os.path.exists(cand_sfx) and os.path.getsize(cand_sfx) > 1000:
-                sfx_file = cand_sfx
+        resolved_entry = _msm.resolve_meme_entry(str(target_meme_file or ""))
+        if not resolved_entry:
+            resolved_entry = _msm.pick_meme_with_audio(emotion, keywords=getattr(c, "content", ""), require_audio=True)
+        if resolved_entry and os.path.exists(resolved_entry["visual_path"]):
+            meme_file_cand = resolved_entry["visual_path"]
+            is_meme_video = True
+            if resolved_entry.get("audio_path") and not sfx_file:
+                sfx_file = resolved_entry["audio_path"]
                 overlay_sfx.append({
                     "time": max(0.0, react_start - 0.05),
                     "file": sfx_file,
@@ -734,12 +723,10 @@ def build_timeline_with_emotional_pacing(post, timing: dict, layout_preset: str 
                 })
         else:
             # A. Trong lúc người đó đang nói (c_start đến react_start): chỉ hiện nếu bật enable_anchor_meme
-            pool_i = cmt_speaking_pools.get(i, ["dancing_cat.gif", "huh.gif"])
-            valid_pool_i = [m for m in pool_i if os.path.exists(os.path.join(MEME_DIR, m))]
-            speak_meme_name = random.choice(valid_pool_i) if valid_pool_i else "dancing_cat.gif"
-            speak_meme_path = os.path.join(MEME_DIR, speak_meme_name)
+            speak_entry = _msm.pick_meme_with_audio(emotion, keywords=getattr(c, "content", ""), require_audio=True)
+            speak_meme_path = speak_entry["visual_path"] if speak_entry else ""
 
-            if enable_anchor_meme and os.path.exists(speak_meme_path) and react_start > c_start + 0.1:
+            if enable_anchor_meme and speak_meme_path and os.path.exists(speak_meme_path) and react_start > c_start + 0.1:
                 timeline.append({
                     "type": "anchor_meme",
                     "start": c_start,
@@ -749,8 +736,8 @@ def build_timeline_with_emotional_pacing(post, timing: dict, layout_preset: str 
                     "width": sticker_sz,
                     "camera_motion": "none",
                     "image": speak_meme_path,
-                    "is_video": speak_meme_name.endswith(".mp4"),
-                    "is_gif": speak_meme_name.endswith(".gif"),
+                    "is_video": True,
+                    "is_gif": False,
                     "enable_slide": False
                 })
 
@@ -777,7 +764,7 @@ def build_timeline_with_emotional_pacing(post, timing: dict, layout_preset: str 
                     "is_gif": is_meme_gif,
                     "enable_slide": False
                 })
-            elif enable_anchor_meme and os.path.exists(speak_meme_path):
+            elif enable_anchor_meme and speak_meme_path and os.path.exists(speak_meme_path):
                 timeline.append({
                     "type": "anchor_meme",
                     "start": react_start,
@@ -787,8 +774,8 @@ def build_timeline_with_emotional_pacing(post, timing: dict, layout_preset: str 
                     "width": sticker_sz,
                     "camera_motion": "none",
                     "image": speak_meme_path,
-                    "is_video": speak_meme_name.endswith(".mp4"),
-                    "is_gif": speak_meme_name.endswith(".gif"),
+                    "is_video": True,
+                    "is_gif": False,
                     "enable_slide": False
                 })
 
@@ -870,21 +857,20 @@ def build_timeline_with_emotional_pacing(post, timing: dict, layout_preset: str 
         if enable_foley and os.path.exists(whoosh_sfx):
             overlay_sfx.append({"time": outro_start, "file": whoosh_sfx, "vol": 0.45})
 
-        # Icon sticker / Reaction GIF sống động cho câu cuối (Outro Celebration Reaction)
-        outro_stickers = [m for m in ["applause.gif", "dancing_cat.gif", "ting.gif"] if os.path.exists(os.path.join(MEME_DIR, m))]
-        if outro_stickers:
-            outro_stk = os.path.join(MEME_DIR, outro_stickers[0])
+        # Video Meme Outro Celebration Reaction
+        outro_entry = _msm.pick_meme_with_audio("hype", keywords="vỗ tay chúc mừng", require_audio=True)
+        if outro_entry and os.path.exists(outro_entry["visual_path"]):
             timeline.append({
                 "type": "outro_sticker",
                 "start": outro_start + 0.15,
                 "end": outro_end,
                 "x": "(W-w)/2",
                 "y": str(max(200, actual_comment_y - 200)),
-                "width": 240,
+                "width": 260,
                 "camera_motion": "punch_in_bounce",
-                "image": outro_stk,
-                "is_video": False,
-                "is_gif": True,
+                "image": outro_entry["visual_path"],
+                "is_video": True,
+                "is_gif": False,
                 "enable_slide": False
             })
 
@@ -930,8 +916,8 @@ def build_timeline_with_emotional_pacing(post, timing: dict, layout_preset: str 
                 t_item["end"] = total_duration
 
     # Outro anchor meme đến hết video (chỉ hiện nếu bật enable_continuous_anchor_meme)
-    outro_meme = os.path.join(MEME_DIR, "dancing_cat.gif")
-    if enable_anchor_meme and os.path.exists(outro_meme) and total_duration > comment_cursor - 0.2:
+    outro_anchor_entry = _msm.pick_meme_with_audio("funny", require_audio=True)
+    if enable_anchor_meme and outro_anchor_entry and os.path.exists(outro_anchor_entry["visual_path"]) and total_duration > comment_cursor - 0.2:
         timeline.append({
             "type": "anchor_meme",
             "start": comment_cursor - 0.2,
@@ -940,9 +926,9 @@ def build_timeline_with_emotional_pacing(post, timing: dict, layout_preset: str 
             "y": str(meme_anchor_y),
             "width": sticker_sz,
             "camera_motion": "none",
-            "image": outro_meme,
-            "is_video": False,
-            "is_gif": True,
+            "image": outro_anchor_entry["visual_path"],
+            "is_video": True,
+            "is_gif": False,
             "enable_slide": False
         })
 
