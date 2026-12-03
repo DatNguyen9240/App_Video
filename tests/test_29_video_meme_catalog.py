@@ -44,3 +44,7 @@ def test_video_meme_catalog_and_context_picker():
     r_vid = client.get(f"/api/meme/{first_file}")
     assert r_vid.status_code == 200
     r_vid.close()
+
+    r_set = client.get("/api/settings")
+    assert r_set.status_code == 200
+    assert "meme_volume" in r_set.get_json()

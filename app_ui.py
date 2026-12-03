@@ -3033,6 +3033,27 @@ HTML_TEMPLATE = """
                   Khuyên dùng 20% - 30% để nhạc êm ái, rõ tiếng làm nền tôn giọng đọc
                 </span>
               </div>
+
+              <!-- Âm lượng Video Meme & SFX -->
+              <div class="space-y-1.5 pt-2 border-t border-slate-800/70">
+                <div class="flex items-center justify-between">
+                  <label class="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                    <i class="fa-solid fa-face-laugh-squint text-amber-400"></i> Âm lượng Video Meme:
+                  </label>
+                  <span class="text-xs font-mono font-bold" :class="settings.meme_volume > 0 ? 'text-amber-300' : 'text-slate-500'">
+                    {{ settings.meme_volume > 0 ? (settings.meme_volume + '%') : 'Tắt tiếng' }}
+                  </span>
+                </div>
+                <div class="flex items-center gap-2 pt-0.5">
+                  <i class="fa-solid fa-volume-xmark text-xs text-slate-400"></i>
+                  <input type="range" min="0" max="100" step="5" v-model.number="settings.meme_volume"
+                    class="w-full accent-amber-500 h-1.5 bg-slate-700 rounded-lg cursor-pointer">
+                  <i class="fa-solid fa-volume-high text-xs text-slate-400"></i>
+                </div>
+                <span class="text-[10px] text-slate-500 block">
+                  Kéo về 0% để tắt tiếng meme, hoặc 60% - 90% để âm thanh meme nổi rõ
+                </span>
+              </div>
             </div>
           </div>
         </div>
@@ -6643,7 +6664,8 @@ HTML_TEMPLATE = """
             voice: 'adam',
             rate: '+16%',
             bgm_choice: 'gentle_piano_satie.mp3',
-            bgm_volume: 25
+            bgm_volume: 25,
+            meme_volume: 85
           },
           bgmList: [
             { id: 'gentle_piano_satie.mp3', name: '🎹 Erik Satie: Gymnopedie No.1 (Dịu êm, sâu lắng, chuẩn tâm sự)' },
@@ -7524,6 +7546,7 @@ HTML_TEMPLATE = """
             this.settings.rate = data.rate || '+0%';
             this.settings.bgm_choice = data.bgm_choice || 'gentle_piano_satie.mp3';
             this.settings.bgm_volume = data.bgm_volume !== undefined ? data.bgm_volume : 25;
+            this.settings.meme_volume = data.meme_volume !== undefined ? data.meme_volume : 85;
           } catch(e) {}
         },
         notify(msg, type = 'success') {
@@ -10152,6 +10175,7 @@ def api_settings():
             "TTS_RATE": data.get("rate", "+0%"),
             "BGM_CHOICE": data.get("bgm_choice", "gentle_piano_satie.mp3"),
             "BGM_VOLUME": str(data.get("bgm_volume", 25)),
+            "MEME_VOLUME": str(data.get("meme_volume", 85)),
         })
         return jsonify({"success": True})
     else:
@@ -10160,6 +10184,10 @@ def api_settings():
             bgm_vol = int(cfg_s.get("BGM_VOLUME", 25))
         except ValueError:
             bgm_vol = 25
+        try:
+            meme_vol = int(cfg_s.get("MEME_VOLUME", 85))
+        except ValueError:
+            meme_vol = 85
         return jsonify({
             "platform": cfg_s.get("PLATFORM", "threads"),
             "layout_preset": cfg_s.get("LAYOUT_PRESET", "center"),
@@ -10169,6 +10197,7 @@ def api_settings():
             "rate": cfg_s.get("TTS_RATE", "+0%"),
             "bgm_choice": cfg_s.get("BGM_CHOICE", "gentle_piano_satie.mp3"),
             "bgm_volume": bgm_vol,
+            "meme_volume": meme_vol,
         })
 
 
@@ -10810,7 +10839,7 @@ def api_reset_tracker():
     return jsonify({"success": True})
 
 
-def _async_render_worker(post_obj, bg_mode, card_theme, layout_preset="split_screen", bgm_choice=None, bgm_volume=None, platform="threads", motion_style="tiktok_split"):
+def _async_render_worker(post_obj, bg_mode, card_theme, layout_preset="split_screen", bgm_choice=None, bgm_volume=None, platform="threads", motion_style="tiktok_split", meme_volume=None):
     """Hàm chạy nền cho pipeline để không bao giờ bị timeout trên browser."""
     try:
         if platform == "documentary" or getattr(post_obj, "platform", "") == "documentary":
@@ -10862,6 +10891,7 @@ def _async_render_worker(post_obj, bg_mode, card_theme, layout_preset="split_scr
             layout_preset=layout_preset,
             bgm_choice=bgm_choice,
             bgm_volume=bgm_volume,
+            meme_volume=meme_volume,
             platform=platform
         )
     except tracker.PipelineCancelledError:
@@ -10957,12 +10987,14 @@ def api_render_video():
         bgm_choice = sets.get("bgm_choice", "random")
         raw_vol = sets.get("bgm_volume")
         bgm_volume = (float(raw_vol) / 100.0) if raw_vol is not None else None
+        raw_meme_vol = sets.get("meme_volume")
+        meme_volume = (float(raw_meme_vol) / 100.0) if raw_meme_vol is not None else None
         motion_style = sets.get("motion_style", "tiktok_split")
 
         # Khởi chạy quy trình render trong background thread
         thread = threading.Thread(
             target=_async_render_worker,
-            args=(post_obj, bg_mode, card_theme, layout_preset, bgm_choice, bgm_volume, platform, motion_style)
+            args=(post_obj, bg_mode, card_theme, layout_preset, bgm_choice, bgm_volume, platform, motion_style, meme_volume)
         )
         thread.daemon = True
         thread.start()

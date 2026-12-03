@@ -151,6 +151,7 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950):
                     "time": round(sl_start + 0.15, 2),
                     "vol": 0.85,
                     "max_dur": round(max(0.5, slice_dur - 0.15), 2),
+                    "is_meme": True,
                 })
 
     cur_t = 0.0
@@ -1249,6 +1250,7 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
                  skip_audio_generation: bool = False,
                  layout_preset: str = None, enable_attached_image: bool = None,
                  bgm_choice: str = None, bgm_volume: float = None,
+                 meme_volume: float = None,
                  platform: str = None) -> str:
     """
     Quy trình tự động hoàn chỉnh từ dữ liệu -> video thành phẩm chuẩn đồ thị cảm xúc.
@@ -1487,10 +1489,27 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
                     selected_bgm = random.choice(bgm_candidates)
 
         vol = bgm_volume if bgm_volume is not None else pacing.get("bgm_volume_normal", 0.25)
-        if selected_bgm and enable_bgm:
-            tracker.log(f"  🎵 Nhạc nền êm dịu: {os.path.basename(selected_bgm)} (Âm lượng: {int(vol * 100)}%)")
+        if meme_volume is None:
+            try:
+                meme_vol = float(os.environ.get("MEME_VOLUME", "85")) / 100.0
+            except Exception:
+                meme_vol = 0.85
         else:
-            tracker.log("  🔇 Nhạc nền: Tắt (Chỉ dùng giọng đọc & SFX)")
+            meme_vol = float(meme_volume)
+        meme_vol = max(0.0, min(1.5, meme_vol))
+
+        if overlay_sfx:
+            if meme_vol <= 0.01:
+                overlay_sfx = [it for it in overlay_sfx if not it.get("is_meme")]
+            else:
+                for it in overlay_sfx:
+                    if it.get("is_meme"):
+                        it["vol"] = round(meme_vol, 2)
+
+        if selected_bgm and enable_bgm:
+            tracker.log(f"  🎵 Nhạc nền êm dịu: {os.path.basename(selected_bgm)} (Âm lượng: {int(vol * 100)}% | Meme: {int(meme_vol * 100)}%)")
+        else:
+            tracker.log(f"  🔇 Nhạc nền: Tắt (Chỉ dùng giọng đọc & Meme {int(meme_vol * 100)}%)")
 
         bg_mod.build_mixed_audio_with_sfx(
             audio_sequence, mixed_audio_out,
