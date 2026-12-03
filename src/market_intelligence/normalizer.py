@@ -344,9 +344,16 @@ def normalize_threads_comments(item: Dict[str, Any]) -> Tuple[Optional[Dict[str,
             if parsed.scheme != "https" or parsed.hostname not in {"threads.net", "www.threads.net", "threads.com", "www.threads.com"}:
                 permalink = None
         rank = _clean_int(raw.get("rank"))
+        av_url = None
+        for av_cand in (raw.get("avatar_url"), raw.get("profile_pic_url"), raw.get("author_avatar_url")):
+            av_str = _clean_str(av_cand)
+            if av_str and av_str.startswith(("https://", "http://")):
+                av_url = av_str
+                break
         comments.append({
             "comment_id": _clean_str(raw.get("comment_id")),
             "username": _clean_str(raw.get("username")),
+            "avatar_url": av_url,
             "text": _clean_str(raw.get("text")),
             "likes_count": _clean_int(raw.get("likes_count")),
             "replies_count": _clean_int(raw.get("replies_count")),
@@ -856,6 +863,17 @@ def normalize_record(
             extra_meta["comments_crawl"] = comments_crawl
     if author_dict.get("author_type") and not extra_meta.get("author_type"):
         extra_meta["author_type"] = author_dict.get("author_type")
+    for av_cand in (
+        item.get("author_avatar_url"),
+        item.get("avatar_url"),
+        item.get("profile_pic_url"),
+        author_dict.get("avatar_url"),
+        author_dict.get("profile_pic_url"),
+    ):
+        av_str = _clean_str(av_cand)
+        if av_str and av_str.startswith(("https://", "http://")):
+            extra_meta["author_avatar_url"] = av_str
+            break
     v33_obs = item.get("v33_observation") if isinstance(item.get("v33_observation"), dict) else {}
     if v33_obs:
         extra_meta["v33_observation"] = v33_obs

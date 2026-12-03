@@ -413,17 +413,28 @@ def get_realistic_avatar(username: str, size: int = AVATAR_SIZE, avatar_source: 
             if not os.path.exists(cache_path):
                 try:
                     import urllib.request
-                    req = urllib.request.Request(avatar_source, headers={"User-Agent": "Mozilla/5.0"})
+                    req = urllib.request.Request(
+                        avatar_source,
+                        headers={
+                            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                            "Referer": "https://www.threads.net/",
+                        },
+                    )
                     with urllib.request.urlopen(req, timeout=6) as resp:
-                        with open(cache_path, "wb") as f:
-                            f.write(resp.read())
+                        raw_bytes = resp.read()
+                        if len(raw_bytes) > 256:
+                            with open(cache_path, "wb") as f:
+                                f.write(raw_bytes)
                 except Exception:
                     pass
             if os.path.exists(cache_path):
                 try:
                     raw_img = Image.open(cache_path).convert("RGBA")
                 except Exception:
-                    pass
+                    try:
+                        os.remove(cache_path)
+                    except OSError:
+                        pass
         else:
             cand_path = avatar_source if os.path.isabs(avatar_source) else os.path.join(AVATARS_DIR, avatar_source)
             if os.path.exists(cand_path):

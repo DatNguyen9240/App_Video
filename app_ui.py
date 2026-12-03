@@ -898,9 +898,15 @@ HTML_TEMPLATE = """
               <p class="text-[11px] opacity-70 mt-0.5">Quản lý kết nối máy hiện tại và cấp/thu hồi Credential cho thành viên.</p>
             </div>
             <button type="button" @click="testMarketConnection()" :disabled="isTestingConnection"
-              class="px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer">
-              <i class="fa-solid fa-plug-circle-check text-cyan-500 mr-1"></i>Kiểm tra
+              class="px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer disabled:opacity-50">
+              <i :class="isTestingConnection ? 'fa-solid fa-spinner fa-spin text-cyan-500 mr-1' : 'fa-solid fa-plug-circle-check text-cyan-500 mr-1'"></i>{{ isTestingConnection ? 'Đang kiểm tra...' : 'Kiểm tra' }}
             </button>
+          </div>
+
+          <div v-if="marketConnectionNotice" class="p-2.5 rounded-lg border text-xs flex items-center justify-between gap-2"
+            :class="marketConnectionNotice.ok ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700' : 'bg-amber-500/15 border-amber-500/40 text-amber-700'">
+            <span>{{ marketConnectionNotice.text }}</span>
+            <button type="button" @click="marketConnectionNotice = null" class="opacity-70 hover:opacity-100 cursor-pointer">&times;</button>
           </div>
 
           <div class="p-3.5 rounded-xl border border-slate-200/80 space-y-2.5">
@@ -924,7 +930,13 @@ HTML_TEMPLATE = """
           <div class="p-3.5 rounded-xl border border-amber-500/30 space-y-3">
             <div class="flex items-center justify-between">
               <div class="font-bold text-amber-600">Quản trị Cấp / Thu hồi Credential Thành viên</div>
-              <button type="button" @click="loadCloudflareMemberCredentials(true)" class="px-2.5 py-1 rounded border text-[11px] cursor-pointer">Làm mới</button>
+              <button type="button" @click="loadCloudflareMemberCredentials(true)" :disabled="isLoadingCloudflareCredentials"
+                class="px-2.5 py-1 rounded border text-[11px] cursor-pointer disabled:opacity-50">
+                <i v-if="isLoadingCloudflareCredentials" class="fa-solid fa-spinner fa-spin mr-1"></i>{{ isLoadingCloudflareCredentials ? 'Đang tải...' : 'Làm mới' }}
+              </button>
+            </div>
+            <div v-if="cloudflareCredentialAdminError" class="p-2 rounded bg-rose-500/15 border border-rose-500/30 text-[11px] text-rose-600">
+              {{ cloudflareCredentialAdminError }}
             </div>
             <div class="flex flex-wrap gap-2">
               <input v-model="cloudflareAdminTokenInput" :type="showCloudflareAdminToken ? 'text' : 'password'"
@@ -938,9 +950,9 @@ HTML_TEMPLATE = """
               <button type="button" @click="createCloudflareMemberCredential()" :disabled="isCreatingCloudflareCredential || !cloudflareMemberId"
                 class="px-3 py-1.5 rounded-lg datta-btn-purple text-xs cursor-pointer disabled:opacity-50">+ Cấp Credential</button>
             </div>
-            <div v-if="cloudflareCreatedCredential" class="p-2.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 space-y-1">
+            <div v-if="createdCloudflareCredential" class="p-2.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 space-y-1">
               <div class="font-bold text-emerald-700">Token mới (chỉ hiện 1 lần):</div>
-              <div class="font-mono break-all select-all">{{ cloudflareCreatedCredential.token }}</div>
+              <div class="font-mono break-all select-all">{{ createdCloudflareCredential.token }}</div>
             </div>
             <div class="space-y-1.5 max-h-52 overflow-y-auto">
               <div v-if="!(cloudflareMemberCredentials || []).length" class="opacity-60 text-center py-3">Chưa có danh sách thành viên hoặc chưa nạp Admin Token.</div>
@@ -964,7 +976,10 @@ HTML_TEMPLATE = """
               <h2 class="text-sm font-bold"><i class="fa-solid fa-cookie-bite text-amber-500 mr-1.5"></i>Tài khoản &amp; Cookie Nền tảng</h2>
               <p class="text-[11px] opacity-70 mt-0.5">Quản lý Cookie Douyin, Bilibili, TikTok, Facebook dùng chung cho Reup &amp; Crawl.</p>
             </div>
-            <button type="button" @click="loadReupCookieStatus()" class="px-2.5 py-1 rounded border text-xs cursor-pointer"><i class="fa-solid fa-rotate"></i></button>
+            <button type="button" @click="loadReupCookieStatus(true)" :disabled="reup.isLoadingCookies"
+              class="px-2.5 py-1 rounded border text-xs cursor-pointer disabled:opacity-50" title="Làm mới trạng thái Cookie">
+              <i class="fa-solid fa-rotate" :class="{ 'fa-spin': reup.isLoadingCookies }"></i>
+            </button>
           </div>
 
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -1132,12 +1147,14 @@ HTML_TEMPLATE = """
             <div class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-900/70 border border-slate-800">
               <div class="flex items-center gap-2 min-w-0">
                 <span class="text-xs font-bold text-slate-300 shrink-0"><i class="fa-solid fa-microphone-lines text-pink-400 mr-1"></i>Giọng chính:</span>
-                <select v-model="authorVoiceInput" @change="settings.voice = authorVoiceInput" class="glass-input rounded-lg px-2.5 py-1.5 text-xs bg-slate-800 text-slate-200 max-w-xs">
-                  <option value="nam_hai">🎙️ Nam Kể Chuyện</option>
-                  <option value="nam_tram_hai">🎬 Nam Trầm Điện Ảnh</option>
-                  <option value="hoai_my">🌸 Nữ Truyền Cảm</option>
-                  <option value="nu_cakhia">🔥 Nữ Sắc Bén</option>
-                  <option value="nu_nhinhanh">✨ Nữ Năng Động</option>
+                <select v-model="authorVoiceInput" @change="settings.voice = authorVoiceInput; post.voice_id = authorVoiceInput" class="glass-input rounded-lg px-2.5 py-1.5 text-xs bg-slate-800 text-slate-200 max-w-xs">
+                  <option value="capcut:BV075_streaming">🎙️ [CapCut] Thanh Niên Tự Tin</option>
+                  <option value="capcut:BV074_streaming">🎙️ [CapCut] Cô Gái Hoạt Ngôn</option>
+                  <option value="capcut:multi_female_richgirl_uranus_bigtts">🎙️ [CapCut] Nữ Review Hot</option>
+                  <option value="capcut:multi_male_felipe_uranus_bigtts">🎙️ [CapCut] Giọng Nam Trầm</option>
+                  <option value="vieneu:default">🧠 [VieNeu] Mặc định tiếng Việt</option>
+                  <option value="nam_hai">🎙️ OmniVoice Nam Kể Chuyện</option>
+                  <option value="hoai_my">🌸 OmniVoice Nữ Truyền Cảm</option>
                 </select>
                 <button type="button" @click="previewVoice(authorVoiceInput, settings.rate, 'author')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-xs text-slate-200 cursor-pointer">Thử</button>
               </div>
@@ -1415,6 +1432,11 @@ HTML_TEMPLATE = """
                 </label>
                 <div class="flex items-center gap-1.5">
                   <select v-model="post.voice_id" class="flex-1 glass-input rounded-xl px-3 py-2 text-xs bg-slate-800 text-slate-200 font-medium">
+                    <option value="capcut:BV075_streaming">🎙️ [CapCut] Thanh Niên Tự Tin</option>
+                    <option value="capcut:BV074_streaming">🎙️ [CapCut] Cô Gái Hoạt Ngôn</option>
+                    <option value="capcut:multi_female_richgirl_uranus_bigtts">🎙️ [CapCut] Nữ Review Hot</option>
+                    <option value="capcut:multi_male_felipe_uranus_bigtts">🎙️ [CapCut] Giọng Nam Trầm</option>
+                    <option value="vieneu:default">🧠 [VieNeu] Mặc định tiếng Việt</option>
                     <option value="nam_hai">🎙️ OmniVoice Nam Kể Chuyện</option>
                     <option value="nam_tram_hai">🎬 OmniVoice Nam Trầm Điện Ảnh</option>
                     <option value="hoai_my">🌸 OmniVoice Nữ Truyền Cảm</option>
@@ -1449,19 +1471,23 @@ HTML_TEMPLATE = """
                 placeholder="Nội dung bài đăng chính..."></textarea>
             </div>
             
-            <!-- Avatar Picker Row for Author -->
+            <!-- Avatar & Meme Picker Row for Author -->
             <div class="flex items-center gap-3 p-3 rounded-xl bg-slate-950/50 border border-slate-800/80 flex-wrap">
-              <img :src="getAvatarThumb(post.avatar_url || post.avatar_path)" alt="Author Avatar"
+              <img :src="getAvatarThumb(post.avatar_url || post.avatar_path)" referrerpolicy="no-referrer"
+                @error="$event.target.src='/api/avatar_file/female_office_1.jpg'" alt="Author Avatar"
                 class="w-10 h-10 rounded-full border-2 border-indigo-500/60 object-cover shadow-md bg-slate-800 flex-shrink-0">
-              <div class="flex-1 min-w-[200px]">
-                <input v-model="post.avatar_url" type="text" placeholder="Dán link ảnh đại diện hoặc để trống để tự động lấy từ kho người thật"
+              <div class="flex-1 min-w-[180px]">
+                <input v-model="post.avatar_url" type="text" placeholder="Link Avatar thật (tự nạp từ Muse) hoặc để trống dùng kho"
                   class="w-full glass-input rounded-xl px-3 py-1.5 text-xs font-mono text-slate-300">
               </div>
-              <button @click="openAvatarModal('author')"
-                class="px-4 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-indigo-500/40 text-xs font-semibold flex items-center gap-2 transition cursor-pointer shadow-sm">
-                <i class="fa-solid fa-image-portrait"></i>
-                <span>📷 Chọn Avatar Người Thật</span>
+              <button type="button" @click="openAvatarModal('author')"
+                class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-indigo-500/40 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer">
+                <i class="fa-solid fa-image-portrait"></i><span>Avatar</span>
               </button>
+              <select v-model="post.meme_file" class="glass-input rounded-xl px-2.5 py-1.5 text-xs bg-slate-800 text-slate-200 max-w-[230px]">
+                <option value="">🎲 Tự động đổi Meme có tiếng mỗi 6s</option>
+                <option v-for="m in reupMemesCatalog" :key="'pm-' + m.id" :value="m.filename">{{ m.filename }} {{ m.has_audio ? '🔊' : '🔇' }}</option>
+              </select>
             </div>
           </div>
 
@@ -1636,6 +1662,11 @@ HTML_TEMPLATE = """
                   <label class="text-xs font-semibold text-slate-400 block mb-1">Giọng đọc:</label>
                   <div class="flex items-center gap-1.5">
                     <select v-model="cmt.voice_id" class="flex-1 glass-input rounded-xl px-3 py-1.5 text-xs bg-slate-800 text-slate-200 font-medium">
+                      <option value="capcut:BV074_streaming">🎙️ [CapCut] Cô Gái Hoạt Ngôn</option>
+                      <option value="capcut:BV075_streaming">🎙️ [CapCut] Thanh Niên Tự Tin</option>
+                      <option value="capcut:multi_female_richgirl_uranus_bigtts">🎙️ [CapCut] Nữ Review Hot</option>
+                      <option value="capcut:multi_male_felipe_uranus_bigtts">🎙️ [CapCut] Giọng Nam Trầm</option>
+                      <option value="vieneu:default">🧠 [VieNeu] Mặc định tiếng Việt</option>
                       <option value="nu_cakhia">🔥 OmniVoice Nữ Sắc Bén</option>
                       <option value="nam_hai">🎙️ OmniVoice Nam Kể Chuyện</option>
                       <option value="nam_tram_hai">🎬 OmniVoice Nam Trầm Điện Ảnh</option>
@@ -1692,19 +1723,27 @@ HTML_TEMPLATE = """
                 class="w-full glass-input rounded-xl p-3.5 text-sm focus:outline-none placeholder-slate-500 leading-relaxed text-slate-100"
                 :placeholder="'Bình luận ' + (idx+1) + '...'"></textarea>
 
-              <!-- Row 4: Avatar Picker for Commenter -->
-              <div class="flex items-center gap-3 pt-0.5 text-xs text-slate-400 flex-wrap">
-                <img :src="getAvatarThumb(cmt.avatar_url || cmt.avatar_path)" alt="Comment Avatar"
+              <!-- Row 4: Avatar, Meme & Include Checkbox for Commenter -->
+              <div class="flex items-center gap-2.5 pt-0.5 text-xs text-slate-400 flex-wrap">
+                <label class="flex items-center gap-1.5 cursor-pointer text-emerald-400 font-semibold shrink-0" title="Tick để đưa bình luận này vào video">
+                  <input type="checkbox" :checked="cmt.selected !== false" @change="cmt.selected = $event.target.checked" class="accent-emerald-500">
+                  <span>Dùng</span>
+                </label>
+                <img :src="getAvatarThumb(cmt.avatar_url || cmt.avatar_path)" referrerpolicy="no-referrer"
+                  @error="$event.target.src='/api/avatar_file/female_office_1.jpg'" alt="Comment Avatar"
                   class="w-8 h-8 rounded-full border border-slate-700 object-cover bg-slate-800 flex-shrink-0">
-                <div class="flex-1 min-w-[200px]">
-                  <input v-model="cmt.avatar_url" type="text" placeholder="Link ảnh hoặc để trống để gán ảnh thật"
+                <div class="flex-1 min-w-[160px]">
+                  <input v-model="cmt.avatar_url" type="text" placeholder="Link avatar thật hoặc để trống dùng kho"
                     class="w-full glass-input rounded-xl px-3 py-1.5 text-xs font-mono text-slate-300">
                 </div>
-                <button @click="openAvatarModal('comment', idx)"
-                  class="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-indigo-500/30 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer">
-                  <i class="fa-solid fa-image-portrait"></i>
-                  <span>📷 Chọn Avatar</span>
+                <button type="button" @click="openAvatarModal('comment', idx)"
+                  class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-indigo-500/30 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer">
+                  <i class="fa-solid fa-image-portrait"></i><span>Avatar</span>
                 </button>
+                <select v-model="cmt.meme_file" class="glass-input rounded-xl px-2.5 py-1.5 text-xs bg-slate-800 text-slate-200 max-w-[200px]">
+                  <option value="">🎲 Meme tự động theo cảm xúc</option>
+                  <option v-for="m in reupMemesCatalog" :key="'cm-' + idx + '-' + m.id" :value="m.filename">{{ m.filename }} {{ m.has_audio ? '🔊' : '🔇' }}</option>
+                </select>
               </div>
             </div>
           </div>
@@ -2164,13 +2203,13 @@ HTML_TEMPLATE = """
             </div>
           </div>
 
-          <!-- Cards Preview Display -->
-          <div v-show="previewMode === 'cards'" class="w-full space-y-4 max-h-[820px] overflow-y-auto pr-2">
-            <div v-if="!post || !post.username || !post.content" class="text-center p-8 text-slate-500 text-xs space-y-2.5">
+          <!-- Cards Preview Display (9:16 Wireframe Split Meme theo video mẫu) -->
+          <div v-show="previewMode === 'cards'" class="w-full space-y-4 max-h-[820px] overflow-y-auto pr-1">
+            <div v-if="!post || !post.content" class="text-center p-8 text-slate-500 text-xs space-y-2.5">
               <i class="fa-solid fa-wand-magic-sparkles text-3xl text-indigo-400/60 mb-2"></i>
-              <div class="font-bold text-slate-200 text-sm">Chưa Có Kịch Bản</div>
+              <div class="font-bold text-slate-200 text-sm">Chưa Có Nội Dung</div>
               <div class="text-slate-400 max-w-[280px] mx-auto leading-relaxed">
-                Nhập chủ đề ở khung bên trái rồi bấm <strong class="text-indigo-400">"Tạo Kịch Bản Để Duyệt"</strong> hoặc <strong class="text-pink-400">"Tự Động 1-Click"</strong> để tạo mới!
+                Vào <strong>Market Intelligence</strong> bấm <strong class="text-indigo-400">Nạp Studio</strong> để lấy bài &amp; bình luận thật, hoặc nhập trực tiếp ở bên trái.
               </div>
             </div>
 
@@ -2231,6 +2270,63 @@ HTML_TEMPLATE = """
 
             <!-- Xem trước thẻ Threads / Facebook / Instagram -->
             <template v-else>
+<!-- Khung 9:16 trực quan chuẩn Video Mẫu -->
+            <div class="space-y-3">
+              <div class="flex items-center justify-between gap-2 flex-wrap text-xs">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <button type="button" @click="previewCardIndex = -1"
+                    :class="previewCardIndex === -1 ? 'bg-indigo-600 text-white font-bold' : 'bg-slate-800 text-slate-300'"
+                    class="px-2.5 py-1 rounded-lg cursor-pointer">Bài chính</button>
+                  <button v-for="(cmt, cIdx) in (post.comments || []).filter(c => c.selected !== false)" :key="'pv-c-' + cIdx"
+                    type="button" @click="previewCardIndex = cIdx"
+                    :class="previewCardIndex === cIdx ? 'bg-indigo-600 text-white font-bold' : 'bg-slate-800 text-slate-300'"
+                    class="px-2 py-1 rounded-lg cursor-pointer">BL #{{ cIdx + 1 }}</button>
+                </div>
+                <button type="button" @click="refreshCardPreview()" class="text-indigo-400 hover:text-indigo-300 font-semibold cursor-pointer">
+                  <i class="fa-solid fa-arrows-rotate mr-1"></i>Render PNG
+                </button>
+              </div>
+
+              <!-- Mockup 9:16 Wireframe + White Threads Card + Bottom Meme -->
+              <div class="mx-auto w-full max-w-[320px] aspect-[9/16] rounded-2xl overflow-hidden border border-slate-700 shadow-2xl flex flex-col justify-center p-3 gap-0"
+                style="background-color:#05070b; background-image: linear-gradient(rgba(255,255,255,0.12) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.12) 1px, transparent 1px); background-size: 28px 28px;">
+                <!-- Top White Threads Card -->
+                <div class="bg-white text-slate-900 rounded-t-xl p-3 space-y-2 shadow-lg">
+                  <div class="flex items-center justify-between">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <img :src="getAvatarThumb(previewCardIndex === -1 ? (post.avatar_url || post.avatar_path) : ((post.comments.filter(c => c.selected !== false)[previewCardIndex] || {}).avatar_url || ''))"
+                        referrerpolicy="no-referrer" @error="$event.target.src='/api/avatar_file/female_office_1.jpg'"
+                        class="w-7 h-7 rounded-full object-cover bg-slate-200 shrink-0">
+                      <span class="font-bold text-xs truncate text-slate-900">
+                        {{ previewCardIndex === -1 ? (post.username || 'threads_user') : ((post.comments.filter(c => c.selected !== false)[previewCardIndex] || {}).username || 'commenter') }}
+                      </span>
+                    </div>
+                    <span class="font-extrabold text-xs text-slate-900">@ threads</span>
+                  </div>
+                  <div class="text-[11px] leading-snug text-slate-900 line-clamp-6 whitespace-pre-line">
+                    {{ previewCardIndex === -1 ? post.content : ((post.comments.filter(c => c.selected !== false)[previewCardIndex] || {}).content || '') }}
+                  </div>
+                  <div class="flex items-center gap-4 text-[10px] text-slate-600 pt-1">
+                    <span>♡ {{ previewCardIndex === -1 ? (post.likes || 0) : ((post.comments.filter(c => c.selected !== false)[previewCardIndex] || {}).likes || 0) }}</span>
+                    <span>💬 {{ previewCardIndex === -1 ? (post.comments || []).filter(c => c.selected !== false).length : 0 }}</span>
+                    <span>🔁</span>
+                  </div>
+                </div>
+                <!-- Bottom Meme Clip Box -->
+                <div class="bg-slate-900/95 border-t border-slate-700 rounded-b-xl h-[150px] flex flex-col items-center justify-center text-center p-3 text-slate-200">
+                  <i class="fa-solid fa-film text-2xl text-teal-400 mb-1.5"></i>
+                  <div class="text-[11px] font-bold">
+                    {{ (previewCardIndex === -1 ? post.meme_file : ((post.comments.filter(c => c.selected !== false)[previewCardIndex] || {}).meme_file)) || '🎲 Tự động đổi Meme có tiếng mỗi ~6s' }}
+                  </div>
+                  <div class="text-[10px] text-slate-400 mt-0.5">Clip Meme 16:9 kèm âm thanh gốc</div>
+                </div>
+              </div>
+
+              <button type="button" @click="startRender()" :disabled="pipelineState.is_running"
+                class="w-full py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:opacity-95 text-slate-950 font-extrabold text-xs shadow-lg cursor-pointer disabled:opacity-40">
+                <i class="fa-solid fa-clapperboard mr-1.5"></i>🎬 XUẤT VIDEO THREADS (9:16 SPLIT MEME)
+              </button>
+            </div>
               <div class="flex items-center justify-between">
                 <div class="flex items-center gap-2">
                   <span class="text-xs text-indigo-300 font-bold uppercase tracking-wider flex items-center gap-1.5">
@@ -2281,26 +2377,7 @@ HTML_TEMPLATE = """
           </div>
         </div>
 
-        <!-- Section 4: Batch Factory (Sản Xuất Hàng Loạt) -->
-        <div class="glass-panel rounded-2xl p-6 shadow-xl space-y-3.5">
-          <div class="flex items-center justify-between">
-            <h3 class="text-xs font-bold uppercase tracking-wider text-amber-400 flex items-center gap-2">
-              <i class="fa-solid fa-industry"></i> Sản Xuất Hàng Loạt (Batch Mode)
-            </h3>
-            <span class="text-xs text-slate-400 font-medium">Tự động 100%</span>
-          </div>
 
-          <p class="text-xs text-slate-300 leading-relaxed">
-            Hệ thống tự động dùng Gemini AI nghĩ kịch bản khác nhau, cắt nền và render liên tục theo số lượng bạn chọn.
-          </p>
-
-          <div class="flex items-center gap-3">
-            <button v-for="cnt in [3, 5, 10]" :key="cnt" @click="startBatch(cnt)" :disabled="pipelineState.is_running"
-              class="flex-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700/60 text-xs font-bold text-slate-200 transition disabled:opacity-40 cursor-pointer shadow-sm">
-              Tạo {{ cnt }} Video
-            </button>
-          </div>
-        </div>
 
       </div>
 
@@ -5510,6 +5587,7 @@ HTML_TEMPLATE = """
           showReupAdvanced: false,
           showLegacyAiThreadsGenerator: false,
           showThreadsAiDirectorConfig: false,
+          previewCardIndex: -1,
           topicInput: '',
           storyModeInput: 'auto',
           reup: {
@@ -5518,6 +5596,7 @@ HTML_TEMPLATE = """
             customCookiesText: '',
             showCookieInput: false,
             isSavingCookies: false,
+            isLoadingCookies: false,
             cookieStatus: { has_cookies: false, cookie_count: 0, domains: [], source: null },
             crawlQuery: '',
             crawlLimit: 12,
@@ -6059,6 +6138,7 @@ HTML_TEMPLATE = """
         }
       },
       mounted() {
+        this.applyBodyTheme();
         this.loadSettings();
         this.loadBgmList();
         this.loadCurrentScript();
@@ -7653,10 +7733,12 @@ HTML_TEMPLATE = """
                   : `⚠️ Credential được Worker chấp nhận; D1/Drive chưa sẵn sàng. ${data.error || ''}`)
                 : `⚠️ ${data.error || 'Không thể kết nối Cloudflare Worker'}`
             };
+            this.notify(this.marketConnectionNotice.text, this.marketConnectionNotice.ok ? 'success' : 'error');
           } catch (e) {
             this.cloudflareConnectionChecked = true;
             this.cloudflareAuthenticationState = false;
             this.marketConnectionNotice = { ok: false, text: 'Lỗi kiểm tra kết nối: ' + e };
+            this.notify(this.marketConnectionNotice.text, 'error');
           } finally {
             this.isTestingConnection = false;
           }
@@ -7772,7 +7854,7 @@ HTML_TEMPLATE = """
             this.cloudflareCredentialAdminError = String(e.message || e);
           }
         },
-        async loadCloudflareMemberCredentials() {
+        async loadCloudflareMemberCredentials(showToast = false) {
           this.isLoadingCloudflareCredentials = true;
           this.cloudflareCredentialAdminError = '';
           try {
@@ -7780,8 +7862,14 @@ HTML_TEMPLATE = """
             const data = await res.json();
             if (!res.ok || !data.success) throw new Error(data.error || 'Chỉ credential quản trị mới được xem danh sách.');
             this.cloudflareMemberCredentials = data.credentials || [];
+            if (showToast) {
+              this.notify(`✅ Đã làm mới danh sách (${this.cloudflareMemberCredentials.length} thành viên).`, 'success');
+            }
           } catch (e) {
             this.cloudflareCredentialAdminError = String(e.message || e);
+            if (showToast) {
+              this.notify('⚠️ ' + this.cloudflareCredentialAdminError, 'error');
+            }
           } finally {
             this.isLoadingCloudflareCredentials = false;
           }
@@ -7896,8 +7984,54 @@ HTML_TEMPLATE = """
         useMarketItemInStudio(item) {
           const prep = this._prepareMarketItemPayload(item);
           if (!prep) return;
+          const meta = item.extra_meta || {};
+          const rawAuthor = String(item.author_handle || meta.author_handle || 'threads_user').replace(/^@/, '');
+          const rawComments = (item.platform === 'threads' && meta.comments_crawl?.status !== 'failed')
+            ? (meta.comments_top || [])
+            : [];
+          const voicePost = this.authorVoiceInput || 'capcut:BV075_streaming';
+          const voiceCmt = 'capcut:BV074_streaming';
+
+          this.post = {
+            ...(this.post || {}),
+            platform: 'threads',
+            username: rawAuthor,
+            content: String(item.text_content || item.summary_vi || item.title || '').trim(),
+            avatar_url: String(meta.author_avatar_url || item.author_avatar_url || ''),
+            avatar_path: '',
+            likes: Number(item.likes || meta.likes_count || 1200),
+            is_verified: Boolean(meta.is_verified ?? false),
+            voice_id: voicePost,
+            meme_file: '',
+            sentence_reveal_mode: 'standard_full',
+            enable_illustration: false,
+            cta_question: '',
+            comments: rawComments.map((c, idx) => ({
+              username: String(c.username || `user_${idx + 1}`).replace(/^@/, ''),
+              content: String(c.text || '').trim(),
+              reply_to: rawAuthor,
+              avatar_url: String(c.avatar_url || c.profile_pic_url || ''),
+              avatar_path: '',
+              likes: Number(c.likes_count || 0),
+              emotion: 'funny',
+              sfx: 'none',
+              voice_id: voiceCmt,
+              meme_file: '',
+              selected: idx < 6
+            })).filter(c => c.content)
+          };
+          this.settings.platform = 'threads';
+          this.settings.layout_preset = 'threads_split_meme';
+          this.settings.bg_mode = 'wireframe_grid';
+          this.previewCardIndex = -1;
+          this.previewMode = 'cards';
           this.currentTab = 'studio';
-          this.notify(prep.isUnverified ? '⚠️ Đã nạp dữ liệu chưa xác minh vào Studio (cần kiểm chứng lại).' : '🎬 Đã nạp dữ liệu Market Intelligence vào Studio!', prep.isUnverified ? 'warning' : 'success');
+          this.notify(
+            prep.isUnverified
+              ? '⚠️ Đã nạp bài & bình luận (cần xác minh) thẳng vào Studio!'
+              : `🎬 Đã nạp bài @${rawAuthor} + ${this.post.comments.length} bình luận thật vào Studio!`,
+            prep.isUnverified ? 'warning' : 'success'
+          );
         },
         async createVideoFromMarketItem(item) {
           const prep = this._prepareMarketItemPayload(item);
@@ -8538,7 +8672,8 @@ HTML_TEMPLATE = """
           if (!val) return 'Chưa rõ ngày';
           return String(val).replace('T', ' ').slice(0, 16);
         },
-        async loadReupCookieStatus() {
+        async loadReupCookieStatus(showToast = false) {
+          this.reup.isLoadingCookies = true;
           try {
             const res = await fetch('/api/reup/cookies');
             const data = await res.json();
@@ -8552,8 +8687,19 @@ HTML_TEMPLATE = """
               if (data.has_cookies && !this.reup.browserCookies) {
                 this.reup.browserCookies = 'manual';
               }
+              if (showToast) {
+                const cnt = this.reup.cookieStatus.cookie_count || 0;
+                const doms = (this.reup.cookieStatus.domains || []).length;
+                this.notify(`✅ Đã làm mới Cookie: ${cnt} cookies (${doms} domains).`, 'success');
+              }
+            } else if (showToast) {
+              this.notify(data.error || 'Không tải được trạng thái Cookie.', 'error');
             }
-          } catch (e) {}
+          } catch (e) {
+            if (showToast) this.notify('Lỗi tải Cookie: ' + e, 'error');
+          } finally {
+            this.reup.isLoadingCookies = false;
+          }
         },
         _isCreatorProfileUrl(url) {
           const u = String(url || '').trim().toLowerCase();
@@ -8678,9 +8824,15 @@ HTML_TEMPLATE = """
           this.creatorCrawler.form.cookiesText = this.sharedReupCookiesText;
           this.reup.customCookiesText = this.sharedReupCookiesText;
         },
+        applyBodyTheme() {
+          const bg = this.uiDarkMode ? '#0B1120' : '#F4F7FA';
+          document.documentElement.style.backgroundColor = bg;
+          document.body.style.backgroundColor = bg;
+        },
         toggleUiTheme() {
           this.uiDarkMode = !this.uiDarkMode;
           localStorage.setItem('app_video_theme', this.uiDarkMode ? 'dark' : 'light');
+          this.applyBodyTheme();
         },
         async loadDashboardOverview() {
           try {
@@ -9750,10 +9902,12 @@ def api_render_video():
 
         comments = []
         for idx, c in enumerate(p_data.get("comments", []), 1):
+            if c.get("selected") is False:
+                continue
             r_info = roles.get(f"commenter_{idx}", {})
             cmt_rate = chosen_rate if chosen_rate else r_info.get("rate", "+20%")
-            cmt_voice = c.get("voice_id") or r_info.get("voice", "vi-VN-HoaiMyNeural")
-            comments.append(content_mod.Comment(
+            cmt_voice = c.get("voice_id") or r_info.get("voice", "capcut:BV074_streaming")
+            cmt_obj = content_mod.Comment(
                 username=c.get("username", "user"),
                 content=c.get("content", ""),
                 reply_to=c.get("reply_to", "") or p_data.get("username", "author"),
@@ -9768,7 +9922,9 @@ def api_render_video():
                 pitch_offset=r_info.get("pitch", "+2Hz"),
                 pause_before_ms=int(c.get("pause_before_ms", 200)),
                 pause_after_ms=int(c.get("pause_after_ms", 350))
-            ))
+            )
+            cmt_obj.meme_file = str(c.get("meme_file") or "")
+            comments.append(cmt_obj)
 
         platform = sets.get("platform") or p_data.get("platform") or "threads"
         author_role = roles.get("author", {})
@@ -9802,6 +9958,7 @@ def api_render_video():
             platform=platform,
             comments=comments
         )
+        post_obj.meme_file = str(p_data.get("meme_file") or "")
         post_obj.documentary_scenes = p_data.get("documentary_scenes", [])
         post_obj.story_badge = p_data.get("story_badge", "")
         post_obj.video_title = p_data.get("video_title", "")

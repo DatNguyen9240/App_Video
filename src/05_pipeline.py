@@ -78,31 +78,63 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950):
     meme_h = 534
     meme_y = post_y + card_h
 
-    def _add_meme_for_segment(seg_start: float, seg_end: float, emotion: str, text_hint: str):
-        meme = meme_sound_manager.pick_meme_with_audio(emotion, keywords=text_hint, used_ids=used_memes, require_audio=True)
-        if not meme:
-            return
-        used_memes.add(meme["id"])
-        timeline.append({
-            "image": meme["visual_path"],
-            "start": seg_start,
-            "end": seg_end,
-            "x": str(post_x),
-            "y": str(meme_y),
-            "width": card_w,
-            "height": meme_h,
-            "is_video": bool(meme.get("is_video")),
-            "is_gif": not bool(meme.get("is_video")) and meme["visual_path"].lower().endswith(".gif"),
-            "type": "threads_split_meme_clip",
-            "transition": "none",
-            "enable_slide": False,
-        })
-        if meme.get("audio_path"):
-            overlay_sfx.append({
-                "path": meme["audio_path"],
-                "start_ms": int(seg_start * 1000) + 150,
-                "volume": 0.85,
+    def _add_meme_for_segment(
+        seg_start: float,
+        seg_end: float,
+        emotion: str,
+        text_hint: str,
+        explicit_meme_file: str = "",
+        beat_sec: float = 6.0,
+    ):
+        total_dur = max(0.5, seg_end - seg_start)
+        slices: list[tuple[float, float]] = []
+        if total_dur <= beat_sec + 1.5:
+            slices.append((seg_start, seg_end))
+        else:
+            t = seg_start
+            while t < seg_end - 0.1:
+                nxt = min(seg_end, t + beat_sec)
+                if seg_end - nxt < 2.5:
+                    nxt = seg_end
+                slices.append((t, nxt))
+                t = nxt
+
+        for s_idx, (sl_start, sl_end) in enumerate(slices):
+            meme = None
+            if s_idx == 0 and explicit_meme_file:
+                meme = meme_sound_manager.resolve_meme_entry(explicit_meme_file)
+            if not meme:
+                meme = meme_sound_manager.pick_meme_with_audio(
+                    emotion, keywords=text_hint, used_ids=used_memes, require_audio=True
+                )
+            if not meme and used_memes:
+                used_memes.clear()
+                meme = meme_sound_manager.pick_meme_with_audio(
+                    emotion, keywords=text_hint, used_ids=used_memes, require_audio=True
+                )
+            if not meme:
+                continue
+            used_memes.add(meme["id"])
+            timeline.append({
+                "image": meme["visual_path"],
+                "start": sl_start,
+                "end": sl_end,
+                "x": str(post_x),
+                "y": str(meme_y),
+                "width": card_w,
+                "height": meme_h,
+                "is_video": bool(meme.get("is_video")),
+                "is_gif": not bool(meme.get("is_video")) and meme["visual_path"].lower().endswith(".gif"),
+                "type": "threads_split_meme_clip",
+                "transition": "none",
+                "enable_slide": False,
             })
+            if meme.get("audio_path"):
+                overlay_sfx.append({
+                    "path": meme["audio_path"],
+                    "start_ms": int(sl_start * 1000) + 150,
+                    "volume": 0.85,
+                })
 
     cur_t = 0.0
     if os.path.exists(post_img):
@@ -117,7 +149,13 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950):
             "transition": "slide_up",
             "enable_slide": True,
         })
-    _add_meme_for_segment(cur_t, cur_t + post_dur, "shock", getattr(post, "content", ""))
+    _add_meme_for_segment(
+        cur_t,
+        cur_t + post_dur,
+        "shock",
+        getattr(post, "content", ""),
+        explicit_meme_file=str(getattr(post, "meme_file", "") or ""),
+    )
     audio_sequence.append(post_aud)
     cur_t += post_dur
 
@@ -146,7 +184,15 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950):
             })
         meme_y = cmt_y + min(cmt_h, 760)
         emo = str(cmt.get("emotion") or "funny")
-        _add_meme_for_segment(cur_t, cur_t + cmt_dur, emo, str(cmt.get("text") or ""))
+        src_cmt = post.comments[idx - 1] if idx - 1 < len(getattr(post, "comments", []) or []) else None
+        explicit_meme = str(getattr(src_cmt, "meme_file", "") or cmt.get("meme_file") or "")
+        _add_meme_for_segment(
+            cur_t,
+            cur_t + cmt_dur,
+            emo,
+            str(cmt.get("text") or ""),
+            explicit_meme_file=explicit_meme,
+        )
         audio_sequence.append(cmt["path"])
         cur_t += cmt_dur
 
