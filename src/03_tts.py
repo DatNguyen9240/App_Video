@@ -69,9 +69,32 @@ DEFAULT_VOICE, DEFAULT_RATE = get_configured_voice_and_rate()
 
 
 def clean_for_tts(text: str) -> str:
-    """Loại bỏ emoji, ký tự đặc biệt gây lỗi SSML và chuẩn hóa các ký hiệu %, số, từ tiếng Anh sang tiếng Việt chuẩn."""
-    cleaned = text.replace("%", " phần trăm ").replace("&", " và ").replace("@", " a còng ")
-    # Chuyển đổi các từ tiếng Anh / tiếng lóng hay bị Edge-TTS từ chối (NoAudioReceived)
+    """Loại bỏ URL, emoji, ký tự đặc biệt/rác và chuẩn hóa teencode sang tiếng Việt đọc tự nhiên."""
+    cleaned = str(text or "")
+    # Xóa URL để TTS không đọc từng chữ cái đường dẫn
+    cleaned = re.sub(r"https?://\S+|www\.\S+", " ", cleaned)
+    # Xóa ký tự khối/hình học (như ▓, █, ░) và emoticon text (=))), :)), :v)
+    cleaned = re.sub(r"[\u2500-\u25FF]+", " ", cleaned)
+    cleaned = re.sub(r"(?:=+\)+|:+\)+|:+\(+)", " ", cleaned)
+
+    cleaned = cleaned.replace("%", " phần trăm ").replace("&", " và ").replace("@", " a còng ")
+    # Chuẩn hóa từ viết tắt & tiếng lóng phổ biến trên Threads
+    word_replacements = {
+        "ko": "không",
+        "k": "không",
+        "đc": "được",
+        "dc": "được",
+        "cty": "công ty",
+        "ckđ": "che khuyết điểm",
+        "nv": "nhân viên",
+        "kpi": "ca pê i",
+        "2end": "hàng si",
+        "cmt": "bình luận",
+        "ib": "nhắn tin",
+    }
+    for k, v in word_replacements.items():
+        cleaned = re.sub(rf"(?<!\w){re.escape(k)}(?!\w)", v, cleaned, flags=re.IGNORECASE)
+
     replacements = {
         "cotton 100%": "vải sợi bông một trăm phần trăm",
         "cotton": "vải sợi bông",
@@ -82,16 +105,83 @@ def clean_for_tts(text: str) -> str:
         "200k": "hai trăm nghìn",
         "cành": "nghìn",
         "áo lót": "áo hai dây",
-        "quần lót": "đồ mặc trong"
+        "quần lót": "đồ mặc trong",
     }
     for k, v in replacements.items():
         cleaned = re.sub(re.escape(k), v, cleaned, flags=re.IGNORECASE)
 
     cleaned = re.sub(r"[^\u0000-\u2BFF]+", " ", cleaned)
-    for ch in ["'", '"', "‘", "’", "“", "”", "`", "<", ">", "\\", "/", "^", "|", "[", "]", "{", "}"]:
+    for ch in ["'", '"', "‘", "’", "“", "”", "`", "<", ">", "\\", "/", "^", "|", "[", "]", "{", "}", "*"]:
         cleaned = cleaned.replace(ch, " ")
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return unicodedata.normalize("NFC", cleaned)
+
+
+def _has_speakable_text(text: str) -> bool:
+    return bool(re.search(r"[0-9A-Za-zÀ-ỹ]", text or ""))
+
+
+def _split_tts_chunks(text: str, max_chars: int = 260) -> list[str]:
+    """Chia văn bản dài thành các đoạn <= max_chars theo dấu câu để tránh timeout/cắt cụt TTS."""
+    txt = (text or "").strip()
+    if len(txt) <= max_chars:
+        return [txt] if txt else []
+    parts = re.split(r"(?<=[.!?;,\n])\s+", txt)
+    chunks: list[str] = []
+    cur = ""
+    for part in parts:
+        p = part.strip()
+        if not p:
+            continue
+        if len(p) > max_chars:
+            if cur:
+                chunks.append(cur)
+                cur = ""
+            words = p.split()
+            buf = ""
+            for w in words:
+                if buf and len(buf) + 1 + len(w) > max_chars:
+                    chunks.append(buf)
+                    buf = w
+                else:
+                    buf = f"{buf} {w}".strip()
+            if buf:
+                chunks.append(buf)
+        elif cur and len(cur) + 1 + len(p) > max_chars:
+            chunks.append(cur)
+            cur = p
+        else:
+            cur = f"{cur} {p}".strip()
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def _concat_mp3_chunks(chunk_paths: list[str], output_path: str) -> bool:
+    """Ghép nhiều đoạn MP3 ngắn thành 1 file MP3 chuẩn bằng FFmpeg."""
+    if not chunk_paths:
+        return False
+    if len(chunk_paths) == 1:
+        shutil.copy2(chunk_paths[0], output_path)
+        return verify_and_standardize_mp3(output_path)
+    exe = get_ffmpeg_exe()
+    list_file = output_path + ".concat.txt"
+    with open(list_file, "w", encoding="utf-8") as f:
+        for cp in chunk_paths:
+            safe_p = os.path.abspath(cp).replace("\\", "/").replace("'", "'\\''")
+            f.write(f"file '{safe_p}'\n")
+    try:
+        cmd = [
+            exe, "-y", "-f", "concat", "-safe", "0", "-i", list_file,
+            "-ar", "44100", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "256k", output_path,
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        return res.returncode == 0 and verify_and_standardize_mp3(output_path)
+    finally:
+        try:
+            os.remove(list_file)
+        except OSError:
+            pass
 
 
 def apply_spatial_panning(filepath: str, direction: str = "center") -> bool:
@@ -558,6 +648,95 @@ def synthesize_fallback_tone(text: str, output_path: str) -> bool:
         return False
 
 
+def _synthesize_single_chunk(
+    cleaned: str,
+    output_path: str,
+    *,
+    voice: str,
+    rate: str,
+    pitch: str,
+    style: str,
+    extra_filter: str,
+) -> bool:
+    import tts_providers
+
+    v_low = (voice or "capcut:BV075_streaming").strip().lower()
+    mapped_legacy = VOICE_MAP.get(v_low, v_low)
+    capcut_fallback_voice = tts_providers.LEGACY_TO_CAPCUT_MAP.get(
+        mapped_legacy,
+        "capcut:BV074_streaming" if any(k in v_low for k in ("nu", "female", "hoai", "chi")) else "capcut:BV075_streaming",
+    )
+    vieneu_fallback_voice = "vieneu:hoat_ngon" if any(k in v_low for k in ("bv074", "bv421", "bv562", "nu", "female", "hoai", "chi")) else "vieneu:thanh_nien"
+    edge_fallback_voice = resolve_voice_id(voice)
+
+    # 1. CapCut TTS
+    if v_low.startswith("capcut:"):
+        if tts_providers.synthesize_capcut_tts(
+            cleaned, output_path, voice=voice, rate=rate, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return True
+        print(f"  ⚠️ CapCut TTS không khả dụng, chuyển sang VieNeu-TTS ({vieneu_fallback_voice}) / Edge-TTS dự phòng...")
+        if tts_providers.synthesize_vieneu_tts(
+            cleaned, output_path, voice=vieneu_fallback_voice, rate=rate, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return True
+        if tts_providers.synthesize_edge_tts(
+            cleaned, output_path, voice=edge_fallback_voice, rate=rate, pitch=pitch, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return True
+
+    # 2. VieNeu-TTS (local offline / voice cloning)
+    elif v_low.startswith("vieneu:"):
+        if tts_providers.synthesize_vieneu_tts(
+            cleaned, output_path, voice=voice, rate=rate, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return True
+        print("  ⚠️ VieNeu-TTS không khả dụng, chuyển sang CapCut TTS / Edge-TTS dự phòng...")
+        if tts_providers.synthesize_capcut_tts(
+            cleaned, output_path, voice=capcut_fallback_voice, rate=rate, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return True
+        if tts_providers.synthesize_edge_tts(
+            cleaned, output_path, voice=edge_fallback_voice, rate=rate, pitch=pitch, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return True
+
+    # 3. Edge-TTS trực tiếp
+    elif v_low.startswith(("edge:", "vi-vn-", "en-", "zh-")):
+        if tts_providers.synthesize_edge_tts(
+            cleaned, output_path, voice=voice, rate=rate, pitch=pitch, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return True
+        if tts_providers.synthesize_capcut_tts(
+            cleaned, output_path, voice=capcut_fallback_voice, rate=rate, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return True
+        if tts_providers.synthesize_vieneu_tts(
+            cleaned, output_path, voice=vieneu_fallback_voice, rate=rate, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return True
+
+    # 4. Giọng legacy (nam_hai, nu_cakhia, ...): đi thẳng CapCut -> VieNeu -> Edge-TTS (tránh kẹt 13s OmniVoice)
+    else:
+        if (v_low.startswith("omnivoice:") or os.environ.get("ENABLE_OMNIVOICE") == "1"):
+            if synthesize_omnivoice(cleaned, output_path, voice=voice, rate=rate, pitch=pitch, style=style, extra_filter=extra_filter):
+                return True
+        if tts_providers.synthesize_capcut_tts(
+            cleaned, output_path, voice=capcut_fallback_voice, rate=rate, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return True
+        if tts_providers.synthesize_vieneu_tts(
+            cleaned, output_path, voice=vieneu_fallback_voice, rate=rate, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return True
+        if tts_providers.synthesize_edge_tts(
+            cleaned, output_path, voice=edge_fallback_voice, rate=rate, pitch=pitch, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return True
+
+    return False
+
+
 def text_to_speech(text: str, output_path: str,
                    voice: str = DEFAULT_VOICE,
                    rate: str = DEFAULT_RATE,
@@ -567,18 +746,21 @@ def text_to_speech(text: str, output_path: str,
                    max_retries: int = 2) -> str:
     """
     Quy trình chuyển văn bản thành tiếng Việt đa tầng tự động phục hồi:
-    0. Thử ElevenLabs nếu có cấu hình API Key.
-    1. Thử Edge TTS với biến điệu phong cách hài hước (Nam Hài, Nữ Cà Khịa, Nam Trầm Hài...).
-    2. Fallback sang Google Translate TTS.
-    3. Fallback sang Windows Speech SAPI5 offline.
-    4. Fallback tone an toàn tuyệt đối.
+    - Tự động tạo nhịp im lặng 1.6s cho câu chỉ có emoji/ký hiệu (VD: 😭😭😭)
+    - Tự chia nhỏ câu dài >280 ký tự rồi ghép mượt bằng FFmpeg
+    - Chuỗi dự phòng: CapCut TTS <-> VieNeu-TTS <-> Edge-TTS
     """
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
     cleaned = clean_for_tts(text)
+
+    if not _has_speakable_text(cleaned):
+        print(f"  🤫 [TTS SILENCE]: Đoạn không có lời thoại ({(text or '')[:20]!r}) → tạo nhịp phản ứng 1.6s.")
+        generate_silence_mp3(1.6, output_path)
+        return output_path
 
     # Tự động đồng bộ tốc độ nói tự nhiên theo hình tượng giọng đọc nếu chưa truyền tốc độ đặc thù
     if rate in ["+0%", "0%", "", None]:
-        v_clean = voice.lower().strip()
+        v_clean = (voice or "").lower().strip()
         if v_clean in VOICE_PROFILES:
             rate = VOICE_PROFILES[v_clean].get("rate", "+18%")
         elif v_clean in VOICE_MAP and VOICE_MAP[v_clean] in VOICE_PROFILES:
@@ -586,77 +768,31 @@ def text_to_speech(text: str, output_path: str,
         else:
             rate = "+18%" if any(k in v_clean for k in ["female", "nu", "hoai"]) else "+15%"
 
-    # Lấy filter định hình giọng hài hước nếu chưa được truyền tường minh
     if extra_filter is None:
         extra_filter = get_voice_filter(voice) or ""
 
-    import tts_providers
-
-    v_low = (voice or "capcut:BV075_streaming").strip().lower()
-    mapped_legacy = VOICE_MAP.get(v_low, v_low)
-    capcut_fallback_voice = tts_providers.LEGACY_TO_CAPCUT_MAP.get(
-        mapped_legacy,
-        "capcut:BV074_streaming" if any(k in v_low for k in ("nu", "female", "hoai", "chi")) else "capcut:BV075_streaming",
-    )
-    edge_fallback_voice = resolve_voice_id(voice)
-
-    # 1. CapCut TTS (ưu tiên nếu chọn capcut:*)
-    if v_low.startswith("capcut:"):
-        if tts_providers.synthesize_capcut_tts(
-            cleaned, output_path, voice=voice, rate=rate, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
-        ):
+    chunks = _split_tts_chunks(cleaned, max_chars=260)
+    if len(chunks) <= 1:
+        if _synthesize_single_chunk(cleaned, output_path, voice=voice, rate=rate, pitch=pitch, style=style, extra_filter=extra_filter):
             return output_path
-        vieneu_fb = "vieneu:hoat_ngon" if any(k in v_low for k in ("bv074", "bv421", "bv562", "female")) else "vieneu:thanh_nien"
-        print(f"  ⚠️ CapCut TTS không khả dụng, chuyển sang VieNeu-TTS ({vieneu_fb}) / Edge-TTS dự phòng...")
-        if tts_providers.synthesize_vieneu_tts(
-            cleaned, output_path, voice=vieneu_fb, rate=rate, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
-        ):
-            return output_path
-        if tts_providers.synthesize_edge_tts(
-            cleaned, output_path, voice=edge_fallback_voice, rate=rate, pitch=pitch, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
-        ):
-            return output_path
-
-    # 2. VieNeu-TTS (local offline / voice cloning)
-    elif v_low.startswith("vieneu:"):
-        if tts_providers.synthesize_vieneu_tts(
-            cleaned, output_path, voice=voice, rate=rate, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
-        ):
-            return output_path
-        print("  ⚠️ VieNeu-TTS không khả dụng, chuyển sang CapCut TTS / Edge-TTS dự phòng...")
-        if tts_providers.synthesize_capcut_tts(
-            cleaned, output_path, voice=capcut_fallback_voice, rate=rate, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
-        ):
-            return output_path
-        if tts_providers.synthesize_edge_tts(
-            cleaned, output_path, voice=edge_fallback_voice, rate=rate, pitch=pitch, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
-        ):
-            return output_path
-
-    # 3. Edge-TTS trực tiếp
-    elif v_low.startswith(("edge:", "vi-vn-", "en-", "zh-")):
-        if tts_providers.synthesize_edge_tts(
-            cleaned, output_path, voice=voice, rate=rate, pitch=pitch, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
-        ):
-            return output_path
-        if tts_providers.synthesize_capcut_tts(
-            cleaned, output_path, voice=capcut_fallback_voice, rate=rate, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
-        ):
-            return output_path
-
-    # 4. Giọng legacy (nam_hai, nu_cakhia, ...): thử OmniVoice -> fallback CapCut TTS -> Edge-TTS
     else:
-        if synthesize_omnivoice(cleaned, output_path, voice=voice, rate=rate, pitch=pitch, style=style, extra_filter=extra_filter):
-            return output_path
-        print(f"  🎙️ [TTS FALLBACK]: OmniVoice không khả dụng, tự động chuyển '{voice}' → {capcut_fallback_voice}...")
-        if tts_providers.synthesize_capcut_tts(
-            cleaned, output_path, voice=capcut_fallback_voice, rate=rate, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
-        ):
-            return output_path
-        if tts_providers.synthesize_edge_tts(
-            cleaned, output_path, voice=edge_fallback_voice, rate=rate, pitch=pitch, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
-        ):
-            return output_path
+        tmp_chunks: list[str] = []
+        try:
+            all_ok = True
+            for idx, ch_txt in enumerate(chunks, 1):
+                ch_path = f"{output_path}.part{idx}.mp3"
+                if not _synthesize_single_chunk(ch_txt, ch_path, voice=voice, rate=rate, pitch=pitch, style=style, extra_filter=extra_filter):
+                    all_ok = False
+                    break
+                tmp_chunks.append(ch_path)
+            if all_ok and _concat_mp3_chunks(tmp_chunks, output_path):
+                return output_path
+        finally:
+            for cp in tmp_chunks:
+                try:
+                    os.remove(cp)
+                except OSError:
+                    pass
 
     raise RuntimeError(f"Tất cả engine TTS (CapCut/VieNeu/Edge-TTS/OmniVoice) đều thất bại cho: {output_path}")
 

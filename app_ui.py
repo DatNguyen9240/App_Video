@@ -5699,7 +5699,7 @@ HTML_TEMPLATE = """
             syncPollTimer: null
           },
           commentCountInput: 'auto',
-          authorVoiceInput: 'nam_hai',
+          authorVoiceInput: 'capcut:BV075_streaming',
           previewingVoiceKey: '',
           voicePreviewAudio: null,
           isGeneratingScript: false,
@@ -7995,6 +7995,7 @@ HTML_TEMPLATE = """
           this.post = {
             ...(this.post || {}),
             platform: 'threads',
+            video_title: '',
             username: rawAuthor,
             content: String(item.text_content || item.summary_vi || item.title || '').trim(),
             avatar_url: String(meta.author_avatar_url || item.author_avatar_url || ''),
@@ -9360,7 +9361,8 @@ def api_generate_script():
     except Exception as e:
         import traceback
         traceback.print_exc()
-        tracker.set_error(str(e))
+        if not tracker.get_state().get("error"):
+            tracker.set_error(str(e))
         return jsonify({"success": False, "error": str(e)})
 
 
@@ -9415,7 +9417,8 @@ def api_crawl_trending_threads():
     except Exception as e:
         import traceback
         traceback.print_exc()
-        tracker.set_error(str(e))
+        if not tracker.get_state().get("error"):
+            tracker.set_error(str(e))
         return jsonify({"success": False, "error": str(e)})
 
 
@@ -9885,7 +9888,8 @@ def _async_render_worker(post_obj, bg_mode, card_theme, layout_preset="split_scr
     except Exception as e:
         import traceback
         traceback.print_exc()
-        tracker.set_error(str(e))
+        if not tracker.get_state().get("error"):
+            tracker.set_error(str(e))
 
 
 @app.route("/api/render_video", methods=["POST"])

@@ -1300,7 +1300,11 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
 
     if reset_tracker:
         tracker.reset()
-    tracker.log(f"🎬 Bắt đầu quy trình sản xuất video (Chủ đề: {getattr(post, 'video_title', 'Threads Story')})")
+    raw_title = (getattr(post, "video_title", "") or "").strip()
+    if not raw_title or raw_title.upper() == "CHUYỆN DRAMA VĂN PHÒNG":
+        c_txt = (getattr(post, "content", "") or "").strip()
+        raw_title = (c_txt[:60] + ("…" if len(c_txt) > 60 else "")) if c_txt else "Threads Story"
+    tracker.log(f"🎬 Bắt đầu quy trình sản xuất video (Chủ đề: {raw_title})")
 
     try:
         # BƯỚC 1: KỊCH BẢN & ĐỒ THỊ CẢM XÚC
@@ -1401,8 +1405,6 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
                 cta_q = getattr(post, "cta_question", "") or "Còn bạn thì sao? Đã từng gặp tình huống éo le tương tự chưa?"
                 card_mod.render_outro_cta_card(question_text=cta_q, output_path=outro_card_path, platform=plat)
                 tracker.log(f"  📢 Đã tạo thẻ Outro Call-To-Action ({plat}): {outro_card_path}")
-
-            tracker.finish_step("cards")
 
             tracker.finish_step("cards")
 
