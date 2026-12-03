@@ -119,10 +119,10 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950):
                 "image": meme["visual_path"],
                 "start": sl_start,
                 "end": sl_end,
-                "x": str(post_x),
+                "x": "(W-w)/2",
                 "y": str(meme_y),
                 "width": card_w,
-                "height": meme_h,
+                "max_height": max(360, 1840 - int(meme_y)),
                 "is_video": bool(meme.get("is_video")),
                 "is_gif": not bool(meme.get("is_video")) and meme["visual_path"].lower().endswith(".gif"),
                 "type": "threads_split_meme_clip",
@@ -131,9 +131,9 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950):
             })
             if meme.get("audio_path"):
                 overlay_sfx.append({
-                    "path": meme["audio_path"],
-                    "start_ms": int(sl_start * 1000) + 150,
-                    "volume": 0.85,
+                    "file": meme["audio_path"],
+                    "time": round(sl_start + 0.15, 2),
+                    "vol": 0.85,
                 })
 
     cur_t = 0.0
@@ -1166,6 +1166,12 @@ def compose_video(bg_video: str, audio_path: str, timeline: list[dict],
                 f"[{mask_input_idx}:v]scale={w}:{h_val}[m_scale{idx}];"
                 f"[c_raw{idx}][m_scale{idx}]alphamerge{layer_label}"
             )
+        elif item.get("max_height"):
+            max_h = int(item["max_height"])
+            filter_chains.append(
+                f"[{img_idx}:v]scale={w}:{max_h}:force_original_aspect_ratio=decrease,"
+                f"scale=trunc(iw/2)*2:trunc(ih/2)*2{layer_label}"
+            )
         elif h_val:
             filter_chains.append(f"[{img_idx}:v]scale={w}:{h_val}:force_original_aspect_ratio=increase,crop={w}:{h_val}{layer_label}")
         else:
@@ -1528,7 +1534,11 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
         # BƯỚC 5: DỰNG PHIM ĐA LỚP & CAMERA MOTION (60 FPS + SLIDE-UP + LOSSLESS CRF 18)
         tracker.start_step("composite", "FFmpeg dựng phim 60 FPS, hiệu ứng trượt thẻ Slide-Up & Camera Shake...", 85)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        final_video = os.path.join(FINAL_DIR, f"final_meme_pro_{timestamp}.mp4")
+        safe_slug = re.sub(r"[^a-zA-Z0-9]+", "_", raw_title)[:32].strip("_").lower() or "threads"
+        folder_name = f"{timestamp}_{safe_slug}"
+        video_folder = os.path.join(FINAL_DIR, folder_name)
+        os.makedirs(video_folder, exist_ok=True)
+        final_video = os.path.join(video_folder, "video.mp4")
 
         ass_sub_path = None
         if layout.get("enable_kinetic_subtitles", False):
@@ -1539,12 +1549,12 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
         compose_video(bg_video_out, mixed_audio_out, timeline, total_duration, final_video, ass_subtitle_path=ass_sub_path)
         tracker.finish_step("composite")
 
-        # BƯỚC 6: ĐÓNG GÓI & TỐI ƯU VIRAL
-        tracker.start_step("export", "Đang đóng gói video, caption và thẻ hashtag viral...", 95)
-        caption_txt_path = final_video.replace(".mp4", "_caption.txt")
-        title_text = getattr(post, "video_title", "") or f"Chuyện Threads Hài Hước"
+        # BƯỚC 6: ĐÓNG GÓI 1 VIDEO = 1 FOLDER (VIDEO + CAPTION + GEMINI AI THUMBNAIL + META)
+        tracker.start_step("export", "Đang đóng gói thư mục video, caption & Gemini AI Thumbnail 9:16...", 95)
+        caption_txt_path = os.path.join(video_folder, "caption.txt")
+        title_text = raw_title or "Chuyện Threads Hài Hước"
         caption_text = getattr(post, "video_caption", "") or post.content[:120]
-        hashtag_text = getattr(post, "hashtags", "") or "#xuhuong #haihuoc #threads #fyp #minecraftparkour"
+        hashtag_text = getattr(post, "hashtags", "") or "#xuhuong #haihuoc #threads #fyp"
 
         caption_full = (
             f"🎬 TIÊU ĐỀ: {title_text}\n\n"
@@ -1554,22 +1564,56 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
         with open(caption_txt_path, "w", encoding="utf-8") as f:
             f.write(caption_full)
 
-        # Tự động render ảnh bìa Thumbnail tỉ lệ 9:16 chuẩn viral (Auto Clickbait Cover Maker)
+        # Tự động sinh Thumbnail 9:16 bằng Gemini AI (fallback card nếu API không khả dụng)
+        thumb_out_path = os.path.join(video_folder, "thumbnail.jpg")
+        thumb_meta: dict = {}
         if layout.get("enable_auto_thumbnail", True):
-            thumb_bg_path = os.path.join(FINAL_DIR, "_thumb_frame.jpg")
-            thumb_out_path = final_video.replace(".mp4", "_thumbnail.jpg")
-            exe = bg_mod.get_ffmpeg_exe()
-            subprocess.run([
-                exe, "-y", "-ss", "1.5", "-i", final_video,
-                "-vframes", "1", "-q:v", "2", thumb_bg_path
-            ], capture_output=True)
-            if os.path.exists(thumb_bg_path):
-                card_mod.render_video_thumbnail(post, thumb_bg_path, thumb_out_path)
-                tracker.log(f"  🖼️ Đã tạo ảnh bìa Thumbnail chuẩn tỉ lệ 9:16: {thumb_out_path}")
-                try:
-                    os.remove(thumb_bg_path)
-                except Exception:
-                    pass
+            def _fallback_thumb(dest_jpg: str):
+                thumb_bg_path = os.path.join(video_folder, "_thumb_frame.jpg")
+                exe = bg_mod.get_ffmpeg_exe()
+                subprocess.run([
+                    exe, "-y", "-ss", "1.5", "-i", final_video,
+                    "-vframes", "1", "-q:v", "2", thumb_bg_path
+                ], capture_output=True)
+                if os.path.exists(thumb_bg_path):
+                    card_mod.render_video_thumbnail(post, thumb_bg_path, dest_jpg)
+                    try:
+                        os.remove(thumb_bg_path)
+                    except Exception:
+                        pass
+
+            try:
+                import thumbnail_ai
+                cmt_texts = [getattr(c, "content", "") for c in (getattr(post, "comments", []) or [])]
+                thumb_meta = thumbnail_ai.generate_gemini_thumbnail(
+                    getattr(post, "content", "") or title_text,
+                    thumb_out_path,
+                    author_handle=getattr(post, "username", ""),
+                    comments=cmt_texts,
+                    fallback_card_fn=_fallback_thumb,
+                )
+                tracker.log(f"  🖼️ Thumbnail 9:16 ({thumb_meta.get('source', 'fallback')}): {thumb_out_path}")
+            except Exception as tex:
+                _fallback_thumb(thumb_out_path)
+                tracker.log(f"  🖼️ Thumbnail fallback ({tex}): {thumb_out_path}")
+
+        meta_path = os.path.join(video_folder, "meta.json")
+        with open(meta_path, "w", encoding="utf-8") as mf:
+            json.dump({
+                "folder": folder_name,
+                "source": "threads",
+                "title": title_text,
+                "author": getattr(post, "username", ""),
+                "post_text": getattr(post, "content", ""),
+                "duration_sec": round(float(total_duration or 0.0), 2),
+                "video_file": "video.mp4",
+                "thumbnail_file": "thumbnail.jpg" if os.path.exists(thumb_out_path) else "",
+                "caption_file": "caption.txt",
+                "created_at": datetime.now().isoformat(),
+                "thumbnail_source": thumb_meta.get("source", ""),
+                "thumbnail_variables": thumb_meta.get("variables", {}),
+                "thumbnail_prompt": thumb_meta.get("prompt", ""),
+            }, mf, ensure_ascii=False, indent=2)
 
         # Tự động dọn dẹp video nền tạm thời để tránh tốn dung lượng đĩa
         if 'bg_video_out' in locals() and os.path.exists(bg_video_out):
@@ -1579,7 +1623,8 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
                 pass
 
         tracker.finish_step("export")
-        tracker.finish_pipeline(os.path.basename(final_video), caption_full, total_duration)
+        rel_video_path = f"{folder_name}/video.mp4"
+        tracker.finish_pipeline(rel_video_path, caption_full, total_duration)
 
         return final_video
 

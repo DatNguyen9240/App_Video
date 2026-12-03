@@ -256,9 +256,10 @@ def run_render_stage(
             {"step": "render", "progress": 88, "message": "FFmpeg đang che sub cũ, ghép meme & render MP4..."},
             work_root=work_root,
         )
-        os.makedirs(reup_pipeline.FINAL_DIR, exist_ok=True)
-        out_name = f"{job_id}.mp4"
-        out_mp4 = os.path.join(reup_pipeline.FINAL_DIR, out_name)
+        video_folder = os.path.join(reup_pipeline.FINAL_DIR, job_id)
+        os.makedirs(video_folder, exist_ok=True)
+        out_name = f"{job_id}/video.mp4"
+        out_mp4 = os.path.join(video_folder, "video.mp4")
         reup_pipeline.render_reup_video(
             source_video=source_video,
             mixed_audio_wav=mixed_wav,
@@ -278,6 +279,31 @@ def run_render_stage(
             logo_path=str(cfg.get("logo_path") or ""),
             logo_opacity=float(cfg.get("logo_opacity", 0.8)),
         )
+
+        # Save caption.txt, thumbnail.jpg, meta.json inside the job folder
+        try:
+            cap_txt = str(job.get("caption") or "").strip()
+            with open(os.path.join(video_folder, "caption.txt"), "w", encoding="utf-8") as cf:
+                cf.write(cap_txt)
+            thumb_jpg = os.path.join(video_folder, "thumbnail.jpg")
+            subprocess.run([
+                reup_pipeline.get_ffmpeg_exe(), "-y", "-ss", "1.0", "-i", out_mp4,
+                "-vframes", "1", "-q:v", "2", thumb_jpg
+            ], capture_output=True, timeout=15)
+            with open(os.path.join(video_folder, "meta.json"), "w", encoding="utf-8") as mf:
+                import json as _json
+                _json.dump({
+                    "folder": job_id,
+                    "source": "reup",
+                    "title": str(job.get("title") or job_id),
+                    "duration_sec": round(float(dur_sec or 0.0), 2),
+                    "video_file": "video.mp4",
+                    "thumbnail_file": "thumbnail.jpg" if os.path.exists(thumb_jpg) else "",
+                    "caption_file": "caption.txt",
+                    "created_at": str(job.get("created_at") or ""),
+                }, mf, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
 
         updated = job_store.update_job(
             job_id,

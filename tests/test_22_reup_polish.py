@@ -160,7 +160,7 @@ def test_app_ui_polish_and_routes():
 
     client = app_ui.app.test_client()
     html = client.get("/").get_data(as_text=True)
-    assert "Quản lý Tài khoản" in html
+    assert "Member Tool &amp; Cookie Crawl" in html
     assert "showLegacyAiThreadsGenerator" in html
     assert "showThreadsAiDirectorConfig" in html
     assert "auto_detect_sub_box" in html

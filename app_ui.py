@@ -473,10 +473,17 @@ HTML_TEMPLATE = """
         <span class="datta-nav-label">Cài đặt Reup Studio</span>
       </button>
 
+      <div class="datta-nav-group">Luồng 3 · Đăng Đa Kênh</div>
+      <button type="button" @click="currentTab = 'autopub'; loadAutopubAll();" :class="['datta-nav-item', currentTab === 'autopub' ? 'active' : '']">
+        <i class="fa-solid fa-share-nodes datta-nav-icon"></i>
+        <span class="datta-nav-label">Account Pool &amp; Đăng Đa Kênh</span>
+        <span v-if="(autopub.accounts || []).length" class="datta-nav-badge">{{ autopub.accounts.length }}</span>
+      </button>
+
       <div class="datta-nav-group">Hệ Thống</div>
       <button type="button" @click="currentTab = 'accounts'; loadAccountsView();" :class="['datta-nav-item', currentTab === 'accounts' ? 'active' : '']">
-        <i class="fa-solid fa-users-gear datta-nav-icon"></i>
-        <span class="datta-nav-label">Quản lý Tài khoản</span>
+        <i class="fa-solid fa-shield-halved datta-nav-icon"></i>
+        <span class="datta-nav-label">Member Tool &amp; Cookie Crawl</span>
       </button>
       <button type="button" @click="currentTab = 'system'" :class="['datta-nav-item', currentTab === 'system' ? 'active' : '']">
         <i class="fa-solid fa-key datta-nav-icon"></i>
@@ -522,112 +529,142 @@ HTML_TEMPLATE = """
 
       <div class="datta-content">
 
-    <!-- VIEW: DASHBOARD (Datta Able Overview) -->
-    <main v-show="currentTab === 'dashboard'" class="space-y-6">
-      <!-- Row 1: 3 KPI Cards -->
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-5">
-        <div class="datta-card p-5 space-y-3">
-          <div class="flex items-center justify-between">
-            <span class="text-xs font-semibold opacity-70">Luồng 1 · Video Threads</span>
-            <span class="text-xs font-bold text-emerald-600">{{ dashboardOverview.threads_videos }} video</span>
+    <!-- VIEW: DASHBOARD (Operations Center) -->
+    <main v-show="currentTab === 'dashboard'" class="space-y-5">
+      <!-- Top Operations Header -->
+      <div class="datta-card p-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-base font-extrabold">Operations Center — Threads · Reup · Đăng Đa Kênh</h2>
+          <div class="text-xs opacity-70 mt-0.5 flex flex-wrap items-center gap-3">
+            <span>Output: <code>output/final/&lt;1_video_1_folder&gt;/</code></span>
+            <span class="font-semibold" :class="dashboardOverview.autopub_online ? 'text-emerald-600' : 'text-amber-600'">
+              AutoPub Server: {{ dashboardOverview.autopub_online ? '● Online' : '○ Offline (cổng 3000)' }}
+            </span>
           </div>
-          <div class="flex items-baseline justify-between">
-            <div class="text-2xl font-extrabold">{{ dashboardOverview.threads_videos }}</div>
-            <button type="button" @click="currentTab = 'studio'" class="text-xs font-semibold text-sky-600 hover:underline cursor-pointer">Mở Studio &rarr;</button>
-          </div>
-          <div class="datta-progress-track"><div class="datta-progress-teal" style="width: 72%"></div></div>
         </div>
-
-        <div class="datta-card p-5 space-y-3">
-          <div class="flex items-center justify-between">
-            <span class="text-xs font-semibold opacity-70">Luồng 2 · Reup Studio Jobs</span>
-            <span class="text-xs font-bold text-indigo-500">{{ dashboardOverview.reup_done }} xong / {{ dashboardOverview.reup_total }}</span>
-          </div>
-          <div class="flex items-baseline justify-between">
-            <div class="text-2xl font-extrabold">{{ dashboardOverview.reup_total }}</div>
-            <button type="button" @click="currentTab = 'reup_editor'; loadReupJobs();" class="text-xs font-semibold text-indigo-600 hover:underline cursor-pointer">Biên tập Reup &rarr;</button>
-          </div>
-          <div class="datta-progress-track"><div class="datta-progress-purple" :style="{ width: (dashboardOverview.reup_total ? Math.round((dashboardOverview.reup_done / dashboardOverview.reup_total) * 100) : 25) + '%' }"></div></div>
-        </div>
-
-        <div class="datta-card p-5 space-y-3">
-          <div class="flex items-center justify-between">
-            <span class="text-xs font-semibold opacity-70">Kho Creator (Douyin / Bilibili)</span>
-            <span class="text-xs font-bold text-emerald-600">{{ dashboardOverview.creator_approved }} đã duyệt</span>
-          </div>
-          <div class="flex items-baseline justify-between">
-            <div class="text-2xl font-extrabold">{{ dashboardOverview.creator_total }}</div>
-            <button type="button" @click="currentTab = 'reup'" class="text-xs font-semibold text-sky-600 hover:underline cursor-pointer">Crawl Nguồn &rarr;</button>
-          </div>
-          <div class="datta-progress-track"><div class="datta-progress-teal" style="width: 64%"></div></div>
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <button type="button" @click="openOutputFolder('')" class="px-3.5 py-2 rounded-lg datta-btn-teal cursor-pointer">
+            <i class="fa-solid fa-folder-open mr-1"></i>📂 Mở Thư Mục Output
+          </button>
+          <button type="button" @click="loadDashboardOverview(); loadReupJobs();" class="px-3 py-2 rounded-lg border font-semibold cursor-pointer">
+            <i class="fa-solid fa-rotate mr-1"></i>Làm mới
+          </button>
         </div>
       </div>
 
-      <!-- Row 2: 2 Workflow Separation Cards -->
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <div class="datta-card p-5 flex items-center justify-between gap-4">
-          <div class="space-y-1">
-            <div class="text-xs font-bold uppercase tracking-wider text-indigo-600">Luồng 1 · Threads Studio</div>
-            <div class="text-base font-bold">Market Radar &rarr; Kịch Bản &amp; Card Threads &rarr; Meme Có Tiếng</div>
-            <div class="text-xs opacity-70">Bố cục mới: Nền lưới 3D Wireframe + Card trắng + Clip Meme ghép sát có âm thanh.</div>
+      <!-- Row 1: 4 KPI Cards -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div class="datta-card p-4 space-y-2">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-semibold opacity-70">🎬 Tổng Video Thành Phẩm</span>
+            <span class="font-bold text-emerald-600">{{ dashboardOverview.threads_videos || 0 }} Threads • {{ dashboardOverview.reup_done || 0 }} Reup</span>
           </div>
-          <div class="flex flex-col gap-2 shrink-0">
-            <button type="button" @click="currentTab = 'market'; loadMarketDashboard();" class="px-3.5 py-2 rounded-lg text-xs datta-btn-purple cursor-pointer">Market Radar</button>
-            <button type="button" @click="currentTab = 'studio'" class="px-3.5 py-2 rounded-lg text-xs datta-btn-teal cursor-pointer">Vào Studio</button>
-          </div>
+          <div class="text-2xl font-extrabold">{{ dashboardOverview.total_videos ?? ((dashboardOverview.threads_videos || 0) + (dashboardOverview.reup_done || 0)) }}</div>
+          <div class="datta-progress-track"><div class="datta-progress-teal" style="width: 78%"></div></div>
         </div>
 
-        <div class="datta-card p-5 flex items-center justify-between gap-4">
-          <div class="space-y-1">
-            <div class="text-xs font-bold uppercase tracking-wider text-amber-600">Luồng 2 · Reup Studio (reup-DAT)</div>
-            <div class="text-base font-bold">Playwright Tải Nguồn &rarr; Sửa Thoại &amp; Che Sub &rarr; CapCut/VieNeu TTS</div>
-            <div class="text-xs opacity-70">Tách biệt hoàn toàn kho job, segment editor, bộ settings &amp; âm thanh 3 kênh.</div>
+        <div class="datta-card p-4 space-y-2">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-semibold opacity-70">⚡ Task Đang Chạy</span>
+            <span class="font-bold text-amber-600">{{ pipelineState.is_running ? 'Threads ' + pipelineState.progress_percent + '%' : 'Sẵn sàng' }}</span>
           </div>
-          <div class="flex flex-col gap-2 shrink-0">
-            <button type="button" @click="currentTab = 'reup'" class="px-3.5 py-2 rounded-lg text-xs datta-btn-teal cursor-pointer">Tạo Job Mới</button>
-            <button type="button" @click="currentTab = 'reup_editor'; loadReupJobs();" class="px-3.5 py-2 rounded-lg text-xs datta-btn-purple cursor-pointer">Biên Tập Job</button>
+          <div class="text-2xl font-extrabold">{{ (dashboardOverview.active_tasks || []).length }}</div>
+          <div class="datta-progress-track"><div class="datta-progress-purple" :style="{ width: (pipelineState.is_running ? pipelineState.progress_percent : 15) + '%' }"></div></div>
+        </div>
+
+        <div class="datta-card p-4 space-y-2">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-semibold opacity-70">📊 Kho Nguồn Sẵn Sàng</span>
+            <span class="font-bold text-sky-600">{{ dashboardOverview.creator_approved || 0 }} Creator duyệt</span>
           </div>
+          <div class="text-2xl font-extrabold">{{ (dashboardOverview.market_total || 0) + (dashboardOverview.creator_total || 0) }}</div>
+          <div class="datta-progress-track"><div class="datta-progress-teal" style="width: 65%"></div></div>
+        </div>
+
+        <div class="datta-card p-4 space-y-2">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-semibold opacity-70">🚀 Account Pool (4 Kênh)</span>
+            <button type="button" @click="currentTab = 'autopub'; loadAutopubAll();" class="font-bold text-indigo-600 hover:underline cursor-pointer">Quản lý &rarr;</button>
+          </div>
+          <div class="text-2xl font-extrabold">{{ dashboardOverview.autopub_accounts || 0 }}</div>
+          <div class="datta-progress-track"><div class="datta-progress-purple" style="width: 55%"></div></div>
         </div>
       </div>
 
-      <!-- Row 3: Recent Reup Jobs Table (Datta Able Recent Users Style) -->
-      <div class="datta-card p-5 space-y-4">
-        <div class="flex items-center justify-between">
-          <h3 class="text-sm font-bold">Danh sách Job Reup Studio gần đây</h3>
-          <button type="button" @click="loadReupJobs()" class="text-xs font-semibold text-sky-600 hover:underline cursor-pointer"><i class="fa-solid fa-rotate mr-1"></i>Làm mới</button>
+      <!-- Row 2: Live Tasks Monitor + Output Gallery (1 Video = 1 Folder) -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <!-- Left: Live Tasks Monitor (5 cols) -->
+        <div class="lg:col-span-5 datta-card p-5 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-200/70 pb-2.5">
+            <h3 class="text-sm font-bold"><i class="fa-solid fa-bolt text-amber-500 mr-1.5"></i>Task Đang Chạy &amp; Hàng Đợi</h3>
+            <span class="text-[11px] opacity-70">Realtime</span>
+          </div>
+
+          <div v-if="pipelineState.is_running" class="p-3 rounded-xl border border-indigo-500/40 bg-indigo-500/10 space-y-2 text-xs">
+            <div class="flex items-center justify-between font-bold">
+              <span>🧵 Threads Studio Đang Render</span>
+              <span>{{ pipelineState.progress_percent }}%</span>
+            </div>
+            <div class="text-[11px] opacity-80">{{ pipelineState.current_step_label || 'Đang xử lý...' }}</div>
+            <div class="datta-progress-track"><div class="datta-progress-teal" :style="{ width: pipelineState.progress_percent + '%' }"></div></div>
+          </div>
+
+          <div v-if="!(dashboardOverview.active_tasks || []).length && !pipelineState.is_running" class="text-xs opacity-70 py-6 text-center">
+            Hiện không có task nào đang chạy ngầm. Chọn nguồn ở Market Intelligence hoặc Reup Studio để bắt đầu.
+          </div>
+
+          <div class="space-y-2 max-h-80 overflow-y-auto text-xs">
+            <div v-for="t in (dashboardOverview.active_tasks || [])" :key="t.id"
+              class="p-2.5 rounded-xl border border-slate-200/80 flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="font-bold truncate">{{ t.title }}</div>
+                <div class="text-[11px] opacity-70">{{ t.kind }} • {{ t.status }} • {{ t.progress || 0 }}%</div>
+              </div>
+              <button type="button" @click="currentTab = t.target_tab || 'reup_editor'; if (t.target_tab === 'reup_editor') loadReupJobs();"
+                class="px-2.5 py-1 rounded border text-[11px] shrink-0 cursor-pointer">Xem</button>
+            </div>
+          </div>
         </div>
-        <div v-if="reupJobs.length === 0" class="text-xs opacity-70 py-6 text-center">Chưa có Job Reup nào. Vào mục <strong>Tạo Job &amp; Crawl Nguồn</strong> để tạo job đầu tiên.</div>
-        <div v-else class="overflow-x-auto">
-          <table class="w-full text-xs text-left">
-            <thead class="border-b border-slate-200/80 opacity-70">
-              <tr>
-                <th class="py-2.5 px-3">Nguồn / Tiêu đề</th>
-                <th class="py-2.5 px-3">Nền tảng</th>
-                <th class="py-2.5 px-3">Trạng thái</th>
-                <th class="py-2.5 px-3">Tiến độ</th>
-                <th class="py-2.5 px-3 text-right">Thao tác</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-slate-200/60">
-              <tr v-for="j in reupJobs.slice(0, 8)" :key="j.job_id">
-                <td class="py-2.5 px-3 font-semibold max-w-xs truncate">{{ j.title || j.source_url }}</td>
-                <td class="py-2.5 px-3">{{ j.platform }}</td>
-                <td class="py-2.5 px-3">
-                  <span class="inline-flex items-center gap-1.5 font-semibold">
-                    <span :class="['w-2 h-2 rounded-full', j.status === 'done' ? 'bg-emerald-500' : (j.status === 'failed' ? 'bg-rose-500' : 'bg-amber-500')]"></span>
-                    {{ j.status }}
-                  </span>
-                </td>
-                <td class="py-2.5 px-3 w-36">
-                  <div class="datta-progress-track"><div class="datta-progress-teal" :style="{ width: (j.progress || 0) + '%' }"></div></div>
-                </td>
-                <td class="py-2.5 px-3 text-right space-x-1.5">
-                  <button type="button" @click="selectReupJob(j.job_id); currentTab = 'reup_editor';" class="px-2.5 py-1 rounded text-[11px] datta-btn-purple cursor-pointer">Biên tập</button>
-                  <a v-if="j.output_filename" :href="'/api/video/' + encodeURIComponent(j.output_filename)" target="_blank" class="px-2.5 py-1 rounded text-[11px] datta-btn-teal inline-block">Mở MP4</a>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+
+        <!-- Right: Output Folders Gallery (7 cols) -->
+        <div class="lg:col-span-7 datta-card p-5 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-200/70 pb-2.5">
+            <h3 class="text-sm font-bold"><i class="fa-solid fa-folder-tree text-emerald-500 mr-1.5"></i>Kho Thành Phẩm (1 Video = 1 Folder)</h3>
+            <button type="button" @click="openOutputFolder('')" class="text-xs font-semibold text-sky-600 hover:underline cursor-pointer">Mở thư mục gốc &rarr;</button>
+          </div>
+
+          <div v-if="!(dashboardOverview.recent_outputs || []).length" class="text-xs opacity-70 py-8 text-center">
+            Chưa có video thành phẩm nào trong <code>output/final/</code>.
+          </div>
+
+          <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[520px] overflow-y-auto pr-1 text-xs">
+            <div v-for="item in dashboardOverview.recent_outputs" :key="item.rel_video"
+              class="p-3 rounded-xl border border-slate-200/80 flex gap-3 items-start">
+              <div class="w-16 aspect-[9/16] rounded-lg overflow-hidden bg-slate-900 shrink-0 border border-slate-300/40">
+                <img v-if="item.rel_thumbnail" :src="'/api/video/' + encodeURI(item.rel_thumbnail) + '?t=' + (item.mtime || 1)"
+                  class="w-full h-full object-cover" alt="Thumbnail">
+                <div v-else class="w-full h-full flex items-center justify-center text-slate-500 text-[10px]">9:16</div>
+              </div>
+              <div class="min-w-0 flex-1 space-y-1.5">
+                <div class="font-bold line-clamp-2">{{ item.title || item.folder || item.rel_video }}</div>
+                <div class="flex flex-wrap items-center gap-1.5 text-[10px]">
+                  <span class="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-600 font-semibold uppercase">{{ item.source || 'video' }}</span>
+                  <span v-if="item.duration_sec">{{ item.duration_sec }}s</span>
+                  <span v-if="item.thumbnail_source" class="opacity-70">{{ item.thumbnail_source }}</span>
+                </div>
+                <div class="flex flex-wrap gap-1 pt-1">
+                  <a :href="'/api/video/' + encodeURI(item.rel_video)" target="_blank" class="px-2 py-1 rounded datta-btn-teal text-[10px]">Xem MP4</a>
+                  <button type="button" @click="openOutputFolder(item.folder || '')" class="px-2 py-1 rounded border text-[10px] cursor-pointer">📂 Folder</button>
+                  <button v-if="item.caption" type="button" @click="copyTextToClipboard(item.caption, '📋 Đã copy Caption!')" class="px-2 py-1 rounded border text-[10px] cursor-pointer">📋 Caption</button>
+                  <button v-if="item.folder" type="button" @click="regenerateVideoThumbnail(item.folder)" :disabled="regeneratingThumbFolder === item.folder"
+                    class="px-2 py-1 rounded border text-[10px] cursor-pointer disabled:opacity-50">
+                    {{ regeneratingThumbFolder === item.folder ? '⏳ Đang gen...' : '🎨 Gen Thumb AI' }}
+                  </button>
+                  <button type="button" @click="sendOutputToAutopub(item)" class="px-2 py-1 rounded datta-btn-purple text-[10px] cursor-pointer">🚀 Đăng</button>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </main>
@@ -887,7 +924,133 @@ HTML_TEMPLATE = """
       </div>
     </main>
 
-    <!-- VIEW: QUẢN LÝ TÀI KHOẢN (Cloudflare Member Credentials & Platform Cookies) -->
+    <!-- VIEW: LUỒNG 3 — ACCOUNT POOL & ĐĂNG ĐA KÊNH (THREADS / TIKTOK / YOUTUBE / FB REELS) -->
+    <main v-show="currentTab === 'autopub'" class="space-y-5">
+      <div class="datta-card p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div>
+          <h2 class="text-base font-bold"><i class="fa-solid fa-share-nodes text-indigo-500 mr-1.5"></i>Account Pool &amp; Đăng Đa Kênh (Threads · TikTok · YouTube · FB Reels)</h2>
+          <p class="opacity-70 mt-0.5">
+            Kết nối trực tiếp tới AutoPub Engine (<code>{{ autopub.apiUrl || 'http://127.0.0.1:3000/api' }}</code>) • Trạng thái:
+            <strong :class="autopub.online ? 'text-emerald-600' : 'text-rose-600'">{{ autopub.online ? '✅ Online' : '⛔ Chưa bật NestJS Server' }}</strong>
+          </p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button type="button" @click="loadAutopubAll()" class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer"><i class="fa-solid fa-rotate mr-1"></i>Làm mới</button>
+          <a href="http://localhost:5173/accounts" target="_blank" rel="noreferrer" class="px-3 py-1.5 rounded-lg datta-btn-purple">Mở AutoPub Web &rarr;</a>
+        </div>
+      </div>
+
+      <div v-if="!autopub.online" class="datta-card p-4 border-amber-500/40 bg-amber-500/10 text-xs">
+        <strong>Chưa kết nối được NestJS AutoPub Server (cổng 3000):</strong>
+        Mở terminal tại thư mục <code>server/</code> và chạy <code>npm run start:dev</code> (hoặc <code>docker compose up -d</code>) để kích hoạt đăng tự động lên Threads, TikTok, YouTube Shorts và Facebook Reels.
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 text-xs">
+        <!-- Panel 1: Account Pool (5 cols) -->
+        <div class="lg:col-span-5 datta-card p-5 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-200/70 pb-2.5">
+            <h3 class="text-sm font-bold">Account Pool ({{ (autopub.accounts || []).length }})</h3>
+            <div class="flex flex-wrap gap-1.5">
+              <button v-for="plat in ['facebook', 'youtube', 'tiktok', 'threads']" :key="'ap-conn-' + plat"
+                type="button" @click="connectAutopubPlatform(plat)"
+                class="px-2 py-1 rounded border text-[11px] uppercase font-semibold cursor-pointer">+ {{ plat }}</button>
+            </div>
+          </div>
+
+          <div v-if="!(autopub.accounts || []).length" class="opacity-70 py-6 text-center">
+            Chưa có tài khoản mạng xã hội nào trong Account Pool. Bấm nút <code>+ facebook / + youtube / + tiktok / + threads</code> ở trên để kết nối.
+          </div>
+
+          <div v-else class="space-y-2 max-h-96 overflow-y-auto">
+            <div v-for="acc in autopub.accounts" :key="acc.id"
+              class="p-3 rounded-xl border border-slate-200/80 flex items-center justify-between gap-2">
+              <label class="flex items-center gap-2.5 min-w-0 cursor-pointer flex-1">
+                <input type="checkbox" :value="acc.id" v-model="autopub.publishForm.accountIds" class="accent-indigo-600">
+                <div class="min-w-0">
+                  <div class="font-bold truncate">{{ acc.accountName || acc.name || acc.username || acc.id }}</div>
+                  <div class="text-[11px] opacity-70 uppercase">{{ acc.platform }} • {{ acc.status || 'active' }}</div>
+                </div>
+              </label>
+              <button type="button" @click="disconnectAutopubAccount(acc.id)" class="px-2 py-1 rounded bg-rose-600 text-white text-[11px] shrink-0 cursor-pointer">Ngắt</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Panel 2: Đăng / Lên Lịch Từ Folder Output (7 cols) -->
+        <div class="lg:col-span-7 datta-card p-5 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-200/70 pb-2.5">
+            <h3 class="text-sm font-bold">Đăng / Lên Lịch Video Đa Kênh</h3>
+            <span class="opacity-70">Đã chọn {{ (autopub.publishForm.accountIds || []).length }} kênh</span>
+          </div>
+
+          <div class="space-y-3">
+            <div>
+              <label class="block font-semibold mb-1">Chọn Video từ Kho Output (1 Video = 1 Folder):</label>
+              <select v-model="autopub.publishForm.relVideo" @change="onSelectAutopubVideo()" class="w-full glass-input rounded-lg px-3 py-2 text-xs">
+                <option value="">-- Chọn video thành phẩm --</option>
+                <option v-for="v in (dashboardOverview.recent_outputs || [])" :key="'apv-' + v.rel_video" :value="v.rel_video">
+                  [{{ (v.source || 'video').toUpperCase() }}] {{ v.title || v.folder || v.rel_video }}
+                </option>
+              </select>
+            </div>
+            <div>
+              <label class="block font-semibold mb-1">Tiêu đề (YouTube Shorts / TikTok):</label>
+              <input v-model="autopub.publishForm.title" type="text" placeholder="Nhập tiêu đề thu hút..." class="w-full glass-input rounded-lg px-3 py-2 text-xs">
+            </div>
+            <div>
+              <label class="block font-semibold mb-1">Caption &amp; Hashtags:</label>
+              <textarea v-model="autopub.publishForm.caption" rows="4" placeholder="Tự động nạp từ caption.txt..." class="w-full glass-input rounded-lg p-3 text-xs"></textarea>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+              <div>
+                <label class="block font-semibold mb-1">Hẹn giờ đăng (để trống nếu Đăng Ngay):</label>
+                <input v-model="autopub.publishForm.scheduledAt" type="datetime-local" class="w-full glass-input rounded-lg px-3 py-2 text-xs">
+              </div>
+              <button type="button" @click="submitAutopub()" :disabled="autopub.isPublishing || !autopub.online"
+                class="py-2.5 px-4 rounded-lg datta-btn-teal text-xs cursor-pointer disabled:opacity-50">
+                {{ autopub.isPublishing ? '⏳ Đang gửi lệnh đăng...' : (autopub.publishForm.scheduledAt ? '📅 Lên Lịch Đăng Đa Kênh' : '🚀 Đăng Ngay Lên Các Kênh Đã Chọn') }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Panel 3: Hàng đợi & Lịch sử đăng -->
+      <div class="datta-card p-5 space-y-3 text-xs">
+        <div class="flex items-center justify-between border-b border-slate-200/70 pb-2.5">
+          <h3 class="text-sm font-bold">Lịch Sử &amp; Hàng Đợi Đăng Đa Kênh</h3>
+          <span class="opacity-70">{{ (autopub.tasks || []).length }} tasks</span>
+        </div>
+        <div v-if="!(autopub.tasks || []).length" class="opacity-70 py-4 text-center">Chưa có lệnh đăng đa kênh nào.</div>
+        <div v-else class="overflow-x-auto">
+          <table class="w-full text-left text-xs">
+            <thead class="border-b border-slate-200/80 opacity-70">
+              <tr>
+                <th class="py-2 px-3">Nền tảng</th>
+                <th class="py-2 px-3">Kênh</th>
+                <th class="py-2 px-3">Trạng thái</th>
+                <th class="py-2 px-3">Thời gian</th>
+                <th class="py-2 px-3 text-right">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-200/60">
+              <tr v-for="tk in autopub.tasks" :key="tk.id">
+                <td class="py-2 px-3 uppercase font-bold">{{ tk.platform }}</td>
+                <td class="py-2 px-3">{{ tk.accountName || tk.socialAccountId }}</td>
+                <td class="py-2 px-3">{{ tk.status }}</td>
+                <td class="py-2 px-3 font-mono">{{ tk.scheduledAt || tk.createdAt || '' }}</td>
+                <td class="py-2 px-3 text-right space-x-1">
+                  <button v-if="tk.status === 'failed'" type="button" @click="retryAutopubTask(tk.id)" class="px-2 py-1 rounded border text-[11px] cursor-pointer">Thử lại</button>
+                  <button v-if="tk.status === 'pending' || tk.status === 'scheduled'" type="button" @click="cancelAutopubTask(tk.id)" class="px-2 py-1 rounded bg-rose-600 text-white text-[11px] cursor-pointer">Hủy</button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </main>
+
+    <!-- VIEW: QUẢN LÝ TÀI KHOẢN (Member Tool & Cookie Crawl) -->
     <main v-show="currentTab === 'accounts'" class="space-y-5">
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs">
         <!-- Khu vực 1: Tài khoản Thành viên & Kết nối Cloudflare -->
@@ -5577,7 +5740,34 @@ HTML_TEMPLATE = """
           currentTab: 'dashboard',
           sidebarCollapsed: false,
           uiDarkMode: (localStorage.getItem('app_video_theme') === 'dark'),
-          dashboardOverview: { threads_videos: 0, reup_total: 0, reup_done: 0, creator_total: 0, creator_approved: 0 },
+          dashboardOverview: {
+            total_videos: 0,
+            threads_videos: 0,
+            reup_total: 0,
+            reup_done: 0,
+            creator_total: 0,
+            creator_approved: 0,
+            market_total: 0,
+            autopub_online: false,
+            autopub_accounts: 0,
+            active_tasks: [],
+            recent_outputs: []
+          },
+          regeneratingThumbFolder: '',
+          autopub: {
+            online: false,
+            apiUrl: 'http://127.0.0.1:3000/api',
+            accounts: [],
+            tasks: [],
+            isPublishing: false,
+            publishForm: {
+              relVideo: '',
+              title: '',
+              caption: '',
+              scheduledAt: '',
+              accountIds: []
+            }
+          },
           reupJobs: [],
           selectedReupJob: null,
           reupPreviewBust: Date.now(),
@@ -5928,7 +6118,8 @@ HTML_TEMPLATE = """
             reup: { group: 'Luồng 2 · Reup Studio', title: 'Tạo Job & Crawl Nguồn' },
             reup_editor: { group: 'Luồng 2 · Reup Studio', title: 'Biên tập & Hàng đợi Reup' },
             reup_settings: { group: 'Luồng 2 · Reup Studio', title: 'Cài đặt Reup Studio' },
-            accounts: { group: 'Hệ Thống', title: 'Quản lý Tài khoản' },
+            autopub: { group: 'Luồng 3 · Đăng Đa Kênh', title: 'Account Pool & Đăng Đa Kênh' },
+            accounts: { group: 'Hệ Thống', title: 'Member Tool & Cookie Crawl' },
             system: { group: 'Hệ Thống', title: 'API Keys, Proxy & Workers' }
           };
           return map[this.currentTab] || { group: 'Studio', title: 'Workspace' };
@@ -8861,6 +9052,141 @@ HTML_TEMPLATE = """
             }
           } catch (e) {}
         },
+        async openOutputFolder(folder = '') {
+          try {
+            const res = await fetch('/api/open_output_folder', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ folder: folder || '' })
+            });
+            const data = await res.json();
+            if (!data.success) {
+              this.notify(data.error || 'Không mở được thư mục.', 'error');
+            }
+          } catch (e) {
+            this.notify('Lỗi mở thư mục: ' + e, 'error');
+          }
+        },
+        async regenerateVideoThumbnail(folder) {
+          if (!folder) return;
+          this.regeneratingThumbFolder = folder;
+          try {
+            const res = await fetch('/api/video/regenerate_thumbnail', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ folder })
+            });
+            const data = await res.json();
+            if (data.success) {
+              this.notify(`🎨 Đã tạo lại Thumbnail AI (${data.source}) cho ${folder}!`, 'success');
+              await this.loadDashboardOverview();
+            } else {
+              this.notify(data.error || 'Không tạo được Thumbnail AI.', 'error');
+            }
+          } catch (e) {
+            this.notify('Lỗi tạo Thumbnail AI: ' + e, 'error');
+          } finally {
+            this.regeneratingThumbFolder = '';
+          }
+        },
+        sendOutputToAutopub(item) {
+          this.autopub.publishForm.relVideo = item.rel_video || '';
+          this.autopub.publishForm.title = item.title || item.folder || '';
+          this.autopub.publishForm.caption = item.caption || '';
+          this.currentTab = 'autopub';
+          this.loadAutopubAll();
+        },
+        onSelectAutopubVideo() {
+          const v = (this.dashboardOverview.recent_outputs || []).find(x => x.rel_video === this.autopub.publishForm.relVideo);
+          if (v) {
+            this.autopub.publishForm.title = v.title || v.folder || '';
+            this.autopub.publishForm.caption = v.caption || '';
+          }
+        },
+        async loadAutopubAll() {
+          try {
+            const [hRes, aRes, tRes] = await Promise.all([
+              fetch('/api/autopub/health'),
+              fetch('/api/autopub/accounts'),
+              fetch('/api/autopub/tasks')
+            ]);
+            const hData = await hRes.json();
+            this.autopub.online = Boolean(hData.online);
+            if (hData.api_url) this.autopub.apiUrl = hData.api_url;
+            const aData = await aRes.json();
+            if (aData.success) this.autopub.accounts = aData.accounts || [];
+            const tData = await tRes.json();
+            if (tData.success) this.autopub.tasks = tData.tasks || [];
+          } catch (e) {
+            this.autopub.online = false;
+          }
+        },
+        async connectAutopubPlatform(platform) {
+          try {
+            const res = await fetch('/api/autopub/accounts/connect?platform=' + encodeURIComponent(platform));
+            const data = await res.json();
+            if (data.authUrl || data.url) {
+              window.open(data.authUrl || data.url, '_blank');
+              this.notify(`🔗 Đã mở cửa sổ xác thực ${platform.toUpperCase()}.`, 'success');
+            } else {
+              this.notify(data.error || `Không lấy được link kết nối ${platform}.`, 'error');
+            }
+          } catch (e) {
+            this.notify('Lỗi kết nối ' + platform + ': ' + e, 'error');
+          }
+        },
+        async disconnectAutopubAccount(accountId) {
+          try {
+            const res = await fetch('/api/autopub/accounts/' + encodeURIComponent(accountId), { method: 'DELETE' });
+            const data = await res.json();
+            if (data.success) {
+              this.notify('Đã ngắt kết nối tài khoản.', 'success');
+              await this.loadAutopubAll();
+            } else {
+              this.notify(data.error || 'Không ngắt được tài khoản.', 'error');
+            }
+          } catch (e) {}
+        },
+        async submitAutopub() {
+          const f = this.autopub.publishForm;
+          if (!f.relVideo || !(f.accountIds || []).length) {
+            this.notify('Vui lòng chọn Video và ít nhất 1 kênh trong Account Pool.', 'error');
+            return;
+          }
+          this.autopub.isPublishing = true;
+          try {
+            const res = await fetch('/api/autopub/publish', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                rel_video: f.relVideo,
+                title: f.title,
+                caption: f.caption,
+                scheduled_at: f.scheduledAt || null,
+                account_ids: f.accountIds
+              })
+            });
+            const data = await res.json();
+            if (data.success) {
+              this.notify(f.scheduledAt ? '📅 Đã lên lịch đăng đa kênh thành công!' : '🚀 Đã gửi lệnh đăng ngay!', 'success');
+              await this.loadAutopubAll();
+            } else {
+              this.notify(data.error || 'Đăng đa kênh thất bại.', 'error');
+            }
+          } catch (e) {
+            this.notify('Lỗi gửi lệnh đăng: ' + e, 'error');
+          } finally {
+            this.autopub.isPublishing = false;
+          }
+        },
+        async retryAutopubTask(id) {
+          await fetch('/api/autopub/tasks/' + encodeURIComponent(id) + '/retry', { method: 'POST' });
+          await this.loadAutopubAll();
+        },
+        async cancelAutopubTask(id) {
+          await fetch('/api/autopub/tasks/' + encodeURIComponent(id) + '/cancel', { method: 'POST' });
+          await this.loadAutopubAll();
+        },
         async loadReupJobs() {
           try {
             const res = await fetch('/api/reup/jobs');
@@ -10050,27 +10376,146 @@ def api_documentary_media():
     return send_from_directory(os.path.dirname(full_path), os.path.basename(full_path))
 
 
+def _scan_output_videos(limit: int = 24):
+    items = []
+    if not os.path.isdir(FINAL_DIR):
+        return items
+    for entry in os.scandir(FINAL_DIR):
+        if entry.is_dir():
+            vid_p = os.path.join(entry.path, "video.mp4")
+            if not os.path.exists(vid_p):
+                continue
+            meta = {}
+            meta_p = os.path.join(entry.path, "meta.json")
+            if os.path.exists(meta_p):
+                try:
+                    with open(meta_p, "r", encoding="utf-8") as mf:
+                        meta = json.load(mf)
+                except Exception:
+                    meta = {}
+            cap_txt = ""
+            cap_p = os.path.join(entry.path, "caption.txt")
+            if os.path.exists(cap_p):
+                try:
+                    with open(cap_p, "r", encoding="utf-8") as cf:
+                        cap_txt = cf.read()
+                except Exception:
+                    pass
+            thumb_p = os.path.join(entry.path, "thumbnail.jpg")
+            items.append({
+                "folder": entry.name,
+                "rel_video": f"{entry.name}/video.mp4",
+                "rel_thumbnail": f"{entry.name}/thumbnail.jpg" if os.path.exists(thumb_p) else "",
+                "title": meta.get("title") or entry.name,
+                "source": meta.get("source") or ("reup" if entry.name.startswith("reup_") else "threads"),
+                "duration_sec": meta.get("duration_sec") or 0,
+                "thumbnail_source": meta.get("thumbnail_source") or "",
+                "caption": cap_txt,
+                "mtime": os.path.getmtime(vid_p),
+            })
+        elif entry.is_file() and entry.name.lower().endswith(".mp4") and not entry.name.startswith("_"):
+            cap_txt = ""
+            cap_p = entry.path.replace(".mp4", "_caption.txt")
+            if os.path.exists(cap_p):
+                try:
+                    with open(cap_p, "r", encoding="utf-8") as cf:
+                        cap_txt = cf.read()
+                except Exception:
+                    pass
+            thumb_p = entry.path.replace(".mp4", "_thumbnail.jpg")
+            items.append({
+                "folder": "",
+                "rel_video": entry.name,
+                "rel_thumbnail": os.path.basename(thumb_p) if os.path.exists(thumb_p) else "",
+                "title": entry.name,
+                "source": "reup" if entry.name.startswith("reup_") else "threads",
+                "duration_sec": 0,
+                "thumbnail_source": "",
+                "caption": cap_txt,
+                "mtime": os.path.getmtime(entry.path),
+            })
+    items.sort(key=lambda x: x["mtime"], reverse=True)
+    return items[:limit]
+
+
 @app.route("/api/latest_video")
 def api_latest_video():
-    files = [f for f in glob.glob(os.path.join(FINAL_DIR, "*.mp4")) if not os.path.basename(f).startswith("_")]
-    if not files:
+    items = _scan_output_videos(limit=1)
+    if not items:
         return jsonify({"exists": False})
-    latest = max(files, key=os.path.getmtime)
-    cap_file = latest.replace(".mp4", "_caption.txt")
-    caption = ""
-    if os.path.exists(cap_file):
-        with open(cap_file, "r", encoding="utf-8") as f:
-            caption = f.read()
+    top = items[0]
     return jsonify({
         "exists": True,
-        "filename": os.path.basename(latest),
-        "caption": caption
+        "filename": top["rel_video"],
+        "caption": top.get("caption", ""),
+        "thumbnail": top.get("rel_thumbnail", ""),
     })
 
 
-@app.route("/api/video/<filename>")
+@app.route("/api/video/<path:filename>")
 def get_video_file(filename):
-    return send_from_directory(FINAL_DIR, filename, mimetype="video/mp4")
+    low = filename.lower()
+    mime = "image/jpeg" if low.endswith((".jpg", ".jpeg")) else ("image/png" if low.endswith(".png") else "video/mp4")
+    return send_from_directory(FINAL_DIR, filename, mimetype=mime)
+
+
+@app.route("/api/open_output_folder", methods=["POST"])
+def api_open_output_folder():
+    body = request.get_json(silent=True) or {}
+    sub = str(body.get("folder") or "").strip()
+    os.makedirs(FINAL_DIR, exist_ok=True)
+    target = FINAL_DIR
+    if sub:
+        cand = os.path.abspath(os.path.join(FINAL_DIR, sub))
+        if os.path.commonpath([os.path.abspath(FINAL_DIR), cand]) != os.path.abspath(FINAL_DIR):
+            return jsonify({"success": False, "error": "Đường dẫn không hợp lệ."}), 400
+        if os.path.isdir(cand):
+            target = cand
+    try:
+        if os.name == "nt":
+            try:
+                os.startfile(target)
+            except Exception:
+                import subprocess
+                subprocess.Popen(["explorer", target])
+        else:
+            import subprocess
+            subprocess.Popen(["xdg-open", target])
+        return jsonify({"success": True, "path": target})
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route("/api/video/regenerate_thumbnail", methods=["POST"])
+def api_regenerate_thumbnail():
+    body = request.get_json(silent=True) or {}
+    folder = str(body.get("folder") or "").strip()
+    if not folder:
+        return jsonify({"success": False, "error": "Thiếu tên folder video."}), 400
+    vdir = os.path.abspath(os.path.join(FINAL_DIR, folder))
+    if os.path.commonpath([os.path.abspath(FINAL_DIR), vdir]) != os.path.abspath(FINAL_DIR) or not os.path.isdir(vdir):
+        return jsonify({"success": False, "error": "Không tìm thấy thư mục video."}), 404
+    meta_p = os.path.join(vdir, "meta.json")
+    meta = {}
+    if os.path.exists(meta_p):
+        try:
+            with open(meta_p, "r", encoding="utf-8") as mf:
+                meta = json.load(mf)
+        except Exception:
+            meta = {}
+    post_text = str(meta.get("post_text") or meta.get("title") or folder)
+    author = str(meta.get("author") or "")
+    thumb_p = os.path.join(vdir, "thumbnail.jpg")
+    import thumbnail_ai
+    res = thumbnail_ai.generate_gemini_thumbnail(post_text, thumb_p, author_handle=author)
+    if res.get("ok"):
+        meta["thumbnail_source"] = res.get("source", "")
+        meta["thumbnail_variables"] = res.get("variables", {})
+        meta["thumbnail_prompt"] = res.get("prompt", "")
+        with open(meta_p, "w", encoding="utf-8") as mf:
+            json.dump(meta, mf, ensure_ascii=False, indent=2)
+        return jsonify({"success": True, "source": res.get("source"), "rel_thumbnail": f"{folder}/thumbnail.jpg"})
+    return jsonify({"success": False, "error": "Gemini Image API hiện chưa tạo được ảnh (kiểm tra GEMINI_API_KEY / quota)."}), 502
 
 
 @app.route("/api/open_folder")
@@ -10764,12 +11209,128 @@ def api_reup_crawl():
         return jsonify({"success": False, "error": str(e)}), 500
 
 
+def _autopub_api_base() -> str:
+    return (os.environ.get("AUTOPUB_API_URL", "").strip() or "http://127.0.0.1:3000/api").rstrip("/")
+
+
+def _autopub_request(method: str, path: str, *, json_body=None, timeout: float = 4.0):
+    import requests as _req
+    url = f"{_autopub_api_base()}/{path.lstrip('/')}"
+    resp = _req.request(method, url, json=json_body, timeout=timeout)
+    return resp
+
+
+@app.route("/api/autopub/health", methods=["GET"])
+def api_autopub_health():
+    api_url = _autopub_api_base()
+    try:
+        r = _autopub_request("GET", "/social-accounts", timeout=2.0)
+        return jsonify({"success": True, "online": r.status_code < 500, "api_url": api_url})
+    except Exception:
+        return jsonify({"success": True, "online": False, "api_url": api_url})
+
+
+@app.route("/api/autopub/accounts", methods=["GET"])
+def api_autopub_accounts():
+    try:
+        r = _autopub_request("GET", "/social-accounts", timeout=3.0)
+        data = r.json() if r.content else []
+        accounts = data if isinstance(data, list) else (data.get("accounts") or data.get("data") or [])
+        return jsonify({"success": True, "accounts": accounts})
+    except Exception as e:
+        return jsonify({"success": False, "accounts": [], "error": str(e)}), 200
+
+
+@app.route("/api/autopub/accounts/connect", methods=["GET"])
+def api_autopub_connect():
+    plat = str(request.args.get("platform") or "").strip().lower()
+    if plat not in ("facebook", "youtube", "tiktok", "threads"):
+        return jsonify({"success": False, "error": "Nền tảng không hợp lệ."}), 400
+    try:
+        r = _autopub_request("GET", f"/social-accounts/{plat}/connect", timeout=4.0)
+        return jsonify(r.json()), r.status_code
+    except Exception as e:
+        return jsonify({"success": False, "error": f"AutoPub Server chưa phản hồi: {e}"}), 503
+
+
+@app.route("/api/autopub/accounts/<account_id>", methods=["DELETE"])
+def api_autopub_disconnect(account_id):
+    try:
+        r = _autopub_request("DELETE", f"/social-accounts/{account_id}", timeout=4.0)
+        return jsonify({"success": r.ok}), r.status_code
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 503
+
+
+@app.route("/api/autopub/tasks", methods=["GET"])
+def api_autopub_tasks():
+    try:
+        r = _autopub_request("GET", "/publishing/tasks?limit=30", timeout=3.0)
+        data = r.json() if r.content else []
+        tasks = data if isinstance(data, list) else (data.get("tasks") or data.get("items") or data.get("data") or [])
+        return jsonify({"success": True, "tasks": tasks})
+    except Exception as e:
+        return jsonify({"success": False, "tasks": [], "error": str(e)}), 200
+
+
+@app.route("/api/autopub/tasks/<task_id>/retry", methods=["POST"])
+def api_autopub_retry(task_id):
+    try:
+        r = _autopub_request("POST", f"/publishing/tasks/{task_id}/retry", timeout=4.0)
+        return jsonify({"success": r.ok}), r.status_code
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 503
+
+
+@app.route("/api/autopub/tasks/<task_id>/cancel", methods=["POST"])
+def api_autopub_cancel(task_id):
+    try:
+        r = _autopub_request("POST", f"/publishing/tasks/{task_id}/cancel", timeout=4.0)
+        return jsonify({"success": r.ok}), r.status_code
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 503
+
+
+@app.route("/api/autopub/publish", methods=["POST"])
+def api_autopub_publish():
+    body = request.get_json(silent=True) or {}
+    rel_video = str(body.get("rel_video") or "").strip()
+    account_ids = [str(a).strip() for a in (body.get("account_ids") or []) if str(a).strip()]
+    title = str(body.get("title") or "").strip()
+    caption = str(body.get("caption") or "").strip()
+    scheduled_at = body.get("scheduled_at")
+    if not rel_video or not account_ids:
+        return jsonify({"success": False, "error": "Thiếu video hoặc danh sách tài khoản."}), 400
+    try:
+        content_res = _autopub_request(
+            "POST",
+            "/content",
+            json_body={
+                "title": title or rel_video,
+                "caption": caption,
+                "mediaUrl": f"/output-final/{rel_video}",
+                "socialAccountIds": account_ids,
+            },
+            timeout=6.0,
+        )
+        c_data = content_res.json() if content_res.content else {}
+        content_id = c_data.get("id") or (c_data.get("data") or {}).get("id")
+        if not content_res.ok or not content_id:
+            return jsonify({"success": False, "error": c_data.get("message") or "Không tạo được content trên AutoPub."}), 502
+        if scheduled_at:
+            pub_res = _autopub_request("POST", "/publishing/schedule", json_body={"contentId": content_id, "scheduledAt": scheduled_at}, timeout=6.0)
+        else:
+            pub_res = _autopub_request("POST", "/publishing/publish-now", json_body={"contentId": content_id}, timeout=6.0)
+        return jsonify({"success": pub_res.ok, "data": pub_res.json() if pub_res.content else {}}), pub_res.status_code
+    except Exception as e:
+        return jsonify({"success": False, "error": f"AutoPub Server chưa sẵn sàng: {e}"}), 503
+
+
 @app.route("/api/dashboard/overview", methods=["GET"])
 def api_dashboard_overview():
-    """Tổng hợp số liệu KPI cho Datta Able Dashboard (Threads vs Reup Studio)."""
-    threads_videos = 0
-    if os.path.isdir(FINAL_DIR):
-        threads_videos = len([f for f in os.listdir(FINAL_DIR) if f.lower().endswith(".mp4") and not f.startswith("reup_")])
+    """Tổng hợp số liệu Operations Center cho Dashboard."""
+    outputs = _scan_output_videos(limit=24)
+    threads_videos = len([o for o in outputs if o.get("source") == "threads"])
 
     reup_jobs = []
     try:
@@ -10778,6 +11339,17 @@ def api_dashboard_overview():
     except Exception:
         pass
     reup_done = len([j for j in reup_jobs if j.get("status") == "done"])
+    active_tasks = []
+    for j in reup_jobs:
+        if j.get("status") in ("queued", "preparing", "rendering"):
+            active_tasks.append({
+                "id": j.get("job_id"),
+                "title": j.get("title") or j.get("source_url") or j.get("job_id"),
+                "kind": "Reup Studio",
+                "status": j.get("status"),
+                "progress": int(j.get("progress") or 0),
+                "target_tab": "reup_editor",
+            })
 
     creator_total = 0
     creator_approved = 0
@@ -10788,14 +11360,39 @@ def api_dashboard_overview():
     except Exception:
         pass
 
+    market_total = 0
+    try:
+        m_stats = get_market_runtime()["store"].get_stats()
+        market_total = int(m_stats.get("total_items") or 0)
+    except Exception:
+        pass
+
+    autopub_online = False
+    autopub_accounts = 0
+    try:
+        r = _autopub_request("GET", "/social-accounts", timeout=1.2)
+        if r.status_code < 500:
+            autopub_online = True
+            d = r.json() if r.content else []
+            lst = d if isinstance(d, list) else (d.get("accounts") or d.get("data") or [])
+            autopub_accounts = len(lst)
+    except Exception:
+        pass
+
     return jsonify({
         "success": True,
         "overview": {
+            "total_videos": len(outputs),
             "threads_videos": threads_videos,
             "reup_total": len(reup_jobs),
             "reup_done": reup_done,
             "creator_total": creator_total,
             "creator_approved": creator_approved,
+            "market_total": market_total,
+            "autopub_online": autopub_online,
+            "autopub_accounts": autopub_accounts,
+            "active_tasks": active_tasks,
+            "recent_outputs": outputs[:12],
         },
     })
 
