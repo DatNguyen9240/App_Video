@@ -79,3 +79,77 @@ def test_legacy_reimport_keeps_existing_comments(tmp_path):
     item = next(x for x in store.query_items(platform="threads")["items"] if x["post_id"] == "test-post-1")
     assert len(item["extra_meta"]["comments_top"]) == 10
     store.close()
+
+
+def test_threads_unified_views_display_unit_suffix_run_scope_and_diagnostic(tmp_path):
+    store = MarketIntelligenceStore(data_dir=str(tmp_path))
+    payload = {
+        "contract_version": "3.3",
+        "output_format": "threads_unified",
+        "platform": "threads",
+        "run_id": "daily_threads_20261202_0600",
+        "items": [
+            {
+                "post_id": "DgXnzsck6Eq",
+                "post_url": "https://www.threads.com/@coccoc.official/post/DgXnzsck6Eq",
+                "author_username": "coccoc.official",
+                "content_text": "Có phải người miền Nam sẽ gọi Cốc Cốc là Ly Ly không?",
+                "views": 536000,
+                "views_display": "536K views",
+                "views_precision": "rounded_display",
+                "views_source": "threads_web_browser",
+                "views_measured_at": "2026-12-02T06:32:00+07:00",
+                "views_evidence_url": "https://www.threads.com/@coccoc.official/post/DgXnzsck6Eq",
+                "likes": 25434,
+                "comments": 238,
+                "verification_status": "cross_verified_web",
+                "classification": "NEW",
+                "quality_qualified": True,
+                "quality_tier": "very_hot",
+                "analysis": {"viral_mechanism": "Lan truyền tự nhiên"},
+            }
+        ],
+    }
+    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    first = store.ingest_raw_file("sync1", "threads_unified_20261202_0600.json", raw, folder_path="Threads", platform_hint="threads")
+    assert first["parsed"] == 1 and first["inserted"] == 1
+    second = store.ingest_raw_file("sync2", "threads_unified_20261202_0600.json", raw, folder_path="Threads", platform_hint="threads")
+    assert second["inserted"] == 0
+
+    res = store.query_items(
+        platform="threads",
+        run_key="daily_threads_20261202_0600",
+        activity_filter="new",
+        quality_filter="all",
+        hot_only=True,
+        limit=20,
+    )
+    assert res["total"] == 1
+    assert res["run_id"] == "daily_threads_20261202_0600"
+    assert res["items"][0]["post_id"] == "DgXnzsck6Eq"
+    assert res["items"][0]["trend_tier"] == "very_hot"
+
+    # Excluded run must expose diagnostic_reason instead of silent 0
+    bad_payload = {
+        "contract_version": "3.3",
+        "output_format": "threads_unified",
+        "platform": "threads",
+        "run_id": "daily_threads_bad_01",
+        "items": [
+            {
+                "post_id": "BAD_VIEWS_1",
+                "post_url": "https://www.threads.com/@u/post/BAD_VIEWS_1",
+                "author_username": "u",
+                "content_text": "Missing provenance",
+                "views": 100000,
+                "likes": 2000,
+                "classification": "NEW",
+                "quality_qualified": True,
+            }
+        ],
+    }
+    store.ingest_raw_file("sync3", "threads_bad.json", json.dumps(bad_payload).encode("utf-8"), folder_path="Threads", platform_hint="threads")
+    bad_res = store.query_items(platform="threads", run_key="daily_threads_bad_01", activity_filter="new", hot_only=True, limit=20)
+    assert bad_res["total"] == 0
+    assert "unverified_views" in (bad_res.get("diagnostic_reason") or "")
+    store.close()

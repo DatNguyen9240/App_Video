@@ -2419,6 +2419,24 @@ class MarketIntelligenceStore:
                     reverse=True,
                 )
 
+            diagnostic_reason: Optional[str] = None
+            if not filtered:
+                audit_rows = self._conn.execute(
+                    """
+                    SELECT quality_exclusion_reason, COUNT(*) AS cnt
+                    FROM market_crawl_audit_items
+                    WHERE run_id = ?
+                    GROUP BY quality_exclusion_reason
+                    ORDER BY cnt DESC
+                    """,
+                    (grp["run_id"],),
+                ).fetchall()
+                if audit_rows:
+                    top_reasons = ", ".join(f"{r['quality_exclusion_reason'] or 'excluded'} ({r['cnt']})" for r in audit_rows[:3])
+                    diagnostic_reason = f"0 bản ghi hiển thị do các mục trong lượt {grp['run_id']} bị loại ở bước kiểm định: {top_reasons}."
+                elif not candidates:
+                    diagnostic_reason = f"Lượt {grp['run_id']} chưa có snapshot hợp lệ trong cơ sở dữ liệu (kiểm tra trạng thái đồng bộ hoặc bộ lọc)."
+
             return {
                 "total": len(filtered),
                 "limit": lim,
@@ -2427,6 +2445,7 @@ class MarketIntelligenceStore:
                 "run_key": grp["run_key"],
                 "run_id": grp["run_id"],
                 "is_request_bundle": bool(grp.get("is_request_bundle")),
+                **({"diagnostic_reason": diagnostic_reason} if diagnostic_reason else {}),
             }
 
         clauses: List[str] = []

@@ -1,0 +1,313 @@
+{
+  "poc": "TikTok Data Collection POC (davidteather/TikTokApi@7.3.5)",
+  "run_id": "poc-tiktok-20261126-164540",
+  "platform": "tiktok",
+  "source_type": "third_party",
+  "source_repo": "https://github.com/davidteather/tiktok-api",
+  "license": "MIT",
+  "started_at": "2026-11-26T16:44:35.280310+00:00",
+  "ended_at": "2026-11-26T16:45:40.000577+00:00",
+  "elapsed_sec": 64.72,
+  "best_engine": "chromium",
+  "technical_status": "failed",
+  "data_quality_status": "khong dat",
+  "counts": {
+    "raw_scanned": 0,
+    "stored_deduped": 0,
+    "usable": 0,
+    "needs_verification": 0,
+    "rejected_low_engagement": 0,
+    "affiliate_potential": 0,
+    "general_viral": 0
+  },
+  "field_completeness": {
+    "video_id": {
+      "present": 0,
+      "total": 0,
+      "pct": null
+    },
+    "video_url": {
+      "present": 0,
+      "total": 0,
+      "pct": null
+    },
+    "caption": {
+      "present": 0,
+      "total": 0,
+      "pct": null
+    },
+    "hashtags": {
+      "present": 0,
+      "total": 0,
+      "pct": null
+    },
+    "posted_at": {
+      "present": 0,
+      "total": 0,
+      "pct": null
+    },
+    "views": {
+      "present": 0,
+      "total": 0,
+      "pct": null
+    },
+    "likes": {
+      "present": 0,
+      "total": 0,
+      "pct": null
+    },
+    "comment_count": {
+      "present": 0,
+      "total": 0,
+      "pct": null
+    },
+    "shares": {
+      "present": 0,
+      "total": 0,
+      "pct": null
+    }
+  },
+  "capabilities": {
+    "session_headless": {
+      "status": "BLOCKED",
+      "mode": "live",
+      "browser": "chromium",
+      "executable_path": "C:\\Users\\LEGION\\AppData\\Local\\ms-playwright\\chromium-1243\\chrome-win64\\chrome.exe",
+      "headless": true,
+      "page_title": "Khám phá – Tìm các video yêu thích của bạn trên TikTok",
+      "dom_captcha_marker": true,
+      "elapsed_sec": 15.45,
+      "library_default_region": "US",
+      "effective_region_param": "VN",
+      "ms_token_obtained": true
+    },
+    "trending_20": {
+      "status": "FAIL",
+      "mode": "live",
+      "requested": 20,
+      "received": 0,
+      "elapsed_sec": 0.34,
+      "log_notes": []
+    },
+    "vietnam_region_targeting": {
+      "status": "FAIL",
+      "mode": "live",
+      "library_hardcoded_region": "US",
+      "tested_region_param": "VN",
+      "vietnam_detected_count": 0,
+      "total_sampled": 0,
+      "locations_seen": [],
+      "languages_seen": []
+    },
+    "hashtag_feed": {
+      "status": "BLOCKED",
+      "mode": "live",
+      "elapsed_sec": 0.72,
+      "tags": {
+        "shopeefinds": {
+          "status": "BLOCKED",
+          "received": 0,
+          "error": "EmptyResponseException: None -> TikTok returned an empty response. They are detecting you're a bot, try some of these: headless=False, browser='webkit', consider using a proxy"
+        }
+      }
+    },
+    "keyword_topic_search": {
+      "status": "BLOCKED",
+      "mode": "live",
+      "elapsed_sec": 0.31,
+      "details": {
+        "search_users": {
+          "status": "BLOCKED",
+          "error": "EmptyResponseException: None -> TikTok returned an empty response. They are detecting you're a bot, try some of these: headless=False, browser='webkit', consider using a proxy"
+        },
+        "search_videos_item": {
+          "status": "NOT_TESTED",
+          "reason": "Skipped after search_users returned BLOCKED to avoid unnecessary retries."
+        }
+      }
+    },
+    "comments_fetch": {
+      "status": "NOT_TESTED",
+      "mode": "live",
+      "reason": "No collected video IDs available."
+    }
+  },
+  "engine_attempts_summary": [
+    {
+      "browser": "chromium",
+      "elapsed_sec": 17.76,
+      "raw_scanned": 0,
+      "posts_kept": 0,
+      "logs_tail": [],
+      "capabilities": {
+        "session_headless": "BLOCKED",
+        "trending_20": "FAIL",
+        "vietnam_region_targeting": "FAIL",
+        "hashtag_feed": "BLOCKED",
+        "keyword_topic_search": "BLOCKED",
+        "comments_fetch": "NOT_TESTED"
+      },
+      "details": {
+        "session_headless": {
+          "status": "BLOCKED",
+          "mode": "live",
+          "browser": "chromium",
+          "executable_path": "C:\\Users\\LEGION\\AppData\\Local\\ms-playwright\\chromium-1243\\chrome-win64\\chrome.exe",
+          "headless": true,
+          "page_title": "Khám phá – Tìm các video yêu thích của bạn trên TikTok",
+          "dom_captcha_marker": true,
+          "elapsed_sec": 15.45,
+          "library_default_region": "US",
+          "effective_region_param": "VN",
+          "ms_token_obtained": true
+        },
+        "trending_20": {
+          "status": "FAIL",
+          "mode": "live",
+          "requested": 20,
+          "received": 0,
+          "elapsed_sec": 0.34,
+          "log_notes": []
+        },
+        "vietnam_region_targeting": {
+          "status": "FAIL",
+          "mode": "live",
+          "library_hardcoded_region": "US",
+          "tested_region_param": "VN",
+          "vietnam_detected_count": 0,
+          "total_sampled": 0,
+          "locations_seen": [],
+          "languages_seen": []
+        },
+        "hashtag_feed": {
+          "status": "BLOCKED",
+          "mode": "live",
+          "elapsed_sec": 0.72,
+          "tags": {
+            "shopeefinds": {
+              "status": "BLOCKED",
+              "received": 0,
+              "error": "EmptyResponseException: None -> TikTok returned an empty response. They are detecting you're a bot, try some of these: headless=False, browser='webkit', consider using a proxy"
+            }
+          }
+        },
+        "keyword_topic_search": {
+          "status": "BLOCKED",
+          "mode": "live",
+          "elapsed_sec": 0.31,
+          "details": {
+            "search_users": {
+              "status": "BLOCKED",
+              "error": "EmptyResponseException: None -> TikTok returned an empty response. They are detecting you're a bot, try some of these: headless=False, browser='webkit', consider using a proxy"
+            },
+            "search_videos_item": {
+              "status": "NOT_TESTED",
+              "reason": "Skipped after search_users returned BLOCKED to avoid unnecessary retries."
+            }
+          }
+        },
+        "comments_fetch": {
+          "status": "NOT_TESTED",
+          "mode": "live",
+          "reason": "No collected video IDs available."
+        }
+      }
+    },
+    {
+      "browser": "webkit",
+      "elapsed_sec": 45.0,
+      "raw_scanned": 0,
+      "posts_kept": 0,
+      "logs_tail": [
+        "Timeout 45s reached cleanly"
+      ],
+      "capabilities": {
+        "session_headless": "BLOCKED_OR_TIMEOUT",
+        "trending_20": "NOT_TESTED",
+        "vietnam_region_targeting": "NOT_TESTED",
+        "hashtag_feed": "NOT_TESTED",
+        "keyword_topic_search": "NOT_TESTED",
+        "comments_fetch": "NOT_TESTED"
+      },
+      "details": {
+        "session_headless": {
+          "status": "BLOCKED_OR_TIMEOUT",
+          "mode": "live",
+          "browser": "webkit",
+          "error": "Engine timed out after 45s (likely waiting on TikTok acrawler/CAPTCHA script)"
+        },
+        "trending_20": {
+          "status": "NOT_TESTED",
+          "mode": "live"
+        },
+        "vietnam_region_targeting": {
+          "status": "NOT_TESTED",
+          "mode": "live"
+        },
+        "hashtag_feed": {
+          "status": "NOT_TESTED",
+          "mode": "live"
+        },
+        "keyword_topic_search": {
+          "status": "NOT_TESTED",
+          "mode": "live"
+        },
+        "comments_fetch": {
+          "status": "NOT_TESTED",
+          "mode": "live"
+        }
+      }
+    },
+    {
+      "browser": "firefox",
+      "elapsed_sec": 1.84,
+      "raw_scanned": 0,
+      "posts_kept": 0,
+      "logs_tail": [
+        "Failed to create session: Browser.new_context: Protocol error (Browser.setDownloadOptions): ERROR: failed to call method 'Browser.setDownloadOptions' with parameters {\n  \"browserContextId\": \"455abeaa-ee00-461a-8421-d58c50591b97\",\n  \"downloadOptions\": {\n    \"behavior\": \"saveToDisk\",\n    \"downloadsDir"
+      ],
+      "capabilities": {
+        "session_headless": "FAIL",
+        "trending_20": "NOT_TESTED",
+        "vietnam_region_targeting": "NOT_TESTED",
+        "hashtag_feed": "NOT_TESTED",
+        "keyword_topic_search": "NOT_TESTED",
+        "comments_fetch": "NOT_TESTED"
+      },
+      "details": {
+        "session_headless": {
+          "status": "FAIL",
+          "mode": "live",
+          "browser": "firefox",
+          "executable_path": "C:\\Users\\LEGION\\AppData\\Local\\ms-playwright\\firefox-1532\\firefox\\firefox.exe",
+          "headless": true,
+          "elapsed_sec": 1.31,
+          "error": "Error: Browser.new_context: Protocol error (Browser.setDownloadOptions): ERROR: failed to call method 'Browser.setDownloadOptions' with parameters {\n  \"browserContextId\": \"455abeaa-ee00-461a-8421-d58c50591b97\",\n  \"downloadOptions\": {\n    \"behavior\": \"saveToDisk\",\n    \"downloadsDir\": \"D:\\\\Unity\\\\Temp\\\\playwright-artifacts-5W9Ys4\",\n    \"legacyInterceptor\": false\n  }\n}\nFound property \"<root>.downloadOptions.legacyInterceptor\" - false which is not described in this scheme"
+        },
+        "trending_20": {
+          "status": "NOT_TESTED",
+          "mode": "live"
+        },
+        "vietnam_region_targeting": {
+          "status": "NOT_TESTED",
+          "mode": "live"
+        },
+        "hashtag_feed": {
+          "status": "NOT_TESTED",
+          "mode": "live"
+        },
+        "keyword_topic_search": {
+          "status": "NOT_TESTED",
+          "mode": "live"
+        },
+        "comments_fetch": {
+          "status": "NOT_TESTED",
+          "mode": "live"
+        }
+      }
+    }
+  ],
+  "posts": [],
+  "comments_samples": [],
+  "rejected_items": []
+}

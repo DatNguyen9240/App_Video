@@ -1350,7 +1350,11 @@ def is_valid_v32_views_provenance(item: Dict[str, Any]) -> bool:
 
     plat = str(item.get("platform") or "threads").strip().lower() or "threads"
     v_disp = _clean_str(item.get("views_display"))
-    if not v_disp or not re.match(r"^\d+(?:[.,]\d+)?\s*[KMBkmb]?$", v_disp):
+    if not v_disp or not re.match(
+        r"^\d+(?:[.,]\d+)?\s*[KMBkmb]?(?:\s+(?:views?|lượt\s*xem|luot\s*xem))?$",
+        v_disp,
+        re.IGNORECASE,
+    ):
         return False
 
     v_prec = (_clean_str(item.get("views_precision")) or "").lower()

@@ -1,0 +1,307 @@
+"""Two-stage Reup Studio execution service (Prepare -> Segment Edit -> Render)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import threading
+from typing import Any, Dict, Optional
+
+from . import job_store
+
+
+def _extract_preview_frame(ffmpeg_exe: str, source_video: str, out_jpg: str, duration_sec: float) -> str:
+    """Extract a representative preview frame (~25% mark) for visual mask/subtitle placement."""
+    ts = max(0.5, min(float(duration_sec or 4.0) * 0.25, max(0.5, float(duration_sec or 4.0) - 0.5)))
+    cmd = [
+        ffmpeg_exe, "-y", "-nostdin",
+        "-ss", f"{ts:.2f}",
+        "-i", source_video,
+        "-frames:v", "1",
+        "-q:v", "3",
+        out_jpg,
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    if res.returncode == 0 and os.path.exists(out_jpg) and os.path.getsize(out_jpg) > 500:
+        return out_jpg
+    return ""
+
+
+def run_prepare_stage(
+    job_id: str,
+    *,
+    custom_cookies: str = "",
+    work_root: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Stage 1: Download source video, probe metadata, extract preview frame, transcribe & translate."""
+    import reup_pipeline
+    import reup_settings
+
+    job = job_store.get_job(job_id, work_root=work_root)
+    if not job:
+        raise RuntimeError(f"Reup job not found: {job_id}")
+
+    work_dir = job["work_dir"]
+    os.makedirs(work_dir, exist_ok=True)
+    cfg = reup_settings.merge_with_defaults(job.get("settings_snapshot") or reup_settings.load_reup_settings())
+
+    try:
+        job_store.update_job(
+            job_id,
+            {"status": "preparing", "step": "downloading", "progress": 10, "message": "Đang tải video nguồn..."},
+            work_root=work_root,
+        )
+        source_video = reup_pipeline._find_valid_cached_source(work_dir)
+        if not source_video:
+            source_video = reup_pipeline.download_video_from_url(
+                job["source_url"],
+                work_dir,
+                browser_cookies=job.get("browser_cookies", ""),
+                custom_cookies=custom_cookies,
+            )
+
+        vinfo = reup_pipeline.probe_video_info(source_video)
+        dur_sec = float(vinfo.get("duration") or 0.0)
+
+        preview_jpg = os.path.join(work_dir, "preview_frame.jpg")
+        preview_path = _extract_preview_frame(reup_pipeline.get_ffmpeg_exe(), source_video, preview_jpg, dur_sec)
+
+        job_store.update_job(
+            job_id,
+            {
+                "step": "transcribing",
+                "progress": 35,
+                "message": "Gemini AI đang bóc thoại & dịch theo Tone...",
+                "source_video": source_video,
+                "preview_frame": preview_path,
+                "duration_sec": dur_sec,
+            },
+            work_root=work_root,
+        )
+
+        script_data = reup_pipeline.extract_and_translate_segments(
+            source_video,
+            work_dir,
+            translation_mode=str(cfg.get("translation_mode") or "review_phim"),
+            custom_prompt=str(job.get("custom_prompt") or ""),
+            duration_sec=dur_sec,
+        )
+
+        segs = []
+        for idx, s in enumerate(script_data.get("segments") or [], 1):
+            segs.append({
+                "id": idx,
+                "start_ms": int(s.get("start_ms") or 0),
+                "end_ms": int(s.get("end_ms") or 0),
+                "original_text": str(s.get("original_text") or ""),
+                "vi_text": str(s.get("vi_text") or "").strip(),
+            })
+
+        caption_full = f"{script_data.get('video_caption', '')}\n\n{script_data.get('hashtags', '')}".strip()
+        updated = job_store.update_job(
+            job_id,
+            {
+                "status": "ready_for_edit",
+                "step": "ready_for_edit",
+                "progress": 50,
+                "message": f"Đã bóc thoại {len(segs)} câu. Sẵn sàng biên tập hoặc render.",
+                "title": str(script_data.get("video_title") or job.get("title") or job_id),
+                "original_audio_wav": str(script_data.get("original_audio_wav") or ""),
+                "segments": segs,
+                "caption": caption_full,
+                "error": "",
+            },
+            work_root=work_root,
+        )
+        return updated or {}
+    except Exception as exc:
+        job_store.update_job(
+            job_id,
+            {"status": "failed", "step": "prepare_failed", "error": str(exc), "message": f"Lỗi chuẩn bị: {exc}"},
+            work_root=work_root,
+        )
+        raise
+
+
+def run_render_stage(
+    job_id: str,
+    *,
+    override_settings: Optional[Dict[str, Any]] = None,
+    work_root: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Stage 2: Synthesize TTS from edited segments, mix 3-channel audio + BGM + memes, and render MP4."""
+    import reup_pipeline
+    import reup_settings
+
+    job = job_store.get_job(job_id, work_root=work_root)
+    if not job:
+        raise RuntimeError(f"Reup job not found: {job_id}")
+
+    source_video = job.get("source_video") or reup_pipeline._find_valid_cached_source(job["work_dir"])
+    if not source_video or not os.path.exists(source_video):
+        raise RuntimeError("Không tìm thấy video nguồn để render.")
+
+    cfg = reup_settings.merge_with_defaults({
+        **(job.get("settings_snapshot") or reup_settings.load_reup_settings()),
+        **(override_settings or {}),
+    })
+    if job.get("meme_inserts"):
+        cfg["enable_meme_inserts"] = True
+        cfg["meme_mode"] = "manual"
+        cfg["manual_memes"] = list(job["meme_inserts"])
+
+    work_dir = job["work_dir"]
+    dur_sec = float(job.get("duration_sec") or 0.0)
+    segments_in = list(job.get("segments") or [])
+    if cfg.get("enable_voice_cta") and cfg.get("voice_cta_text"):
+        last_end = max((int(s.get("end_ms") or 0) for s in segments_in), default=0)
+        segments_in.append({
+            "start_ms": last_end + 300,
+            "end_ms": last_end + 4000,
+            "vi_text": str(cfg["voice_cta_text"]).strip(),
+            "original_text": "[CTA]",
+        })
+
+    try:
+        job_store.update_job(
+            job_id,
+            {
+                "status": "rendering",
+                "step": "tts",
+                "progress": 60,
+                "message": f"Đang lồng tiếng ({cfg['voice']}) cho {len(segments_in)} câu...",
+                "settings_snapshot": cfg,
+            },
+            work_root=work_root,
+        )
+        enriched_segs = reup_pipeline.synthesize_reup_tts(
+            segments_in,
+            work_dir,
+            voice=str(cfg["voice"]),
+            rate=str(cfg["rate"]),
+            auto_fit_speed=bool(cfg.get("auto_fit_speed", True)),
+            max_fit_speed=float(cfg.get("max_fit_speed", 1.6)),
+        )
+        if not enriched_segs:
+            raise RuntimeError("Không có câu thoại hợp lệ để tạo TTS.")
+
+        meme_inserts = reup_pipeline.resolve_reup_memes(cfg, enriched_segs, dur_sec)
+
+        job_store.update_job(
+            job_id,
+            {"step": "audio_mix", "progress": 75, "message": "Đang trộn âm thanh 3 kênh + BGM + Meme..."},
+            work_root=work_root,
+        )
+        mixed_wav = os.path.join(work_dir, "mixed_reup.wav")
+        reup_pipeline.mix_reup_audio(
+            enriched_segs,
+            str(job.get("original_audio_wav") or ""),
+            mixed_wav,
+            video_duration_ms=int(dur_sec * 1000),
+            original_volume=float(cfg["original_volume"]),
+            tts_volume=float(cfg["tts_volume"]),
+            bgm_volume=float(cfg["bgm_volume"]),
+            ducking_db=float(cfg["ducking_db"]),
+            bgm_choice=str(cfg["bgm_choice"]),
+            meme_inserts=meme_inserts,
+            meme_volume=float(cfg["meme_volume"]),
+        )
+
+        frame_mode = str(cfg["frame_mode"])
+        ass_path = os.path.join(work_dir, "reup_subs.ass")
+        reup_pipeline.write_reup_ass_subtitles(
+            enriched_segs,
+            ass_path,
+            video_title=str(job.get("title") or ""),
+            subtitles_enabled=bool(cfg.get("subtitles_enabled", True)),
+            subtitle_y_percent=float(cfg.get("subtitle_y_percent", 0.76)),
+            subtitle_font_size=int(cfg.get("subtitle_font_size", 58)),
+            subtitle_color=str(cfg.get("subtitle_color", "#FFFFFF")),
+            subtitle_outline_color=str(cfg.get("subtitle_outline_color", "#000000")),
+            play_res_y=1350 if frame_mode == "ratio_4x5" else 1920,
+        )
+
+        job_store.update_job(
+            job_id,
+            {"step": "render", "progress": 88, "message": "FFmpeg đang che sub cũ, ghép meme & render MP4..."},
+            work_root=work_root,
+        )
+        os.makedirs(reup_pipeline.FINAL_DIR, exist_ok=True)
+        out_name = f"{job_id}.mp4"
+        out_mp4 = os.path.join(reup_pipeline.FINAL_DIR, out_name)
+        reup_pipeline.render_reup_video(
+            source_video=source_video,
+            mixed_audio_wav=mixed_wav,
+            ass_path=ass_path,
+            output_mp4=out_mp4,
+            frame_mode=frame_mode,
+            mask_old_sub=bool(cfg.get("mask_old_sub", True)),
+            anti_reup=bool(cfg.get("anti_reup", True)),
+            mirror_video=bool(cfg.get("mirror_video", False)),
+            duration_sec=dur_sec,
+            subtitle_cover_mode=str(cfg.get("subtitle_cover_mode", "blur_band")),
+            mask_y_percent=float(cfg.get("mask_y_percent", 0.72)),
+            mask_height_percent=float(cfg.get("mask_height_percent", 0.14)),
+            mask_bg_opacity=float(cfg.get("mask_bg_opacity", 0.75)),
+            zoom_percent=int(cfg.get("zoom_percent", 102)),
+            meme_inserts=meme_inserts,
+            logo_path=str(cfg.get("logo_path") or ""),
+            logo_opacity=float(cfg.get("logo_opacity", 0.8)),
+        )
+
+        updated = job_store.update_job(
+            job_id,
+            {
+                "status": "done",
+                "step": "done",
+                "progress": 100,
+                "message": "Hoàn thành xuất video Reup!",
+                "output_filename": out_name,
+                "video_path": out_mp4,
+                "error": "",
+            },
+            work_root=work_root,
+        )
+        return updated or {}
+    except Exception as exc:
+        job_store.update_job(
+            job_id,
+            {"status": "failed", "step": "render_failed", "error": str(exc), "message": f"Lỗi render: {exc}"},
+            work_root=work_root,
+        )
+        raise
+
+
+def start_job_async(
+    job_id: str,
+    *,
+    custom_cookies: str = "",
+    auto_render: bool = True,
+    work_root: Optional[str] = None,
+) -> None:
+    """Run Stage 1 (and Stage 2 if auto_render=True) in a background thread."""
+    def _worker():
+        try:
+            run_prepare_stage(job_id, custom_cookies=custom_cookies, work_root=work_root)
+            if auto_render:
+                run_render_stage(job_id, work_root=work_root)
+        except Exception:
+            pass
+
+    threading.Thread(target=_worker, name=f"ReupStudio_{job_id}", daemon=True).start()
+
+
+def start_render_async(
+    job_id: str,
+    *,
+    override_settings: Optional[Dict[str, Any]] = None,
+    work_root: Optional[str] = None,
+) -> None:
+    """Run Stage 2 (TTS -> Mix -> Render) in a background thread."""
+    def _worker():
+        try:
+            run_render_stage(job_id, override_settings=override_settings, work_root=work_root)
+        except Exception:
+            pass
+
+    threading.Thread(target=_worker, name=f"ReupRender_{job_id}", daemon=True).start()

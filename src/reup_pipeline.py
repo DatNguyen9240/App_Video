@@ -20,10 +20,11 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 SRC_DIR = os.path.dirname(os.path.abspath(__file__))
 BASE_DIR = os.path.dirname(SRC_DIR)
@@ -353,17 +354,168 @@ def _inspect_netscape_cookie_file(path: str) -> Optional[Dict]:
         return None
 
 
+def _domain_to_platform(domain: str) -> Optional[str]:
+    dom = (domain or "").strip().lower()
+    if "douyin" in dom:
+        return "douyin"
+    if "bilibili" in dom or "b23.tv" in dom:
+        return "bilibili"
+    if "tiktok" in dom:
+        return "tiktok"
+    if "youtube" in dom or "youtu.be" in dom:
+        return "youtube"
+    if "facebook" in dom or "fb.watch" in dom:
+        return "facebook"
+    return None
+
+
+def _platform_cookie_path(platform: str) -> str:
+    plat = (platform or "douyin").strip().lower()
+    return os.path.join(os.path.dirname(REUP_MANUAL_COOKIES_PATH), f"reup_cookies_{plat}.txt")
+
+
+def _cookie_file_has_domain(path: str, target_domain: str) -> bool:
+    if not path or not os.path.exists(path) or os.path.getsize(path) <= 10:
+        return False
+    want = (target_domain or "").lstrip(".").lower()
+    now_ts = int(time.time())
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                s = line.strip()
+                if not s or s.startswith("#"):
+                    continue
+                parts = s.split("\t")
+                if len(parts) < 7 or not parts[5].strip():
+                    continue
+                dom = parts[0].strip().lstrip(".").lower()
+                try:
+                    exp = int(float(parts[4].strip() or "0"))
+                except ValueError:
+                    exp = 0
+                if exp > 0 and exp < now_ts:
+                    continue
+                if not want or dom == want or dom.endswith("." + want) or want.endswith("." + dom):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
 def get_manual_cookies_status(cookies_path: Optional[str] = None) -> Dict:
     """Return non-sensitive metadata for saved manual/root cookie files."""
     target_path = cookies_path or REUP_MANUAL_COOKIES_PATH
     manual_info = _inspect_netscape_cookie_file(target_path)
+    platform_status: Dict[str, Dict] = {}
+    if cookies_path is None:
+        for plat in ("douyin", "bilibili", "tiktok", "youtube", "facebook"):
+            pinfo = _inspect_netscape_cookie_file(_platform_cookie_path(plat))
+            if pinfo:
+                platform_status[plat] = pinfo
     if manual_info:
-        return {"has_cookies": True, "source": "manual", **manual_info}
+        return {"has_cookies": True, "source": "manual", "platforms": platform_status, **manual_info}
+    if platform_status:
+        total_cnt = sum(int(v.get("cookie_count") or 0) for v in platform_status.values())
+        all_doms = sorted({d for v in platform_status.values() for d in (v.get("domains") or [])})
+        return {"has_cookies": True, "source": "manual", "cookie_count": total_cnt, "domains": all_doms, "platforms": platform_status, "updated_at": None}
     root_cookies = os.path.join(BASE_DIR, "cookies.txt")
     root_info = _inspect_netscape_cookie_file(root_cookies)
     if root_info:
-        return {"has_cookies": True, "source": "root_file", **root_info}
-    return {"has_cookies": False, "source": None, "cookie_count": 0, "domains": [], "updated_at": None}
+        return {"has_cookies": True, "source": "root_file", "platforms": platform_status, **root_info}
+    return {"has_cookies": False, "source": None, "cookie_count": 0, "domains": [], "platforms": platform_status, "updated_at": None}
+
+
+_cookie_write_lock = threading.Lock()
+
+_PLATFORM_AUTH_COOKIE_NAMES = {
+    "douyin": ("ttwid", "sessionid", "s_v_web_id", "odin_tt"),
+    "bilibili": ("SESSDATA", "bili_jct", "DedeUserID"),
+    "tiktok": ("ttwid", "sessionid", "msToken"),
+    "youtube": ("SAPISID", "SID", "HSID", "__Secure-3PSID"),
+    "facebook": ("c_user", "xs"),
+}
+
+
+def _atomic_write_text(path: str, content: str) -> None:
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    tmp_path = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
+    with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(content)
+    os.replace(tmp_path, path)
+
+
+def _inspect_platform_cookie_auth(path: str, platform: str) -> Dict[str, Any]:
+    """Inspect Netscape cookie file for a platform without ever returning cookie values."""
+    result: Dict[str, Any] = {"exists": False, "valid_count": 0, "expired_count": 0, "has_auth_key": False}
+    if not path or not os.path.exists(path) or os.path.getsize(path) <= 10:
+        return result
+    result["exists"] = True
+    auth_keys = set(_PLATFORM_AUTH_COOKIE_NAMES.get((platform or "").lower(), ()))
+    now_ts = int(time.time())
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            for ln in f:
+                s = ln.strip()
+                if not s or s.startswith("#"):
+                    continue
+                parts = s.split("\t")
+                if len(parts) < 7 or not parts[5].strip():
+                    continue
+                cname = parts[5].strip()
+                try:
+                    exp = int(float(parts[4].strip() or "0"))
+                except ValueError:
+                    exp = 0
+                if exp > 0 and exp < now_ts:
+                    result["expired_count"] += 1
+                    continue
+                result["valid_count"] += 1
+                if cname in auth_keys:
+                    result["has_auth_key"] = True
+    except OSError:
+        pass
+    return result
+
+
+def _classify_ytdlp_error(err_text: str, clean_url: str, auth_args: List[str]) -> Tuple[bool, str]:
+    """Classify yt-dlp error into expired cookie / missing auth / blocked_authorized_source vs transient format error."""
+    low = (err_text or "").lower()
+    plat = _domain_to_platform(_infer_cookie_domain(clean_url)) or "nền tảng"
+    is_auth_like = any(
+        k in low
+        for k in ("fresh cookies", "cookies", "sign in", "login", "logged in", "403", "forbidden", "unauthorized")
+    )
+    if not is_auth_like:
+        return False, err_text[-300:]
+
+    cookie_file = None
+    if "--cookies" in auth_args:
+        idx = auth_args.index("--cookies")
+        if idx + 1 < len(auth_args):
+            cookie_file = auth_args[idx + 1]
+
+    if not cookie_file:
+        return True, (
+            f"blocked_authorized_source: Thiếu cookie/nguồn ủy quyền hợp lệ cho {plat}. "
+            f"Vui lòng dán cookie {plat} hoặc cung cấp nguồn video được cấp quyền."
+        )
+
+    info = _inspect_platform_cookie_auth(cookie_file, plat)
+    if info["valid_count"] == 0 and info["expired_count"] > 0:
+        return True, (
+            f"Cookie {plat} đã hết hạn ({info['expired_count']} cookie hết hạn). "
+            f"Vui lòng lấy cookie {plat} mới và bấm 'Lưu và sử dụng'."
+        )
+    if not info["has_auth_key"] and plat in _PLATFORM_AUTH_COOKIE_NAMES:
+        return True, (
+            f"Cookie {plat} thiếu cookie xác thực cần thiết ({', '.join(_PLATFORM_AUTH_COOKIE_NAMES[plat][:2])}). "
+            f"Vui lòng copy đầy đủ cookie khi đã đăng nhập {plat} và bấm 'Lưu và sử dụng'."
+        )
+    return True, (
+        f"blocked_authorized_source: Lỗi extractor yt-dlp cho {plat} (bị chặn HTTP 403 dù đã truyền {info['valid_count']} cookie hợp lệ). "
+        f"Chi tiết: {err_text[-180:]}"
+    )
 
 
 def save_manual_cookies(
@@ -372,28 +524,45 @@ def save_manual_cookies(
     platform_source: str = "",
     cookies_path: Optional[str] = None,
 ) -> Dict:
-    """Validate, convert to Netscape format, and save pasted cookies on disk safely."""
+    """Validate, convert to Netscape format, and save pasted cookies atomically per platform."""
     target_path = cookies_path or REUP_MANUAL_COOKIES_PATH
     netscape_text, meta = normalize_cookie_text_to_netscape(
         raw_text,
         target_url=target_url,
         platform_source=platform_source,
     )
-    os.makedirs(os.path.dirname(os.path.abspath(target_path)), exist_ok=True)
-    with open(target_path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(netscape_text)
+    with _cookie_write_lock:
+        _atomic_write_text(target_path, netscape_text)
+
+        if cookies_path is None:
+            header = "# Netscape HTTP Cookie File\n# Generated by App_Video Reup Direct Cookie Input\n"
+            per_plat_lines: Dict[str, List[str]] = {}
+            fallback_plat = _domain_to_platform(_infer_cookie_domain(target_url, platform_source)) or "douyin"
+            for line in netscape_text.splitlines():
+                s = line.strip()
+                if not s or s.startswith("#"):
+                    continue
+                parts = s.split("\t")
+                p = _domain_to_platform(parts[0]) if parts else None
+                per_plat_lines.setdefault(p or fallback_plat, []).append(s)
+            for plat_key, lines in per_plat_lines.items():
+                p_path = _platform_cookie_path(plat_key)
+                _atomic_write_text(p_path, header + "\n".join(lines) + "\n")
+
     st = get_manual_cookies_status(cookies_path=target_path)
     return {**st, "format": meta["format"]}
 
 
 def clear_manual_cookies(cookies_path: Optional[str] = None) -> Dict:
-    """Delete saved manual cookie file if present and return updated status."""
+    """Delete saved manual cookie files if present and return updated status."""
     target_path = cookies_path or REUP_MANUAL_COOKIES_PATH
-    if os.path.exists(target_path):
-        try:
-            os.remove(target_path)
-        except OSError:
-            pass
+    with _cookie_write_lock:
+        for p in ([target_path] + ([_platform_cookie_path(pl) for pl in ("douyin", "bilibili", "tiktok", "youtube", "facebook")] if cookies_path is None else [])):
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
     return get_manual_cookies_status(cookies_path=target_path)
 
 
@@ -403,32 +572,53 @@ def _build_ytdlp_auth_and_net_args(
     custom_cookies: str = "",
     platform_source: str = "",
 ) -> List[str]:
-    """Tạo args proxy, cookies, referer phù hợp cho Douyin / Bilibili / TikTok / YouTube."""
+    """Tạo args proxy, cookies, referer phù hợp theo từng nền tảng (Douyin/Bilibili/TikTok/YT/FB)."""
     args = []
+    target_domain = _infer_cookie_domain(url, platform_source)
+    target_plat = _domain_to_platform(target_domain) or "douyin"
+    plat_cookie_path = _platform_cookie_path(target_plat)
+    root_cookies = os.path.join(BASE_DIR, "cookies.txt")
+
     if custom_cookies and custom_cookies.strip():
         try:
             save_manual_cookies(custom_cookies, target_url=url, platform_source=platform_source)
         except ValueError as exc:
             raise RuntimeError(str(exc)) from exc
-        args.extend(["--cookies", REUP_MANUAL_COOKIES_PATH])
+        if _cookie_file_has_domain(REUP_MANUAL_COOKIES_PATH, target_domain):
+            args.extend(["--cookies", REUP_MANUAL_COOKIES_PATH])
+        elif _cookie_file_has_domain(plat_cookie_path, target_domain):
+            args.extend(["--cookies", plat_cookie_path])
+        else:
+            args.extend(["--cookies", REUP_MANUAL_COOKIES_PATH])
     else:
+        plat_exists = _cookie_file_has_domain(plat_cookie_path, target_domain)
+        manual_matches = _cookie_file_has_domain(REUP_MANUAL_COOKIES_PATH, target_domain)
         manual_exists = os.path.exists(REUP_MANUAL_COOKIES_PATH) and os.path.getsize(REUP_MANUAL_COOKIES_PATH) > 10
-        root_cookies = os.path.join(BASE_DIR, "cookies.txt")
+        root_matches = _cookie_file_has_domain(root_cookies, target_domain)
         root_exists = os.path.exists(root_cookies) and os.path.getsize(root_cookies) > 10
+
         if browser_cookies == "manual":
-            if manual_exists:
+            if manual_matches:
                 args.extend(["--cookies", REUP_MANUAL_COOKIES_PATH])
-            elif root_exists:
-                args.extend(["--cookies", root_cookies])
-        elif browser_cookies in ("chrome", "edge"):
-            if root_exists:
+            elif plat_exists:
+                args.extend(["--cookies", plat_cookie_path])
+            elif manual_exists:
+                args.extend(["--cookies", REUP_MANUAL_COOKIES_PATH])
+            elif root_matches or root_exists:
                 args.extend(["--cookies", root_cookies])
             else:
-                args.extend(["--cookies-from-browser", browser_cookies])
-        elif manual_exists:
-            args.extend(["--cookies", REUP_MANUAL_COOKIES_PATH])
-        elif root_exists:
-            args.extend(["--cookies", root_cookies])
+                raise RuntimeError(
+                    f"Chưa có cookie hợp lệ cho {target_plat}. Vui lòng dán cookie {target_plat} hoặc chuyển sang Chrome/Edge."
+                )
+        elif browser_cookies in ("chrome", "edge"):
+            args.extend(["--cookies-from-browser", browser_cookies])
+        else:
+            if manual_matches:
+                args.extend(["--cookies", REUP_MANUAL_COOKIES_PATH])
+            elif plat_exists:
+                args.extend(["--cookies", plat_cookie_path])
+            elif root_matches:
+                args.extend(["--cookies", root_cookies])
 
     proxy_url = _get_proxy_url()
     if proxy_url:
@@ -436,7 +626,9 @@ def _build_ytdlp_auth_and_net_args(
 
     low = (url or "").lower()
     if "bilibili.com" in low or "b23.tv" in low:
-        args.extend(["--add-header", "Referer:https://www.bilibili.com/"])
+        ref_url = url if low.startswith("http") else "https://www.bilibili.com/"
+        args.extend(["--add-header", f"Referer:{ref_url}"])
+        args.extend(["--add-header", "Origin:https://www.bilibili.com"])
     elif "douyin.com" in low:
         args.extend(["--add-header", "Referer:https://www.douyin.com/"])
     return args
@@ -652,14 +844,33 @@ def download_video_from_url(
     custom_cookies: str = "",
 ) -> str:
     """
-    Tải video từ link (YouTube/TikTok/Douyin/Bilibili/FB) về work_dir/source.mp4 qua yt-dlp.
-    Ưu tiên codec H.264 (<=1080p) để tải nhanh/tương thích cao, stream tiến độ % lên tracker
-    và tự động phát hiện kẹt tải (stall) để fallback nhanh.
+    Tải video từ link (YouTube/TikTok/Douyin/Bilibili/FB) về work_dir/source.mp4.
+    - Douyin: ưu tiên Playwright Authenticated Chrome (intercept API + CDN), fallback yt-dlp.
+    - Bilibili: thử yt-dlp trước, nếu bị HTTP 403/chặn tự động chuyển sang Playwright Chrome + DASH FFmpeg merge.
     """
     os.makedirs(work_dir, exist_ok=True)
     clean_url = normalize_video_url(url)
     out_tpl = os.path.join(work_dir, "source.%(ext)s")
     ffmpeg_exe = get_ffmpeg_exe()
+    plat = _detect_platform_from_url(clean_url)
+
+    auth_args = _build_ytdlp_auth_and_net_args(clean_url, browser_cookies=browser_cookies, custom_cookies=custom_cookies)
+
+    if plat == "Douyin":
+        try:
+            from creator_reup.playwright_media_downloader import download_douyin_with_playwright
+            default_tracker.update_progress(12, "Đang mở Chrome Playwright lấy luồng Douyin...")
+            pw_res = download_douyin_with_playwright(
+                clean_url,
+                work_dir,
+                custom_cookies=custom_cookies,
+                ffmpeg_exe=ffmpeg_exe,
+            )
+            default_tracker.update_progress(24, "Đã tải xong video Douyin qua Playwright.")
+            default_tracker.log("Đã tải video Douyin qua Playwright Authenticated Chrome.")
+            return pw_res["video_path"]
+        except Exception as pw_err:
+            default_tracker.log(f"⚠️ Playwright Douyin chưa tải được ({pw_err}), thử fallback yt-dlp...", level="WARN")
 
     format_candidates = [
         "bv*[vcodec^=avc][height<=1080]+ba/bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b",
@@ -667,6 +878,7 @@ def download_video_from_url(
     ]
 
     last_err = ""
+    fatal_auth_msg = ""
     for attempt_idx, fmt in enumerate(format_candidates):
         default_tracker.check_cancelled()
         for fn in os.listdir(work_dir):
@@ -686,7 +898,7 @@ def download_video_from_url(
             "--retries", "2",
             "--ffmpeg-location", ffmpeg_exe,
             "-o", out_tpl,
-        ] + _build_ytdlp_auth_and_net_args(clean_url, browser_cookies=browser_cookies, custom_cookies=custom_cookies) + [clean_url]
+        ] + auth_args + [clean_url]
 
         proc = subprocess.Popen(
             cmd,
@@ -734,12 +946,36 @@ def download_video_from_url(
                         return os.path.join(work_dir, fn)
             else:
                 last_err = "\n".join(tail_lines[-5:]) or f"Mã lỗi yt-dlp: {proc.returncode}"
+                is_fatal_auth, classified_msg = _classify_ytdlp_error(last_err, clean_url, auth_args)
+                if is_fatal_auth:
+                    fatal_auth_msg = classified_msg
+                    break
         finally:
             default_tracker.unregister_process(proc)
 
         default_tracker.log(f"⚠️ Thử tải lần {attempt_idx + 1} chưa thành công, chuyển sang định dạng nhẹ hơn...", level="WARN")
 
-    raise RuntimeError(f"Tải video thất bại: {last_err[-300:]}")
+    if plat == "Bilibili":
+        try:
+            from creator_reup.playwright_media_downloader import download_bilibili_with_playwright
+            default_tracker.log("⚠️ yt-dlp Bilibili bị chặn/lỗi, tự động chuyển sang Playwright Authenticated Chrome...", level="WARN")
+            default_tracker.update_progress(14, "Đang mở Chrome Playwright lấy luồng DASH Bilibili...")
+            pw_res = download_bilibili_with_playwright(
+                clean_url,
+                work_dir,
+                custom_cookies=custom_cookies,
+                ffmpeg_exe=ffmpeg_exe,
+            )
+            default_tracker.update_progress(24, "Đã tải & ghép DASH Bilibili qua Playwright.")
+            default_tracker.log("Đã tải video Bilibili qua Playwright Authenticated Chrome + FFmpeg.")
+            return pw_res["video_path"]
+        except Exception as pw_err:
+            raise RuntimeError(f"Tải video thất bại (yt-dlp + Playwright): {pw_err}") from pw_err
+
+    if fatal_auth_msg:
+        raise RuntimeError(fatal_auth_msg)
+    _, final_msg = _classify_ytdlp_error(last_err, clean_url, auth_args)
+    raise RuntimeError(f"Tải video thất bại: {final_msg}")
 
 
 def probe_video_info(video_path: str) -> Dict:
@@ -902,33 +1138,98 @@ def _load_audio_via_ffmpeg(audio_path: str, tmp_wav_path: str = "") -> AudioSegm
     return AudioSegment.from_wav(wav_tmp)
 
 
+def _fit_audio_to_duration(ffmpeg_exe: str, wav_path: str, ratio: float) -> bool:
+    """Speed up WAV audio via FFmpeg atempo so TTS fits within the original segment slot."""
+    if ratio <= 1.03 or not os.path.exists(wav_path):
+        return False
+    r = max(1.0, min(float(ratio), 2.0))
+    tmp_out = f"{wav_path}.fit.wav"
+    cmd = [ffmpeg_exe, "-y", "-nostdin", "-i", wav_path, "-af", f"atempo={r:.3f}", tmp_out]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    if res.returncode == 0 and os.path.exists(tmp_out) and os.path.getsize(tmp_out) > 400:
+        os.replace(tmp_out, wav_path)
+        return True
+    elif os.path.exists(tmp_out):
+        try:
+            os.remove(tmp_out)
+        except OSError:
+            pass
+    return False
+
+
 def synthesize_reup_tts(
     segments: List[Dict],
     work_dir: str,
-    voice: str = "nam_hai",
+    voice: str = "capcut:BV075_streaming",
     rate: str = "+15%",
+    auto_fit_speed: bool = True,
+    max_fit_speed: float = 1.6,
 ) -> List[Dict]:
-    """Tổng hợp giọng đọc OmniVoice cho từng phân đoạn Reup và cập nhật timeline."""
+    """Tổng hợp giọng đọc (CapCut/VieNeu/Edge-TTS/OmniVoice) cho từng phân đoạn Reup và khớp thời lượng."""
+    from concurrent.futures import ThreadPoolExecutor
+
     tts_mod = __import__("03_tts")
     tts_dir = os.path.join(work_dir, "tts_segments")
     os.makedirs(tts_dir, exist_ok=True)
+    ffmpeg_exe = get_ffmpeg_exe()
 
-    cursor_ms = 0
-    enriched = []
+    valid_items: List[Tuple[int, Dict, str, str, str]] = []
     for idx, seg in enumerate(segments, 1):
-        default_tracker.check_cancelled()
         text = (seg.get("vi_text") or "").strip()
         if not text:
             continue
-        start_ms = max(cursor_ms, int(seg.get("start_ms") or 0))
         mp3_out = os.path.join(tts_dir, f"seg_{idx:03d}.mp3")
         wav_out = os.path.join(tts_dir, f"seg_{idx:03d}.wav")
-        tts_mod.text_to_speech(text=text, output_path=mp3_out, voice=voice, rate=rate)
+        valid_items.append((idx, seg, text, mp3_out, wav_out))
 
+    if not valid_items:
+        return []
+
+    v_low = (voice or "").strip().lower()
+    use_parallel = v_low.startswith(("capcut:", "edge:", "vi-vn-")) or not v_low.startswith("vieneu:")
+
+    def _synth_one(item: Tuple[int, Dict, str, str, str]) -> Tuple[int, Dict, str, str, str]:
+        default_tracker.check_cancelled()
+        idx, seg, text, mp3_out, wav_out = item
+        tts_mod.text_to_speech(text=text, output_path=mp3_out, voice=voice, rate=rate)
+        return idx, seg, text, mp3_out, wav_out
+
+    if use_parallel and len(valid_items) > 1:
+        max_w = min(3, len(valid_items))
+        with ThreadPoolExecutor(max_workers=max_w) as ex:
+            futures = [ex.submit(_synth_one, it) for it in valid_items]
+            total = len(futures)
+            for done_cnt, fut in enumerate(futures, 1):
+                fut.result()
+                pct = 48 + int((done_cnt / max(1, total)) * 16)
+                default_tracker.update_progress(pct, f"Đang tổng hợp giọng đọc ({done_cnt}/{total} câu)...")
+    else:
+        total = len(valid_items)
+        for done_cnt, it in enumerate(valid_items, 1):
+            _synth_one(it)
+            pct = 48 + int((done_cnt / max(1, total)) * 16)
+            default_tracker.update_progress(pct, f"Đang tổng hợp giọng đọc ({done_cnt}/{total} câu)...")
+
+    cursor_ms = 0
+    enriched = []
+    for pos, (idx, seg, text, mp3_out, wav_out) in enumerate(valid_items):
+        default_tracker.check_cancelled()
+        orig_start = int(seg.get("start_ms") or 0)
+        start_ms = max(cursor_ms, orig_start)
         seg_audio = _load_audio_via_ffmpeg(mp3_out, wav_out)
         dur_ms = len(seg_audio)
+
+        if auto_fit_speed and pos + 1 < len(valid_items):
+            next_orig_start = int(valid_items[pos + 1][1].get("start_ms") or 0)
+            avail_ms = max(600, next_orig_start - orig_start - 120)
+            if dur_ms > avail_ms * 1.05:
+                fit_ratio = min(float(max_fit_speed or 1.6), dur_ms / avail_ms)
+                if _fit_audio_to_duration(ffmpeg_exe, wav_out, fit_ratio):
+                    seg_audio = AudioSegment.from_wav(wav_out)
+                    dur_ms = len(seg_audio)
+
         end_ms = start_ms + dur_ms
-        cursor_ms = end_ms + 180
+        cursor_ms = end_ms + 150
 
         enriched.append({
             "id": idx,
@@ -942,19 +1243,59 @@ def synthesize_reup_tts(
     return enriched
 
 
+def resolve_reup_memes(
+    settings: Dict,
+    segments: List[Dict],
+    duration_sec: float,
+) -> List[Dict]:
+    """Resolve meme clips/GIFs + audio tracks for Reup overlay according to settings."""
+    if not settings or not settings.get("enable_meme_inserts"):
+        return []
+    import meme_sound_manager
+
+    pos = str(settings.get("meme_position") or "bottom_center")
+    mode = str(settings.get("meme_mode") or "auto")
+    resolved: List[Dict] = []
+
+    if mode == "manual" and settings.get("manual_memes"):
+        for item in settings.get("manual_memes") or []:
+            if not isinstance(item, dict):
+                continue
+            entry = meme_sound_manager.resolve_meme_entry(str(item.get("meme_file") or ""))
+            if not entry:
+                continue
+            t_sec = max(0.0, float(item.get("time_sec") or 0.0))
+            d_sec = max(0.8, min(float(item.get("duration_sec") or 2.2), 6.0))
+            resolved.append({**entry, "time_sec": t_sec, "duration_sec": d_sec, "position": pos})
+        return resolved
+
+    dur = max(float(duration_sec or 0.0), (segments[-1]["end_ms"] / 1000.0) if segments else 12.0)
+    slots = [dur * 0.25, dur * 0.55, dur * 0.80] if dur >= 18 else [dur * 0.45]
+    used: set[str] = set()
+    for slot in slots:
+        entry = meme_sound_manager.pick_meme_with_audio("funny", used_ids=used, require_audio=True)
+        if not entry:
+            break
+        used.add(entry["id"])
+        resolved.append({**entry, "time_sec": round(slot, 2), "duration_sec": 2.2, "position": pos})
+    return resolved
+
+
 def mix_reup_audio(
     segments: List[Dict],
     original_audio_wav: str,
     output_wav: str,
     video_duration_ms: int,
     original_volume: float = 0.0,
+    tts_volume: float = 1.0,
     bgm_volume: float = 0.35,
     ducking_db: float = -7.0,
     bgm_choice: str = "random",
+    meme_inserts: Optional[List[Dict]] = None,
+    meme_volume: float = 0.85,
 ) -> str:
     """
-    Mix âm thanh gốc + nhạc nền BGM (assets/bgm) + giọng đọc OmniVoice với Audio Ducking mượt
-    (gộp khoảng lặng < 2.5s, crossfade 300ms/500ms).
+    Mix 3 kênh âm thanh (Gốc + BGM + Giọng đọc TTS) + âm thanh Meme tùy chọn với Audio Ducking mượt.
     """
     import random
     max_tts_end = max((s["end_ms"] for s in segments), default=0)
@@ -994,10 +1335,13 @@ def mix_reup_audio(
                 bgm = None
 
     tts_track = AudioSegment.silent(duration=total_ms)
+    tts_gain_db = 20 * math.log10(max(0.05, float(tts_volume or 1.0)))
     speech_intervals = []
     for s in segments:
         if s.get("tts_path") and os.path.exists(s["tts_path"]):
             sp = _load_audio_via_ffmpeg(s["tts_path"])
+            if abs(tts_gain_db) > 0.2:
+                sp = sp + tts_gain_db
             tts_track = tts_track.overlay(sp, position=s["start_ms"])
             speech_intervals.append((s["start_ms"], s["start_ms"] + len(sp)))
 
@@ -1046,6 +1390,22 @@ def mix_reup_audio(
     else:
         final_audio = tts_track.overlay(bg_track)
 
+    if meme_inserts and meme_volume > 0:
+        meme_gain_db = 20 * math.log10(max(0.05, float(meme_volume)))
+        for idx_m, m in enumerate(meme_inserts):
+            aud_p = m.get("audio_path")
+            if not aud_p or not os.path.exists(aud_p):
+                continue
+            try:
+                tmp_m_wav = os.path.join(os.path.dirname(output_wav), f"meme_aud_{idx_m}.wav")
+                m_seg = _load_audio_via_ffmpeg(aud_p, tmp_m_wav)
+                max_m_ms = int(max(0.8, float(m.get("duration_sec") or 2.5)) * 1000)
+                m_seg = m_seg[:max_m_ms] + meme_gain_db
+                pos_ms = max(0, min(int(float(m.get("time_sec") or 0.0) * 1000), max(0, total_ms - 200)))
+                final_audio = final_audio.overlay(m_seg, position=pos_ms)
+            except Exception:
+                pass
+
     final_audio.export(output_wav, format="wav")
     return output_wav
 
@@ -1076,19 +1436,47 @@ def _wrap_2_lines(text: str, max_chars: int = 34) -> str:
     return "\\N".join(l for l in lines if l)
 
 
-def write_reup_ass_subtitles(segments: List[Dict], ass_path: str, video_title: str = "") -> str:
-    """Xuất file phụ đề ASS 1080x1920 sắc nét, dễ đọc trên nền video Reup."""
+def _hex_to_ass_color(hex_color: str, default_ass: str = "&H00FFFFFF") -> str:
+    h = (hex_color or "").strip().lstrip("#")
+    if len(h) == 6:
+        try:
+            int(h, 16)
+            r, g, b = h[0:2], h[2:4], h[4:6]
+            return f"&H00{b}{g}{r}".upper()
+        except ValueError:
+            pass
+    return default_ass
+
+
+def write_reup_ass_subtitles(
+    segments: List[Dict],
+    ass_path: str,
+    video_title: str = "",
+    *,
+    subtitles_enabled: bool = True,
+    subtitle_y_percent: float = 0.76,
+    subtitle_font_size: int = 58,
+    subtitle_color: str = "#FFFFFF",
+    subtitle_outline_color: str = "#000000",
+    play_res_y: int = 1920,
+) -> str:
+    """Xuất file phụ đề ASS sắc nét, tùy biến vị trí/cỡ chữ/màu theo Reup Settings."""
+    prim = _hex_to_ass_color(subtitle_color, "&H00FFFFFF")
+    outl = _hex_to_ass_color(subtitle_outline_color, "&H00000000")
+    font_sz = max(24, min(int(subtitle_font_size or 58), 120))
+    margin_v = max(60, min(int((1.0 - float(subtitle_y_percent or 0.76)) * play_res_y), play_res_y - 120))
+
     header = (
         "[Script Info]\n"
         "ScriptType: v4.00+\n"
         "PlayResX: 1080\n"
-        "PlayResY: 1920\n"
+        f"PlayResY: {play_res_y}\n"
         "WrapStyle: 0\n\n"
         "[V4+ Styles]\n"
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
         "Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        "Style: Sub,Arial,58,&H00FFFFFF,&H0000FFFF,&H00000000,&HA0000000,-1,0,0,0,100,100,0,0,1,4,2,2,60,60,340,1\n"
+        f"Style: Sub,Arial,{font_sz},{prim},&H0000FFFF,{outl},&HA0000000,-1,0,0,0,100,100,0,0,1,4,2,2,60,60,{margin_v},1\n"
         "Style: Title,Arial,54,&H0000D7FF,&H000000FF,&H00000000,&HC0000000,-1,0,0,0,100,100,0,0,3,6,0,8,60,60,130,1\n\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
@@ -1099,9 +1487,10 @@ def write_reup_ass_subtitles(segments: List[Dict], ass_path: str, video_title: s
         safe_title = _wrap_2_lines(video_title.upper(), 28)
         events.append(f"Dialogue: 1,0:00:00.00,{_ms_to_ass_time(total_end)},Title,,0,0,0,,{safe_title}")
 
-    for s in segments:
-        wrapped = _wrap_2_lines(s["vi_text"], 34)
-        events.append(f"Dialogue: 0,{_ms_to_ass_time(s['start_ms'])},{_ms_to_ass_time(s['end_ms'])},Sub,,0,0,0,,{wrapped}")
+    if subtitles_enabled:
+        for s in segments:
+            wrapped = _wrap_2_lines(s["vi_text"], 34)
+            events.append(f"Dialogue: 0,{_ms_to_ass_time(s['start_ms'])},{_ms_to_ass_time(s['end_ms'])},Sub,,0,0,0,,{wrapped}")
 
     with open(ass_path, "w", encoding="utf-8") as f:
         f.write(header + "\n".join(events) + "\n")
@@ -1132,30 +1521,43 @@ def render_reup_video(
     anti_reup: bool = False,
     mirror_video: bool = False,
     duration_sec: float = 0.0,
+    *,
+    subtitle_cover_mode: str = "blur_band",
+    mask_y_percent: float = 0.72,
+    mask_height_percent: float = 0.14,
+    mask_bg_opacity: float = 0.75,
+    zoom_percent: int = 102,
+    meme_inserts: Optional[List[Dict]] = None,
+    logo_path: str = "",
+    logo_opacity: float = 0.8,
 ) -> str:
     """
-    Render video Reup 1080x1920 @ 30fps (tối ưu tốc độ cao):
-    - Tự chọn GPU encoder (NVENC/QSV/AMF/MF) hoặc libx264 veryfast
-    - Nền mờ downscale-blur-upscale (nhanh gấp 16x) cho video ngang hoặc Fill Crop
-    - Che phụ đề cũ bằng downscale-blur nhanh (không dùng geq từng pixel)
-    - Chống trùng lặp nhẹ tự nhiên + xóa metadata + chuẩn màu bt709
+    Render video Reup (9:16 1080x1920 hoặc 4:5 1080x1350 @ 30fps):
+    - Hỗ trợ nền mờ / fill crop / 4:5 + zoom anti-reup + mirror
+    - Che phụ đề cũ (blur_band / solid_box / none) theo tọa độ tùy biến
+    - Burn phụ đề ASS mới + chèn Meme overlay + Logo tùy chọn
     """
     ffmpeg_exe = get_ffmpeg_exe()
     os.makedirs(os.path.dirname(output_mp4), exist_ok=True)
 
+    out_w = 1080
+    out_h = 1350 if frame_mode == "ratio_4x5" else 1920
+    zoom_val = max(100, min(int(zoom_percent or (104 if anti_reup else 100)), 125))
+    crop_ratio = 1.0 / (zoom_val / 100.0) if (anti_reup or zoom_val > 100) else 1.0
+    crop_expr = f"crop=iw*{crop_ratio:.3f}:ih*{crop_ratio:.3f}:(iw-iw*{crop_ratio:.3f})/2:(ih-ih*{crop_ratio:.3f})/2," if crop_ratio < 0.999 else ""
+
     filters = []
-    # 1. Tạo khung hình 1080x1920
-    if frame_mode == "fill_crop":
-        crop_expr = "crop=iw*0.96:ih*0.96:(iw-iw*0.96)/2:(ih-ih*0.96)/2," if anti_reup else ""
-        filters.append(f"[0:v]{crop_expr}scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920[base_v]")
+    # 1. Tạo khung hình đầu ra
+    if frame_mode in ("fill_crop", "crop_fill", "ratio_4x5"):
+        filters.append(f"[0:v]{crop_expr}scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h}[base_v]")
     else:
+        bg_w, bg_h = 270, max(320, int(round(out_h / 4)))
         filters.append("[0:v]split=2[bg_src][fg_src]")
         filters.append(
-            "[bg_src]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
-            "boxblur=8:2,eq=brightness=-0.12,scale=1080:1920:flags=bilinear[bg_blur]"
+            f"[bg_src]scale={bg_w}:{bg_h}:force_original_aspect_ratio=increase,crop={bg_w}:{bg_h},"
+            f"boxblur=8:2,eq=brightness=-0.12,scale={out_w}:{out_h}:flags=bilinear[bg_blur]"
         )
-        fg_crop = "crop=iw*0.96:ih*0.96:(iw-iw*0.96)/2:(ih-ih*0.96)/2," if anti_reup else ""
-        filters.append(f"[fg_src]{fg_crop}scale=1080:1920:force_original_aspect_ratio=decrease[fg_fit]")
+        filters.append(f"[fg_src]{crop_expr}scale={out_w}:{out_h}:force_original_aspect_ratio=decrease[fg_fit]")
         filters.append("[bg_blur][fg_fit]overlay=(W-w)/2:(H-h)/2[base_v]")
 
     cur = "[base_v]"
@@ -1170,19 +1572,65 @@ def render_reup_video(
         filters.append(f"{cur}{','.join(anti_ops)}[anti_v]")
         cur = "[anti_v]"
 
-    # 3. Che phụ đề cũ bằng dải blur tối ưu (downscale -> boxblur -> upscale, tránh geq)
-    if mask_old_sub:
-        band_w, band_h = 920, 210
-        band_x, band_y = 80, 1440
-        filters.append(f"{cur}split=2[main_s][sub_s]")
-        filters.append(
-            f"[sub_s]crop={band_w}:{band_h}:{band_x}:{band_y},"
-            f"scale=230:52,boxblur=4:2,scale={band_w}:{band_h}:flags=bilinear,eq=brightness=-0.18[blur_band]"
-        )
-        filters.append(f"[main_s][blur_band]overlay={band_x}:{band_y}[masked_v]")
-        cur = "[masked_v]"
+    # 3. Che phụ đề cũ theo mode (blur_band | solid_box | none)
+    cover_mode = (subtitle_cover_mode or "blur_band").lower()
+    if mask_old_sub and cover_mode != "none":
+        band_w = 920
+        band_x = 80
+        band_h = max(60, min(int(out_h * float(mask_height_percent or 0.14)), int(out_h * 0.45)))
+        band_y = max(0, min(int(out_h * float(mask_y_percent or 0.72)), out_h - band_h))
+        if cover_mode == "solid_box":
+            op = max(0.1, min(float(mask_bg_opacity or 0.75), 1.0))
+            filters.append(f"{cur}drawbox=x={band_x}:y={band_y}:w={band_w}:h={band_h}:color=black@{op:.2f}:t=fill[masked_v]")
+            cur = "[masked_v]"
+        else:
+            filters.append(f"{cur}split=2[main_s][sub_s]")
+            filters.append(
+                f"[sub_s]crop={band_w}:{band_h}:{band_x}:{band_y},"
+                f"scale=230:52,boxblur=4:2,scale={band_w}:{band_h}:flags=bilinear,eq=brightness=-0.18[blur_band]"
+            )
+            filters.append(f"[main_s][blur_band]overlay={band_x}:{band_y}[masked_v]")
+            cur = "[masked_v]"
 
-    # 4. Burn-in phụ đề ASS mới
+    # 4. Chuẩn bị input phụ (meme overlays + logo)
+    extra_inputs: List[str] = []
+    next_idx = 2
+    for idx_m, m in enumerate(meme_inserts or []):
+        vis_p = m.get("visual_path")
+        if not vis_p or not os.path.exists(vis_p):
+            continue
+        is_gif = vis_p.lower().endswith(".gif")
+        if is_gif:
+            extra_inputs.extend(["-ignore_loop", "0", "-i", vis_p])
+        else:
+            extra_inputs.extend(["-stream_loop", "-1", "-i", vis_p])
+        m_in = f"[{next_idx}:v]"
+        next_idx += 1
+        st = max(0.0, float(m.get("time_sec") or 0.0))
+        en = st + max(0.8, float(m.get("duration_sec") or 2.2))
+        pos = str(m.get("position") or "bottom_center")
+        if pos == "top_right":
+            xy = "W-w-40:180"
+        elif pos == "center":
+            xy = "(W-w)/2:(H-h)/2"
+        else:
+            xy = f"(W-w)/2:{int(out_h * 0.62)}"
+        m_lbl = f"[meme_v_{idx_m}]"
+        out_lbl = f"[after_meme_{idx_m}]"
+        filters.append(f"{m_in}scale=360:-2:flags=bilinear{m_lbl}")
+        filters.append(f"{cur}{m_lbl}overlay={xy}:enable='between(t,{st:.2f},{en:.2f})':eof_action=pass{out_lbl}")
+        cur = out_lbl
+
+    if logo_path and os.path.exists(logo_path):
+        extra_inputs.extend(["-i", logo_path])
+        l_in = f"[{next_idx}:v]"
+        next_idx += 1
+        op = max(0.1, min(float(logo_opacity or 0.8), 1.0))
+        filters.append(f"{l_in}format=rgba,scale=140:-1,colorchannelmixer=aa={op:.2f}[logo_s]")
+        filters.append(f"{cur}[logo_s]overlay=W-w-36:48[with_logo]")
+        cur = "[with_logo]"
+
+    # 5. Burn-in phụ đề ASS mới
     escaped_ass = _escape_ffmpeg_sub_path(ass_path)
     filters.append(f"{cur}subtitles='{escaped_ass}'[outv]")
 
@@ -1209,6 +1657,7 @@ def render_reup_video(
         ffmpeg_exe, "-y", "-nostdin",
         "-i", source_video,
         "-i", mixed_audio_wav,
+    ] + extra_inputs + [
         "-filter_complex", ";".join(filters),
         "-map", "[outv]",
         "-map", "1:a",
@@ -1271,37 +1720,116 @@ def render_reup_video(
     return output_mp4
 
 
+def _find_valid_cached_source(work_dir: str) -> Optional[str]:
+    """Return an existing non-empty, probe-valid source media file in work_dir, if any."""
+    if not work_dir or not os.path.isdir(work_dir):
+        return None
+    try:
+        candidates = sorted(
+            name
+            for name in os.listdir(work_dir)
+            if name.startswith("source.")
+            and not name.endswith((".part", ".ytdl", ".tmp", ".json", ".txt", ".ass", ".wav"))
+        )
+    except OSError:
+        return None
+    for name in candidates:
+        path = os.path.join(work_dir, name)
+        try:
+            if not os.path.isfile(path) or os.path.getsize(path) <= 0:
+                continue
+            info = probe_video_info(path)
+            if float(info.get("duration") or 0.0) > 0.0:
+                return path
+        except Exception:
+            continue
+    return None
+
+
 def run_reup_pipeline(
     source_url: str,
-    voice: str = "nam_hai",
-    rate: str = "+15%",
-    translation_mode: str = "viral",
-    frame_mode: str = "blur_bg",
-    mask_old_sub: bool = True,
-    anti_reup: bool = False,
-    mirror_video: bool = False,
-    original_volume: float = 0.0,
+    voice: Optional[str] = None,
+    rate: Optional[str] = None,
+    translation_mode: Optional[str] = None,
+    frame_mode: Optional[str] = None,
+    mask_old_sub: Optional[bool] = None,
+    anti_reup: Optional[bool] = None,
+    mirror_video: Optional[bool] = None,
+    original_volume: Optional[float] = None,
     custom_prompt: str = "",
     output_filename: str = "",
     browser_cookies: str = "",
-    bgm_choice: str = "random",
+    bgm_choice: Optional[str] = None,
     custom_cookies: str = "",
+    work_dir: str = "",
+    stage_cb: Optional[Callable[[str, Optional[str]], None]] = None,
+    reup_settings: Optional[Dict] = None,
 ) -> Dict:
-    """Chạy trọn vẹn quy trình Reup 1 video từ URL và đồng bộ tiến trình vào pipeline_tracker."""
-    job_slug = f"reup_{int(time.time())}"
-    work_dir = os.path.join(REUP_WORK_DIR, job_slug)
+    """Chạy trọn vẹn quy trình Reup 1 video từ URL theo Reup Settings độc lập."""
+    import reup_settings as rs_mod
+
+    cfg = rs_mod.merge_with_defaults(reup_settings if reup_settings is not None else rs_mod.load_reup_settings())
+    if voice is not None:
+        cfg["voice"] = voice
+    if rate is not None:
+        cfg["rate"] = rate
+    if translation_mode is not None:
+        cfg["translation_mode"] = translation_mode
+    if frame_mode is not None:
+        cfg["frame_mode"] = frame_mode
+    if mask_old_sub is not None:
+        cfg["mask_old_sub"] = bool(mask_old_sub)
+    if anti_reup is not None:
+        cfg["anti_reup"] = bool(anti_reup)
+    if mirror_video is not None:
+        cfg["mirror_video"] = bool(mirror_video)
+    if original_volume is not None:
+        cfg["original_volume"] = float(original_volume)
+    if bgm_choice is not None:
+        cfg["bgm_choice"] = bgm_choice
+
+    voice = str(cfg["voice"])
+    rate = str(cfg["rate"])
+    translation_mode = str(cfg["translation_mode"])
+    frame_mode = str(cfg["frame_mode"])
+    mask_old_sub = bool(cfg["mask_old_sub"])
+    anti_reup = bool(cfg["anti_reup"])
+    mirror_video = bool(cfg["mirror_video"])
+    original_volume = float(cfg["original_volume"])
+    bgm_choice = str(cfg["bgm_choice"])
+
+    if work_dir:
+        work_dir = os.path.abspath(work_dir)
+        job_slug = os.path.basename(os.path.normpath(work_dir)) or f"reup_{int(time.time())}"
+    else:
+        job_slug = f"reup_{int(time.time())}"
+        work_dir = os.path.join(REUP_WORK_DIR, job_slug)
     os.makedirs(work_dir, exist_ok=True)
     os.makedirs(FINAL_DIR, exist_ok=True)
 
-    default_tracker.start_step("script", f"Đang tải video nguồn từ link: {source_url[:60]}...", percent=8)
-    source_video = download_video_from_url(
-        source_url,
-        work_dir,
-        browser_cookies=browser_cookies,
-        custom_cookies=custom_cookies,
-    )
+    source_video = _find_valid_cached_source(work_dir)
+    if source_video:
+        default_tracker.start_step("script", f"Tái sử dụng video nguồn đã tải sẵn ({os.path.basename(source_video)})...", percent=18)
+        if stage_cb:
+            stage_cb("downloaded", source_video)
+    else:
+        default_tracker.start_step("script", f"Đang tải video nguồn từ link: {source_url[:60]}...", percent=8)
+        if stage_cb:
+            stage_cb("downloading", None)
+        source_video = download_video_from_url(
+            source_url,
+            work_dir,
+            browser_cookies=browser_cookies,
+            custom_cookies=custom_cookies,
+        )
+        if stage_cb:
+            stage_cb("downloaded", source_video)
+
     vinfo = probe_video_info(source_video)
     dur_sec = vinfo.get("duration") or 0.0
+
+    if stage_cb:
+        stage_cb("processing", source_video)
 
     default_tracker.start_step("cards", "Gemini AI đang nghe bóc thoại & dịch/viết lại kịch bản...", percent=28)
     script_data = extract_and_translate_segments(
@@ -1314,13 +1842,32 @@ def run_reup_pipeline(
     default_tracker.finish_step("script")
     default_tracker.finish_step("cards")
 
-    default_tracker.start_step("tts", f"OmniVoice đang lồng tiếng ({voice}) cho {len(script_data.get('segments', []))} câu...", percent=48)
-    enriched_segs = synthesize_reup_tts(script_data.get("segments", []), work_dir, voice=voice, rate=rate)
+    segments_in = list(script_data.get("segments", []))
+    if cfg.get("enable_voice_cta") and cfg.get("voice_cta_text"):
+        last_end = max((int(s.get("end_ms") or 0) for s in segments_in), default=0)
+        segments_in.append({
+            "start_ms": last_end + 300,
+            "end_ms": last_end + 4000,
+            "vi_text": str(cfg["voice_cta_text"]).strip(),
+            "original_text": "[CTA]",
+        })
+
+    default_tracker.start_step("tts", f"Đang lồng tiếng ({voice}) cho {len(segments_in)} câu...", percent=48)
+    enriched_segs = synthesize_reup_tts(
+        segments_in,
+        work_dir,
+        voice=voice,
+        rate=rate,
+        auto_fit_speed=bool(cfg.get("auto_fit_speed", True)),
+        max_fit_speed=float(cfg.get("max_fit_speed", 1.6)),
+    )
     if not enriched_segs:
         raise RuntimeError("Không tạo được đoạn giọng đọc nào từ kịch bản Reup.")
     default_tracker.finish_step("tts")
 
-    default_tracker.start_step("audio", "Đang trộn âm thanh & Audio Ducking mượt...", percent=65)
+    meme_inserts = resolve_reup_memes(cfg, enriched_segs, dur_sec)
+
+    default_tracker.start_step("audio", "Đang trộn 3 kênh âm thanh, nhạc nền & Meme...", percent=65)
     mixed_wav = os.path.join(work_dir, "mixed_reup.wav")
     mix_reup_audio(
         enriched_segs,
@@ -1328,13 +1875,28 @@ def run_reup_pipeline(
         mixed_wav,
         video_duration_ms=int(dur_sec * 1000),
         original_volume=original_volume,
+        tts_volume=float(cfg.get("tts_volume", 1.0)),
+        bgm_volume=float(cfg.get("bgm_volume", 0.30)),
+        ducking_db=float(cfg.get("ducking_db", -8.0)),
         bgm_choice=bgm_choice,
+        meme_inserts=meme_inserts,
+        meme_volume=float(cfg.get("meme_volume", 0.85)),
     )
     ass_path = os.path.join(work_dir, "reup_subs.ass")
-    write_reup_ass_subtitles(enriched_segs, ass_path, video_title=script_data.get("video_title", ""))
+    write_reup_ass_subtitles(
+        enriched_segs,
+        ass_path,
+        video_title=script_data.get("video_title", ""),
+        subtitles_enabled=bool(cfg.get("subtitles_enabled", True)),
+        subtitle_y_percent=float(cfg.get("subtitle_y_percent", 0.76)),
+        subtitle_font_size=int(cfg.get("subtitle_font_size", 58)),
+        subtitle_color=str(cfg.get("subtitle_color", "#FFFFFF")),
+        subtitle_outline_color=str(cfg.get("subtitle_outline_color", "#000000")),
+        play_res_y=1350 if frame_mode == "ratio_4x5" else 1920,
+    )
     default_tracker.finish_step("audio")
 
-    default_tracker.start_step("composite", "FFmpeg đang dựng khung 9:16, che sub cũ & burn phụ đề mới...", percent=80)
+    default_tracker.start_step("composite", "FFmpeg đang dựng khung hình, che sub cũ, meme & burn phụ đề...", percent=80)
     if not output_filename:
         output_filename = f"{job_slug}.mp4"
     out_mp4 = os.path.join(FINAL_DIR, output_filename)
@@ -1348,6 +1910,14 @@ def run_reup_pipeline(
         anti_reup=anti_reup,
         mirror_video=mirror_video,
         duration_sec=dur_sec,
+        subtitle_cover_mode=str(cfg.get("subtitle_cover_mode", "blur_band")),
+        mask_y_percent=float(cfg.get("mask_y_percent", 0.72)),
+        mask_height_percent=float(cfg.get("mask_height_percent", 0.14)),
+        mask_bg_opacity=float(cfg.get("mask_bg_opacity", 0.75)),
+        zoom_percent=int(cfg.get("zoom_percent", 102)),
+        meme_inserts=meme_inserts,
+        logo_path=str(cfg.get("logo_path") or ""),
+        logo_opacity=float(cfg.get("logo_opacity", 0.8)),
     )
     default_tracker.finish_step("composite")
 
@@ -1363,4 +1933,6 @@ def run_reup_pipeline(
         "caption": caption_full,
         "duration_sec": total_dur,
         "segments_count": len(enriched_segs),
+        "source_video": source_video,
+        "work_dir": work_dir,
     }

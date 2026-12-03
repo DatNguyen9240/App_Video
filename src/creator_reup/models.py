@@ -1,6 +1,8 @@
 """Domain constants, normalizers, and URL/metric parsers for Creator Crawler."""
 
 import re
+import urllib.error
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
@@ -103,6 +105,47 @@ def detect_platform_from_url(url: str) -> Optional[str]:
     if host in ("bilibili.com", "b23.tv") or host.endswith(".bilibili.com"):
         return "bilibili"
     return None
+
+
+def is_b23_shortlink(url: str) -> bool:
+    """Return True if URL is a b23.tv shortlink."""
+    try:
+        parsed = urlparse(str(url or "").strip())
+        host = (parsed.hostname or "").lower()
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and (host == "b23.tv" or host.endswith(".b23.tv"))
+
+
+def resolve_bilibili_profile_url(profile_url: str, timeout: float = 8.0) -> str:
+    """Resolve b23.tv shortlinks (best-effort) and canonicalize Bilibili space URLs."""
+    raw = str(profile_url or "").strip()
+    if not raw:
+        return raw
+    candidate = raw
+    if is_b23_shortlink(raw):
+        try:
+            req = urllib.request.Request(
+                raw,
+                method="GET",
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                final_url = str(resp.geturl() or "").strip()
+                final_host = (urlparse(final_url).hostname or "").lower()
+                if final_url and (
+                    final_host == "bilibili.com"
+                    or final_host.endswith(".bilibili.com")
+                    or final_host == "b23.tv"
+                ):
+                    candidate = final_url
+        except (urllib.error.URLError, ValueError, OSError):
+            pass
+
+    parsed_id = parse_profile_identifier(candidate, "bilibili")
+    if parsed_id.get("creator_id"):
+        return f"https://space.bilibili.com/{parsed_id['creator_id']}"
+    return candidate
 
 
 def parse_profile_identifier(profile_url: str, platform: Optional[str] = None) -> Dict[str, Optional[str]]:

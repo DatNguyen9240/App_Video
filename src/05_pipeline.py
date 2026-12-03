@@ -52,12 +52,115 @@ tts_mod     = load_module("tts", "03_tts.py")
 bg_mod      = load_module("bg_audio", "04_bg_audio.py")
 
 
+def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950):
+    """Build sample-style Threads layout: white Threads card on top + sound-enabled meme clip below."""
+    import meme_sound_manager
+
+    timeline = []
+    audio_sequence = []
+    overlay_sfx = []
+    used_memes = set()
+
+    post_img = os.path.join(CARDS_DIR, "post.png")
+    post_aud = timing["post"]["path"]
+    post_dur = max(2.5, timing["post"]["duration_ms"] / 1000.0)
+    post_x = (1080 - card_w) // 2
+    post_y = 240
+
+    card_h = 560
+    if os.path.exists(post_img):
+        try:
+            with Image.open(post_img) as im:
+                card_h = int(im.height * (card_w / max(1, im.width)))
+        except Exception:
+            pass
+    card_h = min(card_h, 760)
+    meme_h = 534
+    meme_y = post_y + card_h
+
+    def _add_meme_for_segment(seg_start: float, seg_end: float, emotion: str, text_hint: str):
+        meme = meme_sound_manager.pick_meme_with_audio(emotion, keywords=text_hint, used_ids=used_memes, require_audio=True)
+        if not meme:
+            return
+        used_memes.add(meme["id"])
+        timeline.append({
+            "image": meme["visual_path"],
+            "start": seg_start,
+            "end": seg_end,
+            "x": str(post_x),
+            "y": str(meme_y),
+            "width": card_w,
+            "height": meme_h,
+            "is_video": bool(meme.get("is_video")),
+            "is_gif": not bool(meme.get("is_video")) and meme["visual_path"].lower().endswith(".gif"),
+            "type": "threads_split_meme_clip",
+            "transition": "none",
+            "enable_slide": False,
+        })
+        if meme.get("audio_path"):
+            overlay_sfx.append({
+                "path": meme["audio_path"],
+                "start_ms": int(seg_start * 1000) + 150,
+                "volume": 0.85,
+            })
+
+    cur_t = 0.0
+    if os.path.exists(post_img):
+        timeline.append({
+            "image": post_img,
+            "start": cur_t,
+            "end": cur_t + post_dur,
+            "x": str(post_x),
+            "y": str(post_y),
+            "width": card_w,
+            "type": "post_card",
+            "transition": "slide_up",
+            "enable_slide": True,
+        })
+    _add_meme_for_segment(cur_t, cur_t + post_dur, "shock", getattr(post, "content", ""))
+    audio_sequence.append(post_aud)
+    cur_t += post_dur
+
+    for idx, cmt in enumerate(timing.get("comments", []), 1):
+        cmt_img = os.path.join(CARDS_DIR, f"comment_{idx}.png")
+        cmt_dur = max(1.8, cmt["duration_ms"] / 1000.0)
+        cmt_h = 340
+        if os.path.exists(cmt_img):
+            try:
+                with Image.open(cmt_img) as im:
+                    cmt_h = int(im.height * (card_w / max(1, im.width)))
+            except Exception:
+                pass
+        cmt_y = post_y
+        if os.path.exists(cmt_img):
+            timeline.append({
+                "image": cmt_img,
+                "start": cur_t,
+                "end": cur_t + cmt_dur,
+                "x": str(post_x),
+                "y": str(cmt_y),
+                "width": card_w,
+                "type": "comment_card",
+                "transition": "slide_up",
+                "enable_slide": True,
+            })
+        meme_y = cmt_y + min(cmt_h, 760)
+        emo = str(cmt.get("emotion") or "funny")
+        _add_meme_for_segment(cur_t, cur_t + cmt_dur, emo, str(cmt.get("text") or ""))
+        audio_sequence.append(cmt["path"])
+        cur_t += cmt_dur
+
+    return timeline, audio_sequence, overlay_sfx, cur_t, []
+
+
 def build_timeline_with_emotional_pacing(post, timing: dict, layout_preset: str = None, bg_mode: str = None) -> tuple[list[dict], list[str], float, list[dict]]:
     """
     Tính mốc thời gian hiển thị từng thẻ, danh sách audio cần nối kèm khoảng lặng nhịp thở,
     SFX meme tại điểm rơi (ưu tiên video meme .mp4 trước PNG) và dữ liệu đồ thị cảm xúc cho Web UI.
     Hỗ trợ bố cục đa dạng: split_screen (TikTok Split), center (truyền thống), bottom_story.
     """
+    if (layout_preset or "").lower() == "threads_split_meme":
+        return _build_threads_split_meme_timeline(post, timing)
     cfg = config_mod.load_config()
     layout = cfg.get("visual_layout", {})
 
@@ -1130,18 +1233,21 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
             post = radar_mod.crawl_trending_threads_story()
 
     if bg_mode is None or bg_mode == "auto":
-        post_text = (getattr(post, "content", "") + " " + getattr(post, "video_title", "")).lower()
-        if any(k in post_text for k in ["cafe", "tâm sự", "buồn", "chia tay", "chữa lành", "thất tình", "mẹ"]):
-            bg_mode = "gradient_lofi"
-        elif any(k in post_text for k in ["công nghệ", "it", "dev", "lương", "code", "hacker", "game"]):
-            bg_mode = "infinity_neon"
-        elif any(k in post_text for k in ["quốc tế", "lịch sử", "bí ẩn", "thế kỷ", "vụ án"]):
-            bg_mode = "infinity_dark"
-        elif any(k in post_text for k in ["thư giãn", "chill", "ngủ ngon"]):
-            bg_mode = "kinetic_sand"
+        if (layout_preset or "").lower() == "threads_split_meme":
+            bg_mode = "wireframe_grid"
         else:
-            def_bg = layout.get("default_bg_mode", "infinity_neon")
-            bg_mode = "infinity_neon" if def_bg == "minecraft" else def_bg
+            post_text = (getattr(post, "content", "") + " " + getattr(post, "video_title", "")).lower()
+            if any(k in post_text for k in ["cafe", "tâm sự", "buồn", "chia tay", "chữa lành", "thất tình", "mẹ"]):
+                bg_mode = "gradient_lofi"
+            elif any(k in post_text for k in ["công nghệ", "it", "dev", "lương", "code", "hacker", "game"]):
+                bg_mode = "infinity_neon"
+            elif any(k in post_text for k in ["quốc tế", "lịch sử", "bí ẩn", "thế kỷ", "vụ án"]):
+                bg_mode = "infinity_dark"
+            elif any(k in post_text for k in ["thư giãn", "chill", "ngủ ngon"]):
+                bg_mode = "kinetic_sand"
+            else:
+                def_bg = layout.get("default_bg_mode", "infinity_neon")
+                bg_mode = "infinity_neon" if def_bg == "minecraft" else def_bg
 
     if card_theme is None or card_theme == "auto":
         card_theme = getattr(post, "recommended_theme", "") or layout.get("default_card_theme", "light")

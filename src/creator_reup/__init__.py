@@ -27,21 +27,34 @@ from .models import (
 from .parser import CreatorParseError, parse_creator_crawl_payload
 from .filters import evaluate_video_filters, sort_and_filter_videos
 from .prompt_builder import build_creator_crawl_prompt, generate_crawl_ids
+from .bilibili_runner import ALLOWED_BILI_SESSION_MODES, run_bilibili_local_crawl
+from .cookie_parser import CookieValidationError, parse_cookies_for_playwright
+from .douyin_collector import run_douyin_local_crawl
+from .parallel_runner import MAX_CONCURRENT_REUP, ParallelReupPool
+from .playwright_session import PlaywrightSessionManager
 from .storage import CreatorReupStore, CreatorRequestCorrelationError
 from .sync_service import CREATOR_DRIVE_SYNC_BLOCKER, CreatorDriveSyncService
 
 __all__ = [
+    "ALLOWED_BILI_SESSION_MODES",
     "CREATOR_DRIVE_SYNC_BLOCKER",
     "CREATOR_SCHEMA_VERSION",
     "DEDUP_STATUSES",
     "DEFAULT_CREATOR_FILTERS",
     "FILTER_STATUSES",
+    "MAX_CONCURRENT_REUP",
     "RIGHTS_STATUSES",
     "SUPPORTED_PLATFORMS",
+    "CookieValidationError",
     "CreatorDriveSyncService",
     "CreatorParseError",
     "CreatorRequestCorrelationError",
     "CreatorReupStore",
+    "ParallelReupPool",
+    "PlaywrightSessionManager",
+    "parse_cookies_for_playwright",
+    "run_bilibili_local_crawl",
+    "run_douyin_local_crawl",
     "build_creator_crawl_prompt",
     "canonicalize_video_url",
     "detect_platform_from_url",

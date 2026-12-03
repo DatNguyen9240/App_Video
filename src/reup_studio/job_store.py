@@ -1,0 +1,224 @@
+"""JSON-backed Job Store for Reup Studio (`output/reup_work/<job_id>/job.json`)."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+BASE_DIR = Path(__file__).resolve().parents[2]
+DEFAULT_REUP_WORK_DIR = BASE_DIR / "output" / "reup_work"
+
+_store_lock = threading.Lock()
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _resolve_work_root(work_root: Optional[str | Path] = None) -> Path:
+    if work_root:
+        return Path(work_root)
+    env_p = os.environ.get("REUP_STUDIO_WORK_DIR", "").strip()
+    if env_p:
+        return Path(env_p)
+    return DEFAULT_REUP_WORK_DIR
+
+
+def _job_json_path(job_id: str, work_root: Optional[str | Path] = None) -> Path:
+    safe_id = "".join(c for c in str(job_id) if c.isalnum() or c in ("-", "_"))
+    return _resolve_work_root(work_root) / safe_id / "job.json"
+
+
+def _atomic_write_json(path: Path, data: Dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _detect_platform(url: str) -> str:
+    low = (url or "").lower()
+    if "douyin.com" in low or "iesdouyin.com" in low:
+        return "Douyin"
+    if "bilibili.com" in low or "b23.tv" in low:
+        return "Bilibili"
+    if "tiktok.com" in low:
+        return "TikTok"
+    if "youtube.com" in low or "youtu.be" in low:
+        return "YouTube"
+    if "facebook.com" in low or "fb.watch" in low:
+        return "Facebook"
+    return "Web"
+
+
+def create_job(
+    source_url: str,
+    *,
+    auto_render: bool = True,
+    custom_prompt: str = "",
+    browser_cookies: str = "",
+    custom_cookies: str = "",
+    settings_snapshot: Optional[Dict[str, Any]] = None,
+    work_root: Optional[str | Path] = None,
+) -> Dict[str, Any]:
+    """Create and persist a new Reup Studio job."""
+    job_id = f"reup_{int(time.time())}_{uuid.uuid4().hex[:6]}"
+    root = _resolve_work_root(work_root)
+    job_dir = root / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    now = _utc_now()
+
+    job: Dict[str, Any] = {
+        "job_id": job_id,
+        "source_url": str(source_url or "").strip(),
+        "platform": _detect_platform(source_url),
+        "title": "",
+        "status": "queued",  # queued | preparing | ready_for_edit | rendering | done | failed
+        "step": "queued",
+        "progress": 0,
+        "message": "Đang chờ xử lý...",
+        "auto_render": bool(auto_render),
+        "custom_prompt": str(custom_prompt or ""),
+        "browser_cookies": str(browser_cookies or ""),
+        "has_custom_cookies": bool(custom_cookies and custom_cookies.strip()),
+        "work_dir": str(job_dir),
+        "source_video": "",
+        "original_audio_wav": "",
+        "preview_frame": "",
+        "duration_sec": 0.0,
+        "segments": [],
+        "meme_inserts": [],
+        "settings_snapshot": dict(settings_snapshot or {}),
+        "output_filename": "",
+        "video_path": "",
+        "caption": "",
+        "error": "",
+        "created_at": now,
+        "updated_at": now,
+    }
+    with _store_lock:
+        _atomic_write_json(job_dir / "job.json", job)
+    return job
+
+
+def get_job(job_id: str, *, work_root: Optional[str | Path] = None) -> Optional[Dict[str, Any]]:
+    """Read a single Reup Studio job by ID."""
+    path = _job_json_path(job_id, work_root)
+    with _store_lock:
+        if not path.exists():
+            return None
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+
+
+def update_job(
+    job_id: str,
+    updates: Dict[str, Any],
+    *,
+    work_root: Optional[str | Path] = None,
+) -> Optional[Dict[str, Any]]:
+    """Atomically update fields on an existing Reup Studio job."""
+    path = _job_json_path(job_id, work_root)
+    with _store_lock:
+        if not path.exists():
+            return None
+        try:
+            job = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+        job.update(updates or {})
+        job["updated_at"] = _utc_now()
+        _atomic_write_json(path, job)
+        return job
+
+
+def update_segments(
+    job_id: str,
+    segments: List[Dict[str, Any]],
+    meme_inserts: Optional[List[Dict[str, Any]]] = None,
+    settings_override: Optional[Dict[str, Any]] = None,
+    *,
+    work_root: Optional[str | Path] = None,
+) -> Optional[Dict[str, Any]]:
+    """Persist user-edited script segments, meme inserts, and optional settings overrides."""
+    job = get_job(job_id, work_root=work_root)
+    if not job:
+        return None
+    clean_segs: List[Dict[str, Any]] = []
+    for idx, s in enumerate(segments or [], 1):
+        if not isinstance(s, dict):
+            continue
+        clean_segs.append({
+            "id": int(s.get("id") or idx),
+            "start_ms": max(0, int(s.get("start_ms") or 0)),
+            "end_ms": max(0, int(s.get("end_ms") or 0)),
+            "original_text": str(s.get("original_text") or ""),
+            "vi_text": str(s.get("vi_text") or "").strip(),
+        })
+
+    updates: Dict[str, Any] = {"segments": clean_segs}
+    if meme_inserts is not None:
+        clean_memes: List[Dict[str, Any]] = []
+        for m in meme_inserts:
+            if not isinstance(m, dict):
+                continue
+            mf = str(m.get("meme_file") or "").strip()
+            if not mf:
+                continue
+            clean_memes.append({
+                "meme_file": mf,
+                "time_sec": max(0.0, float(m.get("time_sec") or 0.0)),
+                "duration_sec": max(0.8, min(float(m.get("duration_sec") or 2.2), 6.0)),
+                "position": str(m.get("position") or "bottom_center"),
+            })
+        updates["meme_inserts"] = clean_memes
+
+    if isinstance(settings_override, dict) and settings_override:
+        snap = dict(job.get("settings_snapshot") or {})
+        snap.update(settings_override)
+        updates["settings_snapshot"] = snap
+
+    return update_job(job_id, updates, work_root=work_root)
+
+
+def list_jobs(limit: int = 50, *, work_root: Optional[str | Path] = None) -> List[Dict[str, Any]]:
+    """List Reup Studio jobs sorted newest-first."""
+    root = _resolve_work_root(work_root)
+    if not root.is_dir():
+        return []
+    jobs: List[Dict[str, Any]] = []
+    with _store_lock:
+        for child in root.iterdir():
+            if not child.is_dir():
+                continue
+            jp = child / "job.json"
+            if not jp.exists():
+                continue
+            try:
+                data = json.loads(jp.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and data.get("job_id"):
+                    jobs.append(data)
+            except Exception:
+                continue
+    jobs.sort(key=lambda j: str(j.get("created_at") or ""), reverse=True)
+    return jobs[:max(1, int(limit))]
+
+
+def delete_job(job_id: str, *, work_root: Optional[str | Path] = None) -> bool:
+    """Delete a Reup Studio job and its work directory."""
+    path = _job_json_path(job_id, work_root)
+    job_dir = path.parent
+    with _store_lock:
+        if not job_dir.exists():
+            return False
+        shutil.rmtree(job_dir, ignore_errors=True)
+        return True

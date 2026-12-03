@@ -1,0 +1,565 @@
+"""Playwright Authenticated Media Downloader for Bilibili & Douyin.
+
+Uses an isolated Playwright Chrome/Edge BrowserContext with platform-isolated
+cookies so parallel Reup workers never collide on a shared user_data_dir,
+intercepts official player/detail responses, downloads media streams with
+proper Referer/Origin headers, merges DASH video+audio with FFmpeg, and
+verifies output with ffprobe.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+import urllib.parse
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import requests
+import requests.cookies
+
+from .cookie_parser import CookieValidationError, parse_cookies_for_playwright
+from .playwright_session import PlaywrightSessionManager
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _default_cookie_candidates(platform: str, cookies_file: Optional[str] = None) -> List[Path]:
+    plat = (platform or "").strip().lower()
+    candidates: List[Path] = []
+    if cookies_file:
+        candidates.append(Path(cookies_file))
+    candidates.extend([
+        _REPO_ROOT / "data" / f"reup_cookies_{plat}.txt",
+        _REPO_ROOT / "data" / "reup_cookies.txt",
+        _REPO_ROOT / "cookies.txt",
+    ])
+    return candidates
+
+
+def load_platform_cookies_for_playwright(
+    platform: str,
+    *,
+    custom_cookies: str = "",
+    cookies_file: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Load and isolate Playwright cookies for a single platform without logging values."""
+    plat = (platform or "").strip().lower()
+    if custom_cookies and custom_cookies.strip():
+        try:
+            parsed = parse_cookies_for_playwright(
+                custom_cookies,
+                platform=plat,
+                require_auth_key=False,
+            )
+            return list(parsed.get("cookies") or [])
+        except CookieValidationError:
+            return []
+
+    for cand in _default_cookie_candidates(plat, cookies_file=cookies_file):
+        try:
+            if not cand.exists() or cand.stat().st_size <= 10:
+                continue
+            raw = cand.read_text(encoding="utf-8", errors="ignore")
+            if not raw.strip():
+                continue
+            parsed = parse_cookies_for_playwright(
+                raw,
+                platform=plat,
+                require_auth_key=False,
+            )
+            cookies = list(parsed.get("cookies") or [])
+            if cookies:
+                return cookies
+        except (CookieValidationError, OSError):
+            continue
+    return []
+
+
+def resolve_short_url(url: str, timeout: float = 8.0) -> str:
+    """Resolve v.douyin.com / b23.tv short links and normalize Douyin modal_id URLs."""
+    raw = (url or "").strip()
+    if not raw:
+        return raw
+    low = raw.lower()
+    resolved = raw
+    if "v.douyin.com" in low or "b23.tv" in low:
+        try:
+            resp = requests.get(
+                raw,
+                headers={"User-Agent": PlaywrightSessionManager.DEFAULT_USER_AGENT},
+                allow_redirects=True,
+                stream=True,
+                timeout=timeout,
+            )
+            if resp.url:
+                resolved = resp.url
+            resp.close()
+        except Exception:
+            resolved = raw
+
+    parsed = urllib.parse.urlparse(resolved)
+    qs = urllib.parse.parse_qs(parsed.query)
+    if "douyin.com" in parsed.netloc.lower() and "modal_id" in qs and qs["modal_id"]:
+        return f"https://www.douyin.com/video/{qs['modal_id'][0]}"
+    return resolved
+
+
+def _cookies_list_to_jar(cookies: List[Dict[str, Any]]) -> requests.cookies.RequestsCookieJar:
+    jar = requests.cookies.RequestsCookieJar()
+    for c in cookies or []:
+        name = str(c.get("name") or "").strip()
+        if not name:
+            continue
+        jar.set(
+            name,
+            str(c.get("value") or ""),
+            domain=c.get("domain") or None,
+            path=c.get("path") or "/",
+        )
+    return jar
+
+
+def _dedupe_urls(urls: List[str]) -> List[str]:
+    seen = set()
+    out: List[str] = []
+    for u in urls:
+        s = str(u or "").strip()
+        if s.startswith(("http://", "https://")) and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
+def _pick_bilibili_stream(playinfo: Dict[str, Any]) -> Tuple[List[str], List[str], Dict[str, Any]]:
+    """Select best Bilibili DASH video+audio (preferring AVC <=1080p) or durl fallback."""
+    data = (playinfo or {}).get("data") if isinstance((playinfo or {}).get("data"), dict) else (playinfo or {})
+    dash = data.get("dash") if isinstance(data.get("dash"), dict) else {}
+    videos = dash.get("video") or []
+    audios = dash.get("audio") or []
+    duration_sec = int((data.get("timelength") or 0) / 1000)
+
+    if not videos:
+        durl = data.get("durl") or []
+        if durl and isinstance(durl[0], dict):
+            cands = [durl[0].get("url") or ""]
+            cands.extend(durl[0].get("backup_url") or [])
+            clean_cands = _dedupe_urls(cands)
+            if clean_cands:
+                return clean_cands, [], {"duration": duration_sec, "title": "Bilibili Video"}
+        raise RuntimeError("Bilibili playinfo does not contain a video stream.")
+
+    def _video_rank(item: Dict[str, Any]) -> Tuple[int, int, int, int, int]:
+        height = int(item.get("height") or 0)
+        codecs = str(item.get("codecs") or "").lower()
+        is_avc = 1 if (int(item.get("codecid") or 0) == 7 or "avc" in codecs) else 0
+        under_1080 = 1 if (0 < height <= 1080) else 0
+        return (
+            under_1080,
+            is_avc,
+            height,
+            int(item.get("bandwidth") or 0),
+            int(item.get("id") or 0),
+        )
+
+    sorted_videos = sorted([v for v in videos if isinstance(v, dict)], key=_video_rank, reverse=True)
+    sorted_audios = sorted(
+        [a for a in audios if isinstance(a, dict)],
+        key=lambda item: int(item.get("bandwidth") or 0),
+        reverse=True,
+    )
+
+    video_urls: List[str] = []
+    for v in sorted_videos:
+        video_urls.append(v.get("baseUrl") or v.get("base_url") or "")
+        video_urls.extend(v.get("backupUrl") or v.get("backup_url") or [])
+
+    audio_urls: List[str] = []
+    for a in sorted_audios:
+        audio_urls.append(a.get("baseUrl") or a.get("base_url") or "")
+        audio_urls.extend(a.get("backupUrl") or a.get("backup_url") or [])
+
+    clean_video = _dedupe_urls(video_urls)
+    clean_audio = _dedupe_urls(audio_urls)
+    if not clean_video:
+        raise RuntimeError("Could not find Bilibili video stream URL in playinfo.")
+
+    return clean_video, clean_audio, {"duration": duration_sec, "title": "Bilibili Video"}
+
+
+def _extract_douyin_cdn_urls(aweme: Dict[str, Any]) -> List[str]:
+    """Extract watermark-free Douyin CDN URLs, prioritizing direct CDN over redirect URLs."""
+    video = (aweme or {}).get("video") if isinstance((aweme or {}).get("video"), dict) else {}
+    raw_urls: List[str] = []
+
+    play_addr = video.get("play_addr") if isinstance(video.get("play_addr"), dict) else {}
+    raw_urls.extend(play_addr.get("url_list") or [])
+
+    bit_rates = video.get("bit_rate") or []
+    if isinstance(bit_rates, list):
+        sorted_br = sorted(
+            [b for b in bit_rates if isinstance(b, dict)],
+            key=lambda b: int(b.get("bit_rate") or 0),
+            reverse=True,
+        )
+        for br in sorted_br:
+            pa = br.get("play_addr") if isinstance(br.get("play_addr"), dict) else {}
+            raw_urls.extend(pa.get("url_list") or [])
+
+    clean_urls = [str(u).replace("playwm", "play").strip() for u in raw_urls if u]
+    direct_cdn = [u for u in clean_urls if "douyin.com/aweme/v1/play" not in u]
+    redirect_urls = [u for u in clean_urls if "douyin.com/aweme/v1/play" in u]
+    return _dedupe_urls(direct_cdn + redirect_urls)
+
+
+def _stream_download_file(
+    url_candidates: List[str],
+    dest_path: Path,
+    *,
+    headers: Dict[str, str],
+    jar: requests.cookies.RequestsCookieJar,
+    min_bytes: int = 10240,
+    timeout: int = 60,
+    http_get: Optional[Callable[..., Any]] = None,
+) -> str:
+    """Download from the first working candidate URL into dest_path atomically via .part."""
+    if not url_candidates:
+        raise RuntimeError("No stream candidate URLs provided.")
+    dest_path = Path(dest_path)
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    part_path = dest_path.with_name(dest_path.name + ".part")
+    getter = http_get or requests.get
+    last_err = "unknown error"
+
+    for candidate in url_candidates:
+        try:
+            if part_path.exists():
+                part_path.unlink()
+            with getter(candidate, headers=headers, cookies=jar, stream=True, timeout=timeout) as resp:
+                resp.raise_for_status()
+                total_size = int(resp.headers.get("Content-Length") or 0)
+                downloaded = 0
+                with open(part_path, "wb") as f:
+                    for chunk in resp.iter_content(chunk_size=65536):
+                        if chunk:
+                            f.write(chunk)
+                            downloaded += len(chunk)
+            if downloaded < min_bytes:
+                raise RuntimeError(f"Downloaded stream too small ({downloaded} bytes)")
+            if total_size > 0 and downloaded < int(total_size * 0.95):
+                raise RuntimeError(f"Incomplete stream ({downloaded}/{total_size} bytes)")
+            os.replace(part_path, dest_path)
+            return candidate
+        except Exception as exc:
+            last_err = str(exc)
+            try:
+                if part_path.exists():
+                    part_path.unlink()
+            except OSError:
+                pass
+
+    raise RuntimeError(f"All stream candidates failed: {last_err}")
+
+
+def _resolve_ffmpeg_exe(ffmpeg_exe: Optional[str] = None) -> str:
+    if ffmpeg_exe:
+        return ffmpeg_exe
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return "ffmpeg"
+
+
+def _resolve_ffprobe_exe(ffmpeg_exe: Optional[str] = None) -> str:
+    found = shutil.which("ffprobe")
+    if found:
+        return found
+    ff = _resolve_ffmpeg_exe(ffmpeg_exe)
+    cand = ff.replace("ffmpeg", "ffprobe")
+    if cand != ff and os.path.exists(cand):
+        return cand
+    return "ffprobe"
+
+
+def validate_downloaded_media(video_path: str, *, ffmpeg_exe: Optional[str] = None) -> Dict[str, Any]:
+    """Verify downloaded MP4 has valid video stream and positive duration via ffprobe."""
+    vp = Path(video_path)
+    if not vp.exists() or vp.stat().st_size < 10240:
+        raise RuntimeError(f"Downloaded media file missing or too small: {video_path}")
+
+    ffprobe = _resolve_ffprobe_exe(ffmpeg_exe)
+    info: Dict[str, Any] = {"width": 0, "height": 0, "duration": 0.0, "has_audio": False, "file_size": vp.stat().st_size}
+    if shutil.which(ffprobe) or os.path.exists(ffprobe):
+        res = subprocess.run(
+            [ffprobe, "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", str(vp)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if res.returncode == 0 and res.stdout:
+            data = json.loads(res.stdout)
+            info["duration"] = float(data.get("format", {}).get("duration") or 0.0)
+            for s in data.get("streams") or []:
+                if s.get("codec_type") == "video":
+                    info["width"] = int(s.get("width") or 0)
+                    info["height"] = int(s.get("height") or 0)
+                elif s.get("codec_type") == "audio":
+                    info["has_audio"] = True
+            if info["duration"] <= 0 or info["width"] <= 0 or info["height"] <= 0:
+                raise RuntimeError(f"ffprobe rejected downloaded media (invalid video/duration): {info}")
+    return info
+
+
+def download_bilibili_with_playwright(
+    url: str,
+    work_dir: str,
+    *,
+    custom_cookies: str = "",
+    cookies_file: Optional[str] = None,
+    headless: bool = True,
+    timeout_sec: float = 45.0,
+    ffmpeg_exe: Optional[str] = None,
+    playwright_factory: Optional[Callable[[], Any]] = None,
+    http_get: Optional[Callable[..., Any]] = None,
+) -> Dict[str, Any]:
+    """Download Bilibili video via authenticated Playwright Chrome session + DASH FFmpeg merge."""
+    clean_url = resolve_short_url(url)
+    work_path = Path(work_dir)
+    work_path.mkdir(parents=True, exist_ok=True)
+    dest_path = work_path / "source.mp4"
+    video_part = work_path / "bilibili_video_part.m4s"
+    audio_part = work_path / "bilibili_audio_part.m4s"
+
+    cookies = load_platform_cookies_for_playwright(
+        "bilibili",
+        custom_cookies=custom_cookies,
+        cookies_file=cookies_file,
+    )
+
+    playinfo: Optional[Dict[str, Any]] = None
+    title = "Bilibili Video"
+    ctx_cookies: List[Dict[str, Any]] = []
+
+    with PlaywrightSessionManager(
+        cookies=cookies,
+        platform="bilibili",
+        headless=headless,
+        playwright_factory=playwright_factory,
+    ) as session:
+        page = session.page
+
+        def _on_response(response: Any) -> None:
+            nonlocal playinfo
+            if playinfo is not None:
+                return
+            r_url = str(getattr(response, "url", "") or "")
+            if "/x/player/wbi/playurl" in r_url or "/x/player/playurl" in r_url:
+                try:
+                    data = response.json()
+                    if isinstance(data, dict) and isinstance(data.get("data"), dict):
+                        d = data["data"]
+                        if d.get("dash") or d.get("durl"):
+                            playinfo = data
+                except Exception:
+                    pass
+
+        page.on("response", _on_response)
+        page.goto(clean_url, wait_until="domcontentloaded", timeout=int(timeout_sec * 1000))
+
+        deadline = time.monotonic() + max(5.0, float(timeout_sec))
+        while time.monotonic() < deadline:
+            if playinfo is not None:
+                break
+            try:
+                eval_info = page.evaluate("() => window.__playinfo__ || null")
+                if isinstance(eval_info, dict) and (eval_info.get("data") or eval_info.get("dash") or eval_info.get("durl")):
+                    playinfo = eval_info
+                    break
+            except Exception:
+                pass
+            page.wait_for_timeout(1500)
+
+        try:
+            title = str(page.title() or "").strip() or title
+        except Exception:
+            pass
+        try:
+            ctx_cookies = list(session.context.cookies() or [])
+        except Exception:
+            ctx_cookies = list(cookies)
+
+    if not playinfo:
+        raise RuntimeError(
+            "Không đọc được Bilibili playinfo từ Playwright Chrome (kiểm tra cookie Bilibili hoặc trạng thái đăng nhập)."
+        )
+
+    video_cands, audio_cands, meta = _pick_bilibili_stream(playinfo)
+    jar = _cookies_list_to_jar(ctx_cookies or cookies)
+    headers = {
+        "User-Agent": PlaywrightSessionManager.DEFAULT_USER_AGENT,
+        "Referer": clean_url if clean_url.endswith("/") else f"{clean_url}/",
+        "Range": "bytes=0-",
+    }
+
+    try:
+        _stream_download_file(
+            video_cands,
+            video_part,
+            headers=headers,
+            jar=jar,
+            min_bytes=10240,
+            http_get=http_get,
+        )
+        if audio_cands:
+            _stream_download_file(
+                audio_cands,
+                audio_part,
+                headers=headers,
+                jar=jar,
+                min_bytes=2048,
+                http_get=http_get,
+            )
+            ff = _resolve_ffmpeg_exe(ffmpeg_exe)
+            kwargs: Dict[str, Any] = {"capture_output": True, "text": True, "timeout": 180}
+            if os.name == "nt":
+                kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+            res = subprocess.run(
+                [ff, "-y", "-i", str(video_part), "-i", str(audio_part), "-c", "copy", str(dest_path)],
+                **kwargs,
+            )
+            if res.returncode != 0:
+                raise RuntimeError(f"FFmpeg merge Bilibili DASH failed: {(res.stderr or '')[-250:]}")
+        else:
+            os.replace(video_part, dest_path)
+    finally:
+        for tmp_p in (video_part, audio_part):
+            try:
+                if tmp_p.exists():
+                    tmp_p.unlink()
+            except OSError:
+                pass
+
+    media_info = validate_downloaded_media(str(dest_path), ffmpeg_exe=ffmpeg_exe)
+    return {
+        "video_path": str(dest_path),
+        "title": title,
+        "duration": media_info["duration"] or meta.get("duration") or 0.0,
+        "width": media_info["width"],
+        "height": media_info["height"],
+        "has_audio": media_info["has_audio"],
+        "downloader": "playwright",
+    }
+
+
+def download_douyin_with_playwright(
+    url: str,
+    work_dir: str,
+    *,
+    custom_cookies: str = "",
+    cookies_file: Optional[str] = None,
+    headless: bool = True,
+    timeout_sec: float = 45.0,
+    ffmpeg_exe: Optional[str] = None,
+    playwright_factory: Optional[Callable[[], Any]] = None,
+    http_get: Optional[Callable[..., Any]] = None,
+) -> Dict[str, Any]:
+    """Download watermark-free Douyin video via Playwright detail API intercept + CDN download."""
+    clean_url = resolve_short_url(url)
+    work_path = Path(work_dir)
+    work_path.mkdir(parents=True, exist_ok=True)
+    dest_path = work_path / "source.mp4"
+
+    cookies = load_platform_cookies_for_playwright(
+        "douyin",
+        custom_cookies=custom_cookies,
+        cookies_file=cookies_file,
+    )
+
+    aweme_detail: Optional[Dict[str, Any]] = None
+    ctx_cookies: List[Dict[str, Any]] = []
+
+    with PlaywrightSessionManager(
+        cookies=cookies,
+        platform="douyin",
+        headless=headless,
+        playwright_factory=playwright_factory,
+    ) as session:
+        page = session.page
+
+        def _on_response(response: Any) -> None:
+            nonlocal aweme_detail
+            if aweme_detail is not None:
+                return
+            r_url = str(getattr(response, "url", "") or "")
+            if ("aweme/v1/web/aweme/detail" in r_url or "aweme/detail/" in r_url or "aweme/iteminfo/" in r_url) and int(getattr(response, "status", 0) or 0) == 200:
+                try:
+                    data = response.json()
+                    if isinstance(data, dict) and isinstance(data.get("aweme_detail"), dict):
+                        aweme_detail = data["aweme_detail"]
+                except Exception:
+                    pass
+
+        page.on("response", _on_response)
+        page.goto(clean_url, wait_until="domcontentloaded", timeout=int(timeout_sec * 1000))
+
+        first_phase = time.monotonic() + min(15.0, float(timeout_sec) * 0.45)
+        while time.monotonic() < first_phase and aweme_detail is None:
+            page.wait_for_timeout(1200)
+
+        if aweme_detail is None and hasattr(page, "reload"):
+            try:
+                page.reload(wait_until="domcontentloaded", timeout=int(timeout_sec * 1000))
+                second_phase = time.monotonic() + min(18.0, float(timeout_sec) * 0.5)
+                while time.monotonic() < second_phase and aweme_detail is None:
+                    page.wait_for_timeout(1200)
+            except Exception:
+                pass
+
+        try:
+            ctx_cookies = list(session.context.cookies() or [])
+        except Exception:
+            ctx_cookies = list(cookies)
+
+    if not aweme_detail:
+        raise RuntimeError(
+            "Không lấy được dữ liệu video Douyin từ Playwright Chrome (có thể cookie hết hạn hoặc bị chặn xác minh)."
+        )
+
+    cdn_urls = _extract_douyin_cdn_urls(aweme_detail)
+    if not cdn_urls:
+        raise RuntimeError("Không tìm thấy CDN URL phát video trong aweme_detail của Douyin.")
+
+    jar = _cookies_list_to_jar(ctx_cookies or cookies)
+    headers = {
+        "User-Agent": PlaywrightSessionManager.DEFAULT_USER_AGENT,
+        "Referer": "https://www.douyin.com/",
+    }
+    _stream_download_file(
+        cdn_urls,
+        dest_path,
+        headers=headers,
+        jar=jar,
+        min_bytes=50 * 1024,
+        http_get=http_get,
+    )
+
+    media_info = validate_downloaded_media(str(dest_path), ffmpeg_exe=ffmpeg_exe)
+    dur_raw = (aweme_detail.get("video") or {}).get("duration") or aweme_detail.get("duration") or 0
+    dur_fallback = (float(dur_raw) / 1000.0) if float(dur_raw) > 1000 else float(dur_raw)
+    return {
+        "video_path": str(dest_path),
+        "title": str(aweme_detail.get("desc") or "Video Douyin").strip(),
+        "duration": media_info["duration"] or dur_fallback,
+        "width": media_info["width"],
+        "height": media_info["height"],
+        "has_audio": media_info["has_audio"],
+        "downloader": "playwright",
+    }

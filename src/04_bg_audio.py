@@ -166,6 +166,74 @@ def ensure_infinity_base_loop(theme: str = "neon") -> str:
     return target_file
 
 
+def ensure_wireframe_grid_loop() -> str:
+    """Sinh video loop nền lưới 3D perspective wireframe đen-trắng chuẩn 1080x1920 @ 30fps."""
+    os.makedirs(BG_DIR, exist_ok=True)
+    exe = get_ffmpeg_exe()
+    target_file = os.path.join(BG_DIR, "wireframe_grid_base.mp4")
+    if os.path.exists(target_file) and os.path.getsize(target_file) > 10000:
+        return target_file
+
+    W, H, fps = 1080, 1920, 30
+    loop_duration = 2.0
+    total_frames = int(fps * loop_duration)
+    cx, cy = W // 2, H // 2
+
+    ffmpeg_cmd = [
+        exe, "-y", "-f", "rawvideo", "-vcodec", "rawvideo",
+        "-s", f"{W}x{H}", "-pix_fmt", "rgb24", "-r", str(fps), "-i", "-",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
+        "-pix_fmt", "yuv420p", target_file,
+    ]
+    proc = subprocess.Popen(ffmpeg_cmd, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    import math
+    num_rings = 14
+    num_rays = 24
+    for f_idx in range(total_frames):
+        phase = f_idx / total_frames
+        img = Image.new("RGB", (W, H), (6, 6, 9))
+        draw = ImageDraw.Draw(img)
+
+        # Radial perspective rays
+        for r_i in range(num_rays):
+            ang = (2.0 * math.pi * r_i) / num_rays
+            x1 = cx + int(math.cos(ang) * 40)
+            y1 = cy + int(math.sin(ang) * 70)
+            x2 = cx + int(math.cos(ang) * 1300)
+            y2 = cy + int(math.sin(ang) * 2100)
+            draw.line([(x1, y1), (x2, y2)], fill=(95, 95, 105), width=2)
+
+        # Expanding perspective grid rings
+        for i in range(num_rings):
+            z = (i / num_rings + phase) % 1.0
+            if z < 0.04:
+                continue
+            scale = (z ** 1.75) * 1.35
+            rw = int(W * scale)
+            rh = int(H * scale)
+            lum = int(60 + 170 * min(1.0, z))
+            draw.rectangle([cx - rw, cy - rh, cx + rw, cy + rh], outline=(lum, lum, lum), width=2)
+
+        proc.stdin.write(img.tobytes())
+    proc.stdin.close()
+    proc.wait()
+    return target_file
+
+
+def generate_wireframe_grid_background(duration_sec: float, output_path: str) -> str:
+    """Loop nền lưới 3D wireframe đen trắng theo đúng thời lượng video."""
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    base_loop = ensure_wireframe_grid_loop()
+    run_ffmpeg(
+        "-stream_loop", "-1",
+        "-i", base_loop,
+        "-t", f"{duration_sec:.2f}",
+        "-c:v", "copy",
+        output_path,
+    )
+    return output_path
+
+
 def generate_infinity_background(duration_sec: float, output_path: str, theme: str = "neon") -> str:
     """
     Tạo video nền Hiệu ứng Infinity Tunnel (Đường hầm vô cực) với độ dài tùy ý.
@@ -347,6 +415,8 @@ def prepare_background(duration_sec: float, output_path: str, mode: str = "infin
         return generate_gradient_background(duration_sec, output_path, "cyber")
     elif m in ["gradient_lofi", "lofi"]:
         return generate_gradient_background(duration_sec, output_path, "lofi")
+    elif m in ["wireframe", "wireframe_grid", "threads_split_meme"]:
+        return generate_wireframe_grid_background(duration_sec, output_path)
     elif m in ["infinity_dark", "dark"]:
         return generate_infinity_background(duration_sec, output_path, "dark")
     elif m in ["infinity_gold", "gold"]:

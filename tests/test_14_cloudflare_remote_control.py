@@ -427,11 +427,11 @@ class TestCloudflareSyncAndRemoteControl(unittest.TestCase):
         try:
             # Verify UI renders all 5 workflow-ordered tabs cleanly
             html = flask_client.get("/").get_data(as_text=True)
-            self.assertIn("1. Crawl Xu Hướng (Market Intelligence)", html)
-            self.assertIn("2. Crawl Link &amp; Reup", html)
-            self.assertIn("3. Studio Sáng Tạo", html)
-            self.assertIn("4. Giám Sát Quy Trình", html)
-            self.assertIn("5. Cấu Hình Đạo Diễn", html)
+            self.assertIn("Market Intelligence", html)
+            self.assertIn("Luồng 2 · Reup Studio", html)
+            self.assertIn("Sản xuất Threads", html)
+            self.assertIn("Giám sát &amp; Kho Threads", html)
+            self.assertIn("Cài đặt Threads", html)
 
             # Sync via Flask API (wait=1 for deterministic assertion)
             sync_resp = flask_client.post("/api/market/sync?wait=1")
@@ -617,7 +617,7 @@ class TestCloudflareSyncAndRemoteControl(unittest.TestCase):
 
         try:
             html = flask_client.get("/").get_data(as_text=True)
-            for label in ["Tổng quan", "Threads", "TikTok", "Shopee", "Báo cáo", "3. Studio Sáng Tạo"]:
+            for label in ["Tổng quan", "Threads", "TikTok", "Shopee", "Báo cáo", "Sản xuất Threads"]:
                 self.assertIn(label, html)
 
             sync_resp = flask_client.post("/api/market/sync?wait=1")

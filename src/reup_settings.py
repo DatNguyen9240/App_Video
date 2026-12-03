@@ -1,0 +1,135 @@
+"""Independent Reup Studio settings manager (isolated from Threads Studio config.json)."""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import threading
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+BASE_DIR = Path(__file__).resolve().parents[1]
+DEFAULT_REUP_SETTINGS_PATH = BASE_DIR / "data" / "reup_settings.json"
+
+_settings_lock = threading.Lock()
+
+DEFAULT_REUP_SETTINGS: Dict[str, Any] = {
+    # 1. Giọng đọc & Dịch thuật
+    "voice": "capcut:BV075_streaming",
+    "rate": "+15%",
+    "pitch": "+0Hz",
+    "translation_mode": "review_phim",  # review_phim | viral | funny | dramatic | serious | natural | literal
+    "auto_fit_speed": True,
+    "max_fit_speed": 1.6,
+    # 2. Âm thanh 3 kênh
+    "original_volume": 0.0,
+    "tts_volume": 1.0,
+    "bgm_volume": 0.30,
+    "bgm_choice": "random",
+    "ducking_db": -8.0,
+    # 3. Che sub cũ & Đè sub mới
+    "mask_old_sub": True,
+    "subtitle_cover_mode": "blur_band",  # blur_band | solid_box | none
+    "mask_y_percent": 0.72,
+    "mask_height_percent": 0.14,
+    "mask_bg_opacity": 0.75,
+    "subtitles_enabled": True,
+    "subtitle_y_percent": 0.76,
+    "subtitle_font_size": 58,
+    "subtitle_color": "#FFFFFF",
+    "subtitle_outline_color": "#000000",
+    # 4. Chèn Meme tùy ý (kèm âm thanh)
+    "enable_meme_inserts": False,
+    "meme_mode": "auto",  # auto | manual
+    "meme_volume": 0.85,
+    "meme_position": "bottom_center",  # top_right | bottom_center | center
+    "manual_memes": [],  # [{"time_sec": 5.0, "meme_file": "bruh.gif", "duration_sec": 2.0}]
+    # 5. Khung hình, Anti-Reup & Branding
+    "frame_mode": "blur_bg",  # blur_bg | crop_fill | ratio_4x5 | original
+    "anti_reup": True,
+    "zoom_percent": 102,
+    "mirror_video": False,
+    "logo_path": "",
+    "logo_opacity": 0.8,
+    "enable_voice_cta": False,
+    "voice_cta_text": "Nếu thấy hay hãy bấm tim và theo dõi kênh để xem thêm nhiều video thú vị nhé!",
+}
+
+
+def merge_with_defaults(raw: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Merge partial settings dict onto DEFAULT_REUP_SETTINGS with safe bounds."""
+    merged = copy.deepcopy(DEFAULT_REUP_SETTINGS)
+    if not isinstance(raw, dict):
+        return merged
+
+    for k, default_val in DEFAULT_REUP_SETTINGS.items():
+        if k not in raw or raw[k] is None:
+            continue
+        val = raw[k]
+        if isinstance(default_val, bool):
+            merged[k] = bool(val)
+        elif isinstance(default_val, int):
+            try:
+                merged[k] = int(val)
+            except (TypeError, ValueError):
+                pass
+        elif isinstance(default_val, float):
+            try:
+                merged[k] = float(val)
+            except (TypeError, ValueError):
+                pass
+        elif isinstance(default_val, list):
+            merged[k] = list(val) if isinstance(val, list) else copy.deepcopy(default_val)
+        else:
+            merged[k] = str(val)
+
+    # Clamp numeric bounds
+    merged["max_fit_speed"] = max(1.0, min(float(merged["max_fit_speed"]), 2.0))
+    merged["original_volume"] = max(0.0, min(float(merged["original_volume"]), 2.0))
+    merged["tts_volume"] = max(0.1, min(float(merged["tts_volume"]), 2.0))
+    merged["bgm_volume"] = max(0.0, min(float(merged["bgm_volume"]), 1.5))
+    merged["meme_volume"] = max(0.0, min(float(merged["meme_volume"]), 2.0))
+    merged["mask_y_percent"] = max(0.0, min(float(merged["mask_y_percent"]), 0.92))
+    merged["mask_height_percent"] = max(0.04, min(float(merged["mask_height_percent"]), 0.45))
+    merged["mask_bg_opacity"] = max(0.0, min(float(merged["mask_bg_opacity"]), 1.0))
+    merged["subtitle_y_percent"] = max(0.05, min(float(merged["subtitle_y_percent"]), 0.95))
+    merged["subtitle_font_size"] = max(24, min(int(merged["subtitle_font_size"]), 120))
+    merged["zoom_percent"] = max(100, min(int(merged["zoom_percent"]), 125))
+    merged["logo_opacity"] = max(0.1, min(float(merged["logo_opacity"]), 1.0))
+    return merged
+
+
+def _resolve_settings_path(settings_path: str | Path | None = None) -> Path:
+    if settings_path:
+        return Path(settings_path)
+    env_p = os.environ.get("REUP_SETTINGS_PATH", "").strip()
+    if env_p:
+        return Path(env_p)
+    return DEFAULT_REUP_SETTINGS_PATH
+
+
+def load_reup_settings(settings_path: str | Path | None = None) -> Dict[str, Any]:
+    """Load Reup settings from JSON file (returns defaults if missing or corrupt)."""
+    path = _resolve_settings_path(settings_path)
+    with _settings_lock:
+        if not path.exists():
+            return copy.deepcopy(DEFAULT_REUP_SETTINGS)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return merge_with_defaults(data)
+        except Exception:
+            return copy.deepcopy(DEFAULT_REUP_SETTINGS)
+
+
+def save_reup_settings(new_settings: Dict[str, Any], settings_path: str | Path | None = None) -> Dict[str, Any]:
+    """Validate, merge, and atomically save Reup settings to JSON."""
+    path = _resolve_settings_path(settings_path)
+    current = load_reup_settings(path)
+    merged = merge_with_defaults({**current, **(new_settings or {})})
+    with _settings_lock:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    return merged

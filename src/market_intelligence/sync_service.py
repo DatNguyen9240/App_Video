@@ -227,6 +227,72 @@ class MarketSyncService:
                 "matched_request_ids": sorted(candidate_updates.keys()),
             }
 
+    def _paginate_drive_listing(
+        self,
+        list_fn,
+        cursor: Optional[str],
+    ) -> Tuple[List[Dict[str, Any]], Optional[str], Optional[List[str]]]:
+        """Paginate a Worker Drive file listing endpoint cleanly with duplicate-token guards."""
+        all_files: List[Dict[str, Any]] = []
+        seen_fids = set()
+        seen_page_tokens = set()
+        page_token = None
+        pagination_error: Optional[str] = None
+        active_file_ids: Optional[List[str]] = None
+        for page_idx in range(self.max_list_pages):
+            listing = list_fn(cursor=cursor, limit=100, page_token=page_token)
+            if listing.get("status") == "partial_error" or listing.get("partial_error"):
+                pagination_error = f"Worker pagination partial_error ({listing.get('partial_error') or 'incomplete'})"
+            if not pagination_error and page_token is None and isinstance(listing.get("active_file_ids"), list):
+                active_file_ids = [str(fid) for fid in listing.get("active_file_ids") if fid]
+            page_files = listing.get("files", []) or []
+            for fmeta in page_files:
+                fid = fmeta.get("file_id") or fmeta.get("id")
+                if fid and fid not in seen_fids:
+                    seen_fids.add(fid)
+                    all_files.append(fmeta)
+            if pagination_error:
+                break
+            has_more = bool(listing.get("has_more"))
+            next_pt = listing.get("next_page_token")
+            if not has_more:
+                break
+            if not next_pt:
+                pagination_error = "Pagination partial_error: has_more=true nhưng thiếu next_page_token"
+                break
+            if next_pt == page_token or next_pt in seen_page_tokens:
+                pagination_error = f"Pagination partial_error: token phân trang bị lặp ({next_pt})"
+                break
+            if page_idx >= self.max_list_pages - 1:
+                pagination_error = f"Pagination partial_error: vượt giới hạn {self.max_list_pages} trang"
+                break
+            seen_page_tokens.add(next_pt)
+            page_token = next_pt
+        return all_files, pagination_error, active_file_ids
+
+    @staticmethod
+    def _is_creator_crawler_threads_file(folder_path: Optional[str], file_name: str) -> bool:
+        """Return True only for Threads folder JSON files in Creator_Crawler (excluding audit/checkpoint/Douyin/Bilibili)."""
+        clean_folder = str(folder_path or "").strip("/").lower()
+        top_folder = clean_folder.split("/")[0].strip() if clean_folder else ""
+        if top_folder != "threads":
+            return False
+        low_name = str(file_name or "").strip().lower()
+        if any(bad in low_name for bad in ("audit", "checkpoint", "douyin", "bilibili")):
+            return False
+        return True
+
+    def _supports_reup_files(self) -> bool:
+        if not (callable(getattr(self.client, "list_reup_files", None)) and callable(getattr(self.client, "download_reup_file", None))):
+            return False
+        if isinstance(self.client, CloudflareBridgeClient):
+            if (
+                type(self.client).list_market_files is not CloudflareBridgeClient.list_market_files
+                and type(self.client).list_reup_files is CloudflareBridgeClient.list_reup_files
+            ):
+                return False
+        return True
+
     def sync_now(
         self,
         trigger_source: str = "manual_ui",
@@ -283,41 +349,11 @@ class MarketSyncService:
                     }
 
                 cursor = self.store.get_state("drive_cursor")
-                all_files = []
-                seen_fids = set()
-                seen_page_tokens = set()
-                page_token = None
-                pagination_error: Optional[str] = None
-                active_file_ids: Optional[List[str]] = None
-                for page_idx in range(self.max_list_pages):
-                    listing = self.client.list_market_files(cursor=cursor, limit=100, page_token=page_token)
-                    if listing.get("status") == "partial_error" or listing.get("partial_error"):
-                        pagination_error = f"Worker pagination partial_error ({listing.get('partial_error') or 'incomplete'})"
-                    if not pagination_error and page_token is None and isinstance(listing.get("active_file_ids"), list):
-                        active_file_ids = [str(fid) for fid in listing.get("active_file_ids") if fid]
-                    page_files = listing.get("files", []) or []
-                    for fmeta in page_files:
-                        fid = fmeta.get("file_id") or fmeta.get("id")
-                        if fid and fid not in seen_fids:
-                            seen_fids.add(fid)
-                            all_files.append(fmeta)
-                    if pagination_error:
-                        break
-                    has_more = bool(listing.get("has_more"))
-                    next_pt = listing.get("next_page_token")
-                    if not has_more:
-                        break
-                    if not next_pt:
-                        pagination_error = "Pagination partial_error: has_more=true nhưng thiếu next_page_token"
-                        break
-                    if next_pt == page_token or next_pt in seen_page_tokens:
-                        pagination_error = f"Pagination partial_error: token phân trang bị lặp ({next_pt})"
-                        break
-                    if page_idx >= self.max_list_pages - 1:
-                        pagination_error = f"Pagination partial_error: vượt giới hạn {self.max_list_pages} trang"
-                        break
-                    seen_page_tokens.add(next_pt)
-                    page_token = next_pt
+                min_threads_mtime = self.store.get_state("threads_min_keep_modified_time")
+                all_files, pagination_error, active_file_ids = self._paginate_drive_listing(
+                    self.client.list_market_files,
+                    cursor,
+                )
 
                 files = sorted(
                     all_files,
@@ -345,6 +381,17 @@ class MarketSyncService:
                         if mtime and (not latest_mtime or mtime > latest_mtime):
                             latest_mtime = mtime
                         continue
+
+                    if min_threads_mtime and mtime and str(mtime) < str(min_threads_mtime):
+                        is_threads_src = (
+                            str(platform_hint or "").lower() == "threads"
+                            or str(folder_path or "").strip("/").lower().startswith("threads")
+                            or "threads" in str(fname or "").lower()
+                        )
+                        if is_threads_src:
+                            if not latest_mtime or mtime > latest_mtime:
+                                latest_mtime = mtime
+                            continue
 
                     files_checked += 1
                     if not fid:
@@ -385,19 +432,121 @@ class MarketSyncService:
                     except Exception as file_exc:
                         file_errors.append(f"{fname}: {file_exc}")
 
-                all_errors = list(file_errors)
+                # Source 2: Creator_Crawler/Threads (separate cursor `reup_threads_drive_cursor`)
+                reup_cursor = self.store.get_state("reup_threads_drive_cursor")
+                reup_latest_mtime = reup_cursor
+                reup_pagination_error: Optional[str] = None
+                reup_file_errors: List[str] = []
+                reup_active_file_ids: Optional[List[str]] = None
+                has_reup_api = self._supports_reup_files()
+                if has_reup_api:
+                    try:
+                        reup_files_raw, reup_pagination_error, reup_active_file_ids = self._paginate_drive_listing(
+                            self.client.list_reup_files,
+                            reup_cursor,
+                        )
+                    except Exception as reup_list_exc:
+                        if "HTTP 404" in str(reup_list_exc):
+                            reup_files_raw = []
+                            reup_pagination_error = None
+                            reup_active_file_ids = None
+                        else:
+                            reup_files_raw = []
+                            reup_pagination_error = f"Creator_Crawler/Threads list failed: {reup_list_exc}"
+
+                    reup_files_sorted = sorted(
+                        reup_files_raw,
+                        key=lambda x: (
+                            1 if "_corrected" in str(x.get("name") or "").lower() else 0,
+                            str(x.get("modified_time") or x.get("modifiedTime") or ""),
+                            str(x.get("file_id") or x.get("id") or ""),
+                        ),
+                    )
+                    for fmeta in reup_files_sorted:
+                        fid = fmeta.get("file_id") or fmeta.get("id")
+                        fname = fmeta.get("name") or f"{fid}.json"
+                        mtime = fmeta.get("modified_time") or fmeta.get("modifiedTime")
+                        md5 = fmeta.get("md5_checksum") or fmeta.get("md5Checksum")
+                        folder_path = fmeta.get("folder_path")
+
+                        if is_archive_path(folder_path) or is_archive_path(fname):
+                            if fid:
+                                explicitly_archived_fids.append(str(fid))
+                            if mtime and (not reup_latest_mtime or mtime > reup_latest_mtime):
+                                reup_latest_mtime = mtime
+                            continue
+
+                        # Route strictly: skip Douyin/Bilibili/audit BEFORE downloading
+                        if not self._is_creator_crawler_threads_file(folder_path, fname):
+                            if mtime and (not reup_latest_mtime or mtime > reup_latest_mtime):
+                                reup_latest_mtime = mtime
+                            continue
+
+                        if min_threads_mtime and mtime and str(mtime) < str(min_threads_mtime):
+                            if not reup_latest_mtime or mtime > reup_latest_mtime:
+                                reup_latest_mtime = mtime
+                            continue
+
+                        files_checked += 1
+                        if not fid:
+                            continue
+                        if self.store.is_file_unchanged(fid, modified_time=mtime, md5_checksum=md5):
+                            if mtime and (not reup_latest_mtime or mtime > reup_latest_mtime):
+                                reup_latest_mtime = mtime
+                            continue
+
+                        try:
+                            raw_bytes, dl_meta = self.client.download_reup_file(fid)
+                            ingest_res = self.store.ingest_raw_file(
+                                file_id=fid,
+                                file_name=fname,
+                                raw_bytes=raw_bytes,
+                                modified_time=mtime or dl_meta.get("modified_time"),
+                                md5_checksum=md5 or dl_meta.get("md5_checksum"),
+                                folder_path=folder_path,
+                                platform_hint="threads",
+                            )
+                            files_downloaded += 1
+                            records_parsed += ingest_res["parsed"]
+                            records_inserted += ingest_res["inserted"]
+                            records_updated += ingest_res["updated"]
+                            records_deduped += ingest_res["deduped"]
+                            new_count += int(ingest_res.get("new_count") if ingest_res.get("new_count") is not None else ingest_res["inserted"])
+                            new_qualified_count += int(ingest_res.get("new_qualified_count") or 0)
+                            duplicate_count += int(ingest_res.get("duplicate_count") if ingest_res.get("duplicate_count") is not None else ingest_res["deduped"])
+                            engagement_updated_count += int(ingest_res.get("engagement_updated_count") or 0)
+                            missing_views_count += int(ingest_res.get("missing_views_count") or 0)
+                            scanned_count += int(ingest_res.get("scanned_count") or ingest_res["parsed"])
+                            rejected_count += int(ingest_res.get("rejected_count") or 0)
+                            if isinstance(ingest_res.get("registry_items"), list):
+                                registry_items.extend(ingest_res["registry_items"])
+                            if mtime and (not reup_latest_mtime or mtime > reup_latest_mtime):
+                                reup_latest_mtime = mtime
+                        except Exception as file_exc:
+                            reup_file_errors.append(f"{fname}: {file_exc}")
+
+                all_errors = list(file_errors) + list(reup_file_errors)
                 if pagination_error:
                     all_errors.append(pagination_error)
+                if reup_pagination_error:
+                    all_errors.append(reup_pagination_error)
                 all_ok = len(all_errors) == 0
 
                 if explicitly_archived_fids:
                     self.store.mark_files_archived(explicitly_archived_fids)
                 if not pagination_error and not file_errors and active_file_ids is not None:
-                    self.store.reconcile_moved_archive_files(active_file_ids)
+                    combined_active_ids = list(active_file_ids)
+                    if reup_active_file_ids is not None and not reup_pagination_error and not reup_file_errors:
+                        combined_active_ids.extend(reup_active_file_ids)
+                        self.store.reconcile_moved_archive_files(combined_active_ids)
+                    elif not has_reup_api:
+                        self.store.reconcile_moved_archive_files(combined_active_ids)
 
-                # Never commit drive_cursor when pagination or file downloads were incomplete
-                if all_ok and latest_mtime:
+                # Commit each source's cursor independently when that source succeeded cleanly
+                if not pagination_error and not file_errors and latest_mtime:
                     self.store.set_state("drive_cursor", latest_mtime)
+                if not reup_pagination_error and not reup_file_errors and reup_latest_mtime:
+                    self.store.set_state("reup_threads_drive_cursor", reup_latest_mtime)
 
                 now_iso = _utc_now_iso()
                 final_status = "completed" if all_ok else "partial_error"

@@ -1,0 +1,369 @@
+{
+  "poc": "shopee_data_collection_and_contract_v2",
+  "repo_reference": "https://github.com/bcat95/shopee-aff",
+  "repo_license_status": "NO_LICENSE_FILE (chi doc/phan tich, khong sao chep code khi chua xin phep)",
+  "started_at": "2026-11-26T16:49:47Z",
+  "ended_at": "2026-11-26T16:49:48Z",
+  "technical_status": "completed",
+  "data_quality_status": "khong dat",
+  "counts": {
+    "live_raw_scanned": 0,
+    "live_stored_deduped": 0,
+    "live_usable": 0,
+    "live_rejected": 0,
+    "mock_cases_total": 5,
+    "mock_usable": 2,
+    "mock_needs_verification": 3
+  },
+  "test_matrix": {
+    "group_a_live_productOfferV2": "BLOCKED_AUTHORIZATION",
+    "group_a_live_shopOfferV2": "BLOCKED_AUTHORIZATION",
+    "group_a_live_shopeeOfferV2": "BLOCKED_AUTHORIZATION",
+    "group_a_live_generateShortLink": "BLOCKED_AUTHORIZATION",
+    "group_a_mock_sha256_signature": "Mock PASS",
+    "group_b_live_product_data_no_key": "BLOCKED_AUTHORIZATION",
+    "group_b_live_offers_no_key": "BLOCKED_AUTHORIZATION",
+    "group_b_live_market_search_no_key": "BLOCKED_AUTHORIZATION",
+    "accesstrade_live_no_key": "BLOCKED_AUTHORIZATION",
+    "contract_v2_mock_normalizer": "Mock PASS"
+  },
+  "live_probes": {
+    "group_a": {
+      "group": "A_official_shopee_affiliate_open_api",
+      "credentials_present_in_env": false,
+      "live_probe_status": "BLOCKED_AUTHORIZATION",
+      "endpoint": "https://open-api.affiliate.shopee.vn/graphql",
+      "http_status": 200,
+      "elapsed_sec": 0.356,
+      "shopee_error_codes": [
+        10020
+      ],
+      "shopee_error_messages": [
+        "error [10020]: Invalid Authorization Header"
+      ],
+      "response_json": {
+        "errors": [
+          {
+            "message": "error [10020]: Invalid Authorization Header",
+            "extensions": {
+              "code": 10020,
+              "message": "Invalid Authorization Header"
+            }
+          }
+        ]
+      },
+      "response_snippet": null,
+      "error": null,
+      "operations_status": {
+        "productOfferV2": "BLOCKED_AUTHORIZATION",
+        "shopOfferV2": "BLOCKED_AUTHORIZATION",
+        "shopeeOfferV2": "BLOCKED_AUTHORIZATION",
+        "generateShortLink": "BLOCKED_AUTHORIZATION"
+      },
+      "note": "Thieu SHOPEE_API_APP_ID / SHOPEE_API_SECRET trong moi truong; endpoint tra ve loi xac thuc chinh thuc va duoc ghi nhan BLOCKED_AUTHORIZATION (khong gia lap Live PASS)."
+    },
+    "group_b": {
+      "group": "B_addlivetag_data_api",
+      "api_key_present_in_env": false,
+      "endpoints": {
+        "product_data": {
+          "endpoint": "https://data.addlivetag.com/product-data/product-data.php?item_id=1589295236",
+          "live_probe_status": "BLOCKED_AUTHORIZATION",
+          "http_status": 401,
+          "elapsed_sec": 0.588,
+          "response_summary": {
+            "keys": [
+              "status",
+              "message",
+              "apiKeyNotice"
+            ],
+            "status": "error",
+            "message": "Thiếu API Key. Đăng nhập addlivetag.com → API Key → Tạo Key, rồi gửi header \"X-API-Key: <key>\" hoặc thêm \"&key=<key>\" vào URL.",
+            "cached": null,
+            "tookMs": null,
+            "scopeNote": null
+          },
+          "response_snippet": null,
+          "error": null
+        },
+        "offers_shopee_offer": {
+          "endpoint": "https://data.addlivetag.com/offers/shopee-offer.php?limit=2",
+          "live_probe_status": "BLOCKED_AUTHORIZATION",
+          "http_status": 401,
+          "elapsed_sec": 0.575,
+          "response_summary": {
+            "keys": [
+              "status",
+              "message",
+              "apiKeyNotice"
+            ],
+            "status": "error",
+            "message": "Thiếu API Key. Đăng nhập addlivetag.com → API Key → Tạo Key, rồi gửi header \"X-API-Key: <key>\" hoặc thêm \"&key=<key>\" vào URL.",
+            "cached": null,
+            "tookMs": null,
+            "scopeNote": null
+          },
+          "response_snippet": null,
+          "error": null
+        },
+        "market_search": {
+          "endpoint": "https://data.addlivetag.com/search/market.php?q=ao%20len&limit=1",
+          "live_probe_status": "BLOCKED_AUTHORIZATION",
+          "http_status": 401,
+          "elapsed_sec": 0.253,
+          "response_summary": {
+            "keys": [
+              "status",
+              "message",
+              "apiKeyNotice"
+            ],
+            "status": "error",
+            "message": "Thiếu API Key. Đăng nhập addlivetag.com → API Key → Tạo Key, rồi gửi header \"X-API-Key: <key>\" hoặc thêm \"&key=<key>\" vào URL.",
+            "cached": null,
+            "tookMs": null,
+            "scopeNote": null
+          },
+          "response_snippet": null,
+          "error": null
+        }
+      }
+    },
+    "accesstrade_public_probe": {
+      "endpoint": "https://api.accesstrade.vn/v1/offers_informations/merchant_list",
+      "status": "BLOCKED_AUTHORIZATION",
+      "http_status": 403,
+      "elapsed_sec": 0.143,
+      "response_json": {
+        "message": "Invalid token"
+      },
+      "response_snippet": null,
+      "error": null
+    }
+  },
+  "mock_validations": {
+    "signature_vector": {
+      "name": "shopee_sha256_signature_vector_mock",
+      "execution_mode": "mock_offline",
+      "status": "PASS",
+      "matched_nodejs_vector": true,
+      "header_prefix": "SHA256 Credential=123456, Timestamp=171200000..."
+    },
+    "contract_v2": {
+      "execution_mode": "mock_offline",
+      "mock_status": "Mock PASS",
+      "assertions": {
+        "all_required_keys_present": true,
+        "raw_offer_period_separated_from_fs": true,
+        "undisclosed_price_preserved_as_null": true,
+        "active_deal_kept_dang_dien_ra": true,
+        "explicit_zero_sales_preserved_and_missing_signal_excluded": true,
+        "upcoming_vouchers_empty_list_valid": true
+      },
+      "counts": {
+        "mock_cases_total": 5,
+        "mock_usable": 2,
+        "mock_needs_verification": 3
+      },
+      "upcoming_vouchers": [],
+      "schema_checks": [
+        {
+          "case_id": "mock_1_productOfferV2_raw",
+          "missing_contract_keys": [],
+          "contract_keys_ok": true,
+          "data_quality": "needs_verification",
+          "affiliate_eligible": true,
+          "quality_issues": [
+            "missing_consumer_flash_sale_frame",
+            "periodStartTime_is_affiliate_offer_window_only"
+          ]
+        },
+        {
+          "case_id": "mock_2_upcoming_flash_sale_undisclosed_price",
+          "missing_contract_keys": [],
+          "contract_keys_ok": true,
+          "data_quality": "usable",
+          "affiliate_eligible": true,
+          "quality_issues": []
+        },
+        {
+          "case_id": "mock_3_active_flash_sale_disclosed_price",
+          "missing_contract_keys": [],
+          "contract_keys_ok": true,
+          "data_quality": "usable",
+          "affiliate_eligible": true,
+          "quality_issues": []
+        },
+        {
+          "case_id": "mock_4_low_signal_missing_id_rejected",
+          "missing_contract_keys": [],
+          "contract_keys_ok": true,
+          "data_quality": "needs_verification",
+          "affiliate_eligible": false,
+          "quality_issues": [
+            "missing_selection_signal",
+            "missing_item_id",
+            "missing_shop_id"
+          ]
+        },
+        {
+          "case_id": "mock_5_addlivetag_product_info_no_flash_slot",
+          "missing_contract_keys": [],
+          "contract_keys_ok": true,
+          "data_quality": "needs_verification",
+          "affiliate_eligible": true,
+          "quality_issues": [
+            "missing_consumer_flash_sale_frame"
+          ]
+        }
+      ],
+      "sample_normalized_records": [
+        {
+          "case_id": "mock_1_productOfferV2_raw",
+          "description": "Raw Shopee ProductOfferV2 node (from shopee-aff README schema) - Affiliate Offer window != Flash Sale slot",
+          "record": {
+            "product_name": "Áo len Giáng sinh form rộng mùa đông",
+            "product_url": "https://shopee.vn/product/1608579574/41013426581",
+            "shop_id": "1608579574",
+            "item_id": "41013426581",
+            "deal_status": "dang_dien_ra",
+            "frame_start_at": null,
+            "frame_end_at": null,
+            "affiliate_offer_period_start_at": "2026-08-31T17:00:00Z",
+            "affiliate_offer_period_end_at": "2026-09-30T16:59:59Z",
+            "price_vnd": 425520,
+            "price_status": "da_cong_bo",
+            "sold_count": 612,
+            "rating": 4.7,
+            "selection_signal": "giam_sau",
+            "affiliate_eligible": true,
+            "content_summary_vi": "Sản phẩm Shopee 'Áo len Giáng sinh form rộng mùa đông' (425.520đ), nguồn shopee_affiliate_open_api_mock.",
+            "evidence_url": "https://shopee.vn/product/1608579574/41013426581",
+            "source_type": "shopee_affiliate_open_api_mock",
+            "collected_at": "2026-11-26T16:49:48Z",
+            "data_quality": "needs_verification",
+            "quality_issues": [
+              "missing_consumer_flash_sale_frame",
+              "periodStartTime_is_affiliate_offer_window_only"
+            ]
+          }
+        },
+        {
+          "case_id": "mock_2_upcoming_flash_sale_undisclosed_price",
+          "description": "Upcoming Flash Sale slot with undisclosed price (price_vnd=null, price_status='chua_cong_bo')",
+          "record": {
+            "product_name": "Áo Len Nam Nữ Cổ Lọ DYACI AL83",
+            "product_url": "https://shopee.vn/product/38003654/1589295236",
+            "shop_id": "38003654",
+            "item_id": "1589295236",
+            "deal_status": "sap_dien_ra",
+            "frame_start_at": "2026-11-27T05:00:00Z",
+            "frame_end_at": "2026-11-27T07:00:00Z",
+            "affiliate_offer_period_start_at": null,
+            "affiliate_offer_period_end_at": null,
+            "price_vnd": null,
+            "price_status": "chua_cong_bo",
+            "sold_count": 990,
+            "rating": 4.8,
+            "selection_signal": "giam_sau",
+            "affiliate_eligible": true,
+            "content_summary_vi": "Sản phẩm sắp vào khung Flash Sale tiếp theo, giá ưu đãi chưa công bố chính thức.",
+            "evidence_url": "https://shopee.vn/product/38003654/1589295236",
+            "source_type": "shopee_seller_or_authorized_fs_mock",
+            "collected_at": "2026-11-26T16:49:48Z",
+            "data_quality": "usable",
+            "quality_issues": []
+          }
+        },
+        {
+          "case_id": "mock_3_active_flash_sale_disclosed_price",
+          "description": "Active Flash Sale with full disclosed metrics",
+          "record": {
+            "product_name": "Serum dưỡng ẩm Minimal Vietnam 30ml",
+            "product_url": "https://shopee.vn/product/76125677/45703342049",
+            "shop_id": "76125677",
+            "item_id": "45703342049",
+            "deal_status": "dang_dien_ra",
+            "frame_start_at": "2026-11-26T05:00:00Z",
+            "frame_end_at": "2026-11-26T07:00:00Z",
+            "affiliate_offer_period_start_at": null,
+            "affiliate_offer_period_end_at": null,
+            "price_vnd": 175000,
+            "price_status": "da_cong_bo",
+            "sold_count": 1240,
+            "rating": 4.9,
+            "selection_signal": "nhan_best_seller",
+            "affiliate_eligible": true,
+            "content_summary_vi": "Deal đang diễn ra thuộc khung giờ trưa, giá niêm yết 175.000đ và có nhãn bán chạy.",
+            "evidence_url": "https://shopee.vn/product/76125677/45703342049",
+            "source_type": "shopee_seller_or_authorized_fs_mock",
+            "collected_at": "2026-11-26T16:49:48Z",
+            "data_quality": "usable",
+            "quality_issues": []
+          }
+        },
+        {
+          "case_id": "mock_4_low_signal_missing_id_rejected",
+          "description": "Record missing selection_signal and item_id -> rejected from business list cleanly",
+          "record": {
+            "product_name": "Sản phẩm thử nghiệm thiếu tín hiệu",
+            "product_url": "https://shopee.vn/search?keyword=test",
+            "shop_id": null,
+            "item_id": null,
+            "deal_status": "dang_dien_ra",
+            "frame_start_at": "2026-11-26T05:00:00Z",
+            "frame_end_at": "2026-11-26T07:00:00Z",
+            "affiliate_offer_period_start_at": null,
+            "affiliate_offer_period_end_at": null,
+            "price_vnd": 99000,
+            "price_status": "da_cong_bo",
+            "sold_count": 0,
+            "rating": null,
+            "selection_signal": null,
+            "affiliate_eligible": false,
+            "content_summary_vi": "Sản phẩm Shopee 'Sản phẩm thử nghiệm thiếu tín hiệu' (99.000đ), nguồn addlivetag_data_api_mock.",
+            "evidence_url": "https://shopee.vn/search?keyword=test",
+            "source_type": "addlivetag_data_api_mock",
+            "collected_at": "2026-11-26T16:49:48Z",
+            "data_quality": "needs_verification",
+            "quality_issues": [
+              "missing_selection_signal",
+              "missing_item_id",
+              "missing_shop_id"
+            ]
+          }
+        },
+        {
+          "case_id": "mock_5_addlivetag_product_info_no_flash_slot",
+          "description": "Addlivetag productInfo sample (from product-data-api.md) preserves null affLink & flags missing FS frame",
+          "record": {
+            "product_name": "Áo Len Nam Nữ Cổ Lọ Quảng Châu Form Basic DYACI AL83",
+            "product_url": "https://shopee.vn/product/38003654/1589295236",
+            "shop_id": "38003654",
+            "item_id": "1589295236",
+            "deal_status": "dang_dien_ra",
+            "frame_start_at": null,
+            "frame_end_at": null,
+            "affiliate_offer_period_start_at": null,
+            "affiliate_offer_period_end_at": null,
+            "price_vnd": 122200,
+            "price_status": "da_cong_bo",
+            "sold_count": 990,
+            "rating": 4.8,
+            "selection_signal": "dang_duoc_quan_tam",
+            "affiliate_eligible": true,
+            "content_summary_vi": "Sản phẩm Shopee 'Áo Len Nam Nữ Cổ Lọ Quảng Châu Form Basic DYACI AL83' (122.200đ), nguồn addlivetag_data_api_mock.",
+            "evidence_url": "https://shopee.vn/product/38003654/1589295236",
+            "source_type": "addlivetag_data_api_mock",
+            "collected_at": "2026-11-26T16:49:48Z",
+            "data_quality": "needs_verification",
+            "quality_issues": [
+              "missing_consumer_flash_sale_frame"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "upcoming_vouchers": [],
+  "telegram_summary": "🛍️ POC Shopee (bcat95/shopee-aff) hoàn tất kiểm chứng:\n• Nhóm A (Shopee Affiliate Open API): BLOCKED_AUTHORIZATION (thiếu APP_ID/SECRET; Mock ký SHA256 PASS).\n• Nhóm B (Addlivetag): API không chính thống, giới hạn học tập/nội bộ phi thương mại & yêu cầu X-API-Key.\n• Flash Sale/Voucher: Shopee Affiliate API KHÔNG có khung giờ Flash Sale sắp diễn ra hay mã voucher người mua; periodStartTime/EndTime chỉ là hạn ưu đãi hoa hồng Affiliate.\n• Data Contract V2: Mock PASS (2/5 usable trong bộ mock; 0 dữ liệu live)."
+}

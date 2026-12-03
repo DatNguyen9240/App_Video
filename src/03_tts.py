@@ -590,12 +590,75 @@ def text_to_speech(text: str, output_path: str,
     if extra_filter is None:
         extra_filter = get_voice_filter(voice) or ""
 
-    # BẮT BUỘC CHỈ DÙNG OMNIVOICE (Không fallback sang bất kỳ TTS nào khác)
-    print(f"  🎙️ [OMNIVOICE DEDICATED]: Đang sinh giọng đọc qua mô hình OmniVoice cho {os.path.basename(output_path)}...")
-    if synthesize_omnivoice(cleaned, output_path, voice=voice, rate=rate, pitch=pitch, style=style, extra_filter=extra_filter):
-        return output_path
+    import tts_providers
 
-    raise RuntimeError(f"OmniVoice thất bại khi tạo audio cho: {output_path}. Đã tắt hoàn toàn fallback TTS theo yêu cầu.")
+    v_low = (voice or "capcut:BV075_streaming").strip().lower()
+    mapped_legacy = VOICE_MAP.get(v_low, v_low)
+    capcut_fallback_voice = tts_providers.LEGACY_TO_CAPCUT_MAP.get(
+        mapped_legacy,
+        "capcut:BV074_streaming" if any(k in v_low for k in ("nu", "female", "hoai", "chi")) else "capcut:BV075_streaming",
+    )
+    edge_fallback_voice = resolve_voice_id(voice)
+
+    # 1. CapCut TTS (ưu tiên nếu chọn capcut:*)
+    if v_low.startswith("capcut:"):
+        if tts_providers.synthesize_capcut_tts(
+            cleaned, output_path, voice=voice, rate=rate, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return output_path
+        vieneu_fb = "vieneu:hoat_ngon" if any(k in v_low for k in ("bv074", "bv421", "bv562", "female")) else "vieneu:thanh_nien"
+        print(f"  ⚠️ CapCut TTS không khả dụng, chuyển sang VieNeu-TTS ({vieneu_fb}) / Edge-TTS dự phòng...")
+        if tts_providers.synthesize_vieneu_tts(
+            cleaned, output_path, voice=vieneu_fb, rate=rate, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return output_path
+        if tts_providers.synthesize_edge_tts(
+            cleaned, output_path, voice=edge_fallback_voice, rate=rate, pitch=pitch, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return output_path
+
+    # 2. VieNeu-TTS (local offline / voice cloning)
+    elif v_low.startswith("vieneu:"):
+        if tts_providers.synthesize_vieneu_tts(
+            cleaned, output_path, voice=voice, rate=rate, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return output_path
+        print("  ⚠️ VieNeu-TTS không khả dụng, chuyển sang CapCut TTS / Edge-TTS dự phòng...")
+        if tts_providers.synthesize_capcut_tts(
+            cleaned, output_path, voice=capcut_fallback_voice, rate=rate, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return output_path
+        if tts_providers.synthesize_edge_tts(
+            cleaned, output_path, voice=edge_fallback_voice, rate=rate, pitch=pitch, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return output_path
+
+    # 3. Edge-TTS trực tiếp
+    elif v_low.startswith(("edge:", "vi-vn-", "en-", "zh-")):
+        if tts_providers.synthesize_edge_tts(
+            cleaned, output_path, voice=voice, rate=rate, pitch=pitch, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return output_path
+        if tts_providers.synthesize_capcut_tts(
+            cleaned, output_path, voice=capcut_fallback_voice, rate=rate, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return output_path
+
+    # 4. Giọng legacy (nam_hai, nu_cakhia, ...): thử OmniVoice -> fallback CapCut TTS -> Edge-TTS
+    else:
+        if synthesize_omnivoice(cleaned, output_path, voice=voice, rate=rate, pitch=pitch, style=style, extra_filter=extra_filter):
+            return output_path
+        print(f"  🎙️ [TTS FALLBACK]: OmniVoice không khả dụng, tự động chuyển '{voice}' → {capcut_fallback_voice}...")
+        if tts_providers.synthesize_capcut_tts(
+            cleaned, output_path, voice=capcut_fallback_voice, rate=rate, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return output_path
+        if tts_providers.synthesize_edge_tts(
+            cleaned, output_path, voice=edge_fallback_voice, rate=rate, pitch=pitch, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return output_path
+
+    raise RuntimeError(f"Tất cả engine TTS (CapCut/VieNeu/Edge-TTS/OmniVoice) đều thất bại cho: {output_path}")
 
 
 def get_mp3_duration_ms(filepath: str) -> float:
