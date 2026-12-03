@@ -1595,9 +1595,11 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
                     thumb_out_path,
                     author_handle=getattr(post, "username", ""),
                     comments=cmt_texts,
+                    video_path=final_video,
                     fallback_card_fn=_fallback_thumb,
                 )
-                tracker.log(f"  🖼️ Thumbnail 9:16 ({thumb_meta.get('source', 'fallback')}): {thumb_out_path}")
+                err_hint = f" ({thumb_meta.get('error')})" if thumb_meta.get("error") and thumb_meta.get("source") != "gemini_imagen3" else ""
+                tracker.log(f"  🖼️ Thumbnail 9:16 ({thumb_meta.get('source', 'fallback')}): {thumb_out_path}{err_hint}")
             except Exception as tex:
                 _fallback_thumb(thumb_out_path)
                 tracker.log(f"  🖼️ Thumbnail fallback ({tex}): {thumb_out_path}")

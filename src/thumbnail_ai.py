@@ -162,6 +162,9 @@ def build_thumbnail_prompt(variables: Dict[str, str]) -> str:
     prompt = THREADS_THUMBNAIL_TEMPLATE["prompt_skeleton"]
     for key, val in variables.items():
         prompt = prompt.replace(f"{{{{{key}}}}}", str(val or "").strip())
+    neg = ", ".join(THREADS_THUMBNAIL_TEMPLATE.get("negative_prompt") or [])
+    if neg:
+        prompt = f"{prompt} Avoid: {neg}."
     return prompt
 
 
@@ -177,31 +180,154 @@ def _save_vertical_9x16_jpeg(raw_bytes: bytes, out_jpg: str) -> bool:
         return False
 
 
+def render_styled_fallback_thumbnail(
+    out_jpg: str,
+    variables: Dict[str, str],
+    video_path: Optional[str] = None,
+) -> bool:
+    """Render a clean 9:16 (1080x1920) styled thumbnail from a video frame + AI headlines when Image API is quota-limited."""
+    try:
+        import subprocess
+        from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+        w, h = 1080, 1920
+        base_img = None
+        if video_path and os.path.exists(video_path):
+            tmp_frame = out_jpg + ".frame.jpg"
+            try:
+                ffmpeg_exe = "ffmpeg"
+                try:
+                    import bg_audio
+                    ffmpeg_exe = bg_audio.get_ffmpeg_exe()
+                except Exception:
+                    pass
+                subprocess.run(
+                    [ffmpeg_exe, "-y", "-ss", "1.5", "-i", video_path, "-vframes", "1", "-q:v", "2", tmp_frame],
+                    capture_output=True,
+                    timeout=15,
+                )
+                if os.path.exists(tmp_frame) and os.path.getsize(tmp_frame) > 1000:
+                    with Image.open(tmp_frame) as raw:
+                        base_img = ImageOps.fit(raw.convert("RGB"), (w, h), method=Image.Resampling.LANCZOS)
+            finally:
+                if os.path.exists(tmp_frame):
+                    try:
+                        os.remove(tmp_frame)
+                    except OSError:
+                        pass
+
+        if base_img is None:
+            base_img = Image.new("RGB", (w, h), (18, 22, 36))
+
+        draw = ImageDraw.Draw(base_img)
+
+        def _load_font(size: int):
+            for fp in (
+                "C:/Windows/Fonts/arialbd.ttf",
+                "C:/Windows/Fonts/segoeui.ttf",
+                "C:/Windows/Fonts/tahomabd.ttf",
+            ):
+                if os.path.exists(fp):
+                    return ImageFont.truetype(fp, size)
+            return ImageFont.load_default()
+
+        def _draw_outlined_text(text: str, y_center: int, fill_color, stroke_color):
+            txt = (text or "").strip().upper()
+            if not txt:
+                return
+            font = _load_font(86)
+            words = txt.split()
+            lines = []
+            cur = ""
+            for wd in words:
+                cand = f"{cur} {wd}".strip()
+                bbox = draw.textbbox((0, 0), cand, font=font, stroke_width=8)
+                if bbox[2] - bbox[0] <= w - 90 or not cur:
+                    cur = cand
+                else:
+                    lines.append(cur)
+                    cur = wd
+            if cur:
+                lines.append(cur)
+            line_h = 98
+            y0 = y_center - (len(lines) * line_h) // 2
+            for idx, ln in enumerate(lines[:2]):
+                bbox = draw.textbbox((0, 0), ln, font=font, stroke_width=8)
+                tw = bbox[2] - bbox[0]
+                x = (w - tw) // 2
+                draw.text((x, y0 + idx * line_h), ln, font=font, fill=fill_color, stroke_width=8, stroke_fill=stroke_color)
+
+        _draw_outlined_text(variables.get("headline_top", ""), 160, (255, 224, 32), (0, 0, 0))
+        _draw_outlined_text(variables.get("headline_bottom", ""), h - 220, (255, 255, 255), (210, 20, 20))
+
+        os.makedirs(os.path.dirname(os.path.abspath(out_jpg)), exist_ok=True)
+        base_img.save(out_jpg, format="JPEG", quality=92)
+        return os.path.exists(out_jpg) and os.path.getsize(out_jpg) > 2000
+    except Exception:
+        return False
+
+
 def generate_gemini_thumbnail(
     post_text: str,
     out_jpg: str,
     *,
     author_handle: str = "",
     comments: Optional[List[str]] = None,
+    video_path: Optional[str] = None,
     fallback_card_fn: Optional[Callable[[str], Any]] = None,
 ) -> Dict[str, Any]:
-    """Generate a 9:16 photorealistic + meme sticker thumbnail with Gemini AI (with safe fallback)."""
+    """Generate a 9:16 photorealistic + meme sticker thumbnail with Gemini AI (with styled fallback)."""
     variables = extract_thumbnail_variables(post_text, author_handle=author_handle, comments=comments)
     prompt = build_thumbnail_prompt(variables)
     keys = _get_gemini_keys()
+    last_error = ""
 
     if keys:
         try:
             from google import genai
             from google.genai import types
-        except Exception:
+        except Exception as exc:
             genai = None
             types = None
+            last_error = str(exc)
 
         if genai is not None:
-            for key in keys[:2]:
+            for key in keys:
                 client = genai.Client(api_key=key)
-                # 1. Try Imagen 3 (dedicated image model)
+                # 1. Try Gemini multimodal image generation models (available on current Gemini API keys)
+                for img_model in (
+                    "gemini-2.5-flash-image",
+                    "gemini-3.1-flash-image-preview",
+                    "gemini-3.1-flash-image",
+                    "gemini-3.1-flash-lite-image",
+                    "gemini-3-pro-image-preview",
+                ):
+                    try:
+                        res = client.models.generate_content(
+                            model=img_model,
+                            contents=prompt,
+                            config=types.GenerateContentConfig(
+                                response_modalities=["IMAGE"],
+                                image_config=types.ImageConfig(aspect_ratio="9:16"),
+                            ),
+                        )
+                        for cand in getattr(res, "candidates", None) or []:
+                            for part in getattr(getattr(cand, "content", None), "parts", None) or []:
+                                inline = getattr(part, "inline_data", None)
+                                if inline and getattr(inline, "data", None):
+                                    if _save_vertical_9x16_jpeg(inline.data, out_jpg):
+                                        return {
+                                            "ok": True,
+                                            "source": img_model,
+                                            "thumbnail_path": out_jpg,
+                                            "variables": variables,
+                                            "prompt": prompt,
+                                        }
+                    except Exception as exc:
+                        last_error = f"{img_model}: {str(exc)[:180]}"
+                        continue
+
+                # 2. Try Imagen 3 as secondary fallback
                 try:
                     img_res = client.models.generate_images(
                         model="imagen-3.0-generate-002",
@@ -222,33 +348,22 @@ def generate_gemini_thumbnail(
                                 "variables": variables,
                                 "prompt": prompt,
                             }
-                except Exception:
-                    pass
+                except Exception as exc:
+                    if not last_error:
+                        last_error = f"imagen-3.0: {str(exc)[:180]}"
 
-                # 2. Try Gemini multimodal image generation
-                for img_model in ("gemini-2.5-flash-image", "gemini-2.0-flash-preview-image-generation"):
-                    try:
-                        res = client.models.generate_content(
-                            model=img_model,
-                            contents=prompt,
-                            config=types.GenerateContentConfig(response_modalities=["IMAGE"]),
-                        )
-                        for cand in getattr(res, "candidates", None) or []:
-                            for part in getattr(getattr(cand, "content", None), "parts", None) or []:
-                                inline = getattr(part, "inline_data", None)
-                                if inline and getattr(inline, "data", None):
-                                    if _save_vertical_9x16_jpeg(inline.data, out_jpg):
-                                        return {
-                                            "ok": True,
-                                            "source": img_model,
-                                            "thumbnail_path": out_jpg,
-                                            "variables": variables,
-                                            "prompt": prompt,
-                                        }
-                    except Exception:
-                        continue
+    # Styled 9:16 fallback using AI-extracted headline_top + headline_bottom on real video frame
+    if video_path and os.path.exists(video_path) and render_styled_fallback_thumbnail(out_jpg, variables, video_path=video_path):
+        return {
+            "ok": True,
+            "source": "styled_frame_fallback",
+            "thumbnail_path": out_jpg,
+            "variables": variables,
+            "prompt": prompt,
+            "error": last_error,
+        }
 
-    # Safe fallback to existing card thumbnail renderer if Gemini Image API is unavailable
+    # Final fallback to existing card thumbnail renderer if requested
     if fallback_card_fn is not None:
         try:
             fallback_card_fn(out_jpg)
@@ -259,9 +374,20 @@ def generate_gemini_thumbnail(
                     "thumbnail_path": out_jpg,
                     "variables": variables,
                     "prompt": prompt,
+                    "error": last_error,
                 }
         except Exception:
             pass
+
+    if render_styled_fallback_thumbnail(out_jpg, variables, video_path=None):
+        return {
+            "ok": True,
+            "source": "styled_frame_fallback",
+            "thumbnail_path": out_jpg,
+            "variables": variables,
+            "prompt": prompt,
+            "error": last_error,
+        }
 
     return {
         "ok": False,
@@ -269,4 +395,5 @@ def generate_gemini_thumbnail(
         "thumbnail_path": out_jpg,
         "variables": variables,
         "prompt": prompt,
+        "error": last_error,
     }

@@ -280,16 +280,28 @@ def run_render_stage(
             logo_opacity=float(cfg.get("logo_opacity", 0.8)),
         )
 
-        # Save caption.txt, thumbnail.jpg, meta.json inside the job folder
+        # Save caption.txt, AI 9:16 thumbnail.jpg, meta.json inside the job folder
         try:
             cap_txt = str(job.get("caption") or "").strip()
             with open(os.path.join(video_folder, "caption.txt"), "w", encoding="utf-8") as cf:
                 cf.write(cap_txt)
             thumb_jpg = os.path.join(video_folder, "thumbnail.jpg")
-            subprocess.run([
-                reup_pipeline.get_ffmpeg_exe(), "-y", "-ss", "1.0", "-i", out_mp4,
-                "-vframes", "1", "-q:v", "2", thumb_jpg
-            ], capture_output=True, timeout=15)
+            thumb_meta = {}
+            try:
+                import thumbnail_ai
+                seg_texts = [str(s.get("vi") or s.get("text") or "").strip() for s in (enriched_segs or []) if str(s.get("vi") or s.get("text") or "").strip()]
+                story_summary = str(job.get("title") or "").strip() or cap_txt or " ".join(seg_texts[:4])
+                thumb_meta = thumbnail_ai.generate_gemini_thumbnail(
+                    story_summary,
+                    thumb_jpg,
+                    comments=seg_texts[:4],
+                    video_path=out_mp4,
+                )
+            except Exception:
+                subprocess.run([
+                    reup_pipeline.get_ffmpeg_exe(), "-y", "-ss", "1.0", "-i", out_mp4,
+                    "-vframes", "1", "-q:v", "2", thumb_jpg
+                ], capture_output=True, timeout=15)
             with open(os.path.join(video_folder, "meta.json"), "w", encoding="utf-8") as mf:
                 import json as _json
                 _json.dump({
@@ -299,6 +311,9 @@ def run_render_stage(
                     "duration_sec": round(float(dur_sec or 0.0), 2),
                     "video_file": "video.mp4",
                     "thumbnail_file": "thumbnail.jpg" if os.path.exists(thumb_jpg) else "",
+                    "thumbnail_source": thumb_meta.get("source", ""),
+                    "thumbnail_variables": thumb_meta.get("variables", {}),
+                    "thumbnail_prompt": thumb_meta.get("prompt", ""),
                     "caption_file": "caption.txt",
                     "created_at": str(job.get("created_at") or ""),
                 }, mf, ensure_ascii=False, indent=2)
