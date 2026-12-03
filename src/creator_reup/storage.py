@@ -1164,12 +1164,14 @@ class CreatorReupStore:
         platform: Optional[str] = None,
         creator_id: Optional[str] = None,
         request_id: Optional[str] = None,
+        crawl_id: Optional[str] = None,
         filter_status: Optional[str] = None,
         rights_status: Optional[str] = None,
         dedup_status: Optional[str] = None,
         search: Optional[str] = None,
         sort_by: str = "likes_desc",
         limit: int = 200,
+        offset: int = 0,
     ) -> List[Dict[str, Any]]:
         """Query stored creator videos with SQL filters and engagement/recency sorting."""
         clauses: List[str] = []
@@ -1179,12 +1181,15 @@ class CreatorReupStore:
             if plat:
                 clauses.append("source_platform = ?")
                 params.append(plat)
-        if creator_id:
+        if creator_id and creator_id != "all":
             clauses.append("creator_id = ?")
             params.append(str(creator_id).strip())
-        if request_id:
+        if request_id and request_id != "all":
             clauses.append("request_id = ?")
             params.append(str(request_id).strip())
+        if crawl_id and crawl_id != "all":
+            clauses.append("crawl_id = ?")
+            params.append(str(crawl_id).strip())
         if rights_status and rights_status != "all":
             clauses.append("rights_status = ?")
             params.append(rights_status)
@@ -1206,7 +1211,90 @@ class CreatorReupStore:
             sort_by=sort_by,
             filter_status=filter_status if filter_status and filter_status != "all" else None,
         )
-        return ordered[: max(1, min(int(limit), 500))]
+        start = max(0, int(offset or 0))
+        lim = max(1, min(int(limit or 200), 500))
+        return ordered[start : start + lim]
+
+    def query_videos_paged(
+        self,
+        *,
+        platform: Optional[str] = None,
+        creator_id: Optional[str] = None,
+        request_id: Optional[str] = None,
+        crawl_id: Optional[str] = None,
+        filter_status: Optional[str] = None,
+        rights_status: Optional[str] = None,
+        dedup_status: Optional[str] = None,
+        search: Optional[str] = None,
+        sort_by: str = "likes_desc",
+        page: int = 1,
+        page_size: int = 24,
+    ) -> Dict[str, Any]:
+        """Return paginated creator videos alongside total count for clean UI paging."""
+        all_items = self.query_videos(
+            platform=platform,
+            creator_id=creator_id,
+            request_id=request_id,
+            crawl_id=crawl_id,
+            filter_status=filter_status,
+            rights_status=rights_status,
+            dedup_status=dedup_status,
+            search=search,
+            sort_by=sort_by,
+            limit=500,
+            offset=0,
+        )
+        total = len(all_items)
+        ps = max(1, min(int(page_size or 24), 200))
+        total_pages = max(1, (total + ps - 1) // ps)
+        cur_page = max(1, min(int(page or 1), total_pages))
+        start = (cur_page - 1) * ps
+        return {
+            "videos": all_items[start : start + ps],
+            "total": total,
+            "page": cur_page,
+            "page_size": ps,
+            "total_pages": total_pages,
+        }
+
+    def list_facets(self) -> Dict[str, Any]:
+        """Return distinct crawl runs and creators for Warehouse filtering."""
+        with self._lock, self._connect() as conn:
+            run_rows = conn.execute(
+                """
+                SELECT
+                    COALESCE(NULLIF(crawl_id, ''), request_id, 'legacy') AS run_key,
+                    MAX(crawl_id) AS crawl_id,
+                    MAX(source_platform) AS platform,
+                    MAX(creator_name) AS creator_name,
+                    MAX(creator_id) AS creator_id,
+                    MAX(last_seen_at) AS latest_at,
+                    COUNT(*) AS video_count,
+                    SUM(CASE WHEN rights_status = 'approved_for_reup' THEN 1 ELSE 0 END) AS approved_count
+                FROM creator_videos
+                GROUP BY run_key
+                ORDER BY latest_at DESC
+                LIMIT 50
+                """
+            ).fetchall()
+            creator_rows = conn.execute(
+                """
+                SELECT
+                    creator_id,
+                    MAX(creator_name) AS creator_name,
+                    MAX(source_platform) AS platform,
+                    COUNT(*) AS video_count
+                FROM creator_videos
+                WHERE COALESCE(creator_id, '') != ''
+                GROUP BY creator_id
+                ORDER BY video_count DESC, creator_name ASC
+                LIMIT 100
+                """
+            ).fetchall()
+        return {
+            "crawl_runs": [dict(r) for r in run_rows],
+            "creators": [dict(r) for r in creator_rows],
+        }
 
     def update_video_rights(
         self,

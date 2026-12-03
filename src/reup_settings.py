@@ -30,6 +30,7 @@ DEFAULT_REUP_SETTINGS: Dict[str, Any] = {
     "ducking_db": -8.0,
     # 3. Che sub cũ & Đè sub mới
     "mask_old_sub": True,
+    "auto_detect_sub_box": True,
     "subtitle_cover_mode": "blur_band",  # blur_band | solid_box | none
     "mask_y_percent": 0.72,
     "mask_height_percent": 0.14,

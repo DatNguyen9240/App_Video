@@ -1164,9 +1164,10 @@ def synthesize_reup_tts(
     rate: str = "+15%",
     auto_fit_speed: bool = True,
     max_fit_speed: float = 1.6,
+    on_segment_done: Optional[Callable[[int, int, int, str, float], None]] = None,
 ) -> List[Dict]:
     """Tổng hợp giọng đọc (CapCut/VieNeu/Edge-TTS/OmniVoice) cho từng phân đoạn Reup và khớp thời lượng."""
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import ThreadPoolExecutor, as_completed
 
     tts_mod = __import__("03_tts")
     tts_dir = os.path.join(work_dir, "tts_segments")
@@ -1188,27 +1189,37 @@ def synthesize_reup_tts(
     v_low = (voice or "").strip().lower()
     use_parallel = v_low.startswith(("capcut:", "edge:", "vi-vn-")) or not v_low.startswith("vieneu:")
 
-    def _synth_one(item: Tuple[int, Dict, str, str, str]) -> Tuple[int, Dict, str, str, str]:
+    def _synth_one(item: Tuple[int, Dict, str, str, str]) -> Tuple[int, Dict, str, str, str, float]:
         default_tracker.check_cancelled()
         idx, seg, text, mp3_out, wav_out = item
+        t0 = time.monotonic()
         tts_mod.text_to_speech(text=text, output_path=mp3_out, voice=voice, rate=rate)
-        return idx, seg, text, mp3_out, wav_out
+        return idx, seg, text, mp3_out, wav_out, max(0.0, time.monotonic() - t0)
+
+    def _emit_tts_log(done_cnt: int, total: int, seg_idx: int, text: str, elapsed: float) -> None:
+        preview = (text[:48] + "…") if len(text) > 48 else text
+        pct = 48 + int((done_cnt / max(1, total)) * 16)
+        default_tracker.update_progress(pct, f"Đang tổng hợp giọng đọc ({done_cnt}/{total} câu)...")
+        default_tracker.log(f'🎙️ [TTS {done_cnt}/{total}] Xong câu #{seg_idx} ({elapsed:.1f}s): "{preview}"')
+        if on_segment_done:
+            try:
+                on_segment_done(done_cnt, total, seg_idx, text, elapsed)
+            except Exception:
+                pass
 
     if use_parallel and len(valid_items) > 1:
         max_w = min(3, len(valid_items))
         with ThreadPoolExecutor(max_workers=max_w) as ex:
             futures = [ex.submit(_synth_one, it) for it in valid_items]
             total = len(futures)
-            for done_cnt, fut in enumerate(futures, 1):
-                fut.result()
-                pct = 48 + int((done_cnt / max(1, total)) * 16)
-                default_tracker.update_progress(pct, f"Đang tổng hợp giọng đọc ({done_cnt}/{total} câu)...")
+            for done_cnt, fut in enumerate(as_completed(futures), 1):
+                seg_idx, _seg, text, _mp3, _wav, elapsed = fut.result()
+                _emit_tts_log(done_cnt, total, seg_idx, text, elapsed)
     else:
         total = len(valid_items)
         for done_cnt, it in enumerate(valid_items, 1):
-            _synth_one(it)
-            pct = 48 + int((done_cnt / max(1, total)) * 16)
-            default_tracker.update_progress(pct, f"Đang tổng hợp giọng đọc ({done_cnt}/{total} câu)...")
+            seg_idx, _seg, text, _mp3, _wav, elapsed = _synth_one(it)
+            _emit_tts_log(done_cnt, total, seg_idx, text, elapsed)
 
     cursor_ms = 0
     enriched = []
@@ -1897,6 +1908,19 @@ def run_reup_pipeline(
     default_tracker.finish_step("audio")
 
     default_tracker.start_step("composite", "FFmpeg đang dựng khung hình, che sub cũ, meme & burn phụ đề...", percent=80)
+    if mask_old_sub and cfg.get("auto_detect_sub_box", True) and str(cfg.get("subtitle_cover_mode", "blur_band")) != "none":
+        try:
+            from reup_studio.subtitle_detector import detect_subtitle_band
+            det = detect_subtitle_band(source_video, work_dir, duration_sec=dur_sec, ffmpeg_exe=get_ffmpeg_exe())
+            if det.get("detected") and det.get("mask_y_percent") is not None:
+                cfg["mask_y_percent"] = float(det["mask_y_percent"])
+                cfg["mask_height_percent"] = float(det["mask_height_percent"])
+                default_tracker.log(
+                    f"🎯 AI phát hiện vùng Sub cũ: Y={int(cfg['mask_y_percent']*100)}% "
+                    f"(cao {int(cfg['mask_height_percent']*100)}%, nguồn: {det.get('source')})"
+                )
+        except Exception as det_exc:
+            default_tracker.log(f"⚠️ AI nhận diện sub cũ bỏ qua ({det_exc}), dùng tọa độ cài đặt.")
     if not output_filename:
         output_filename = f"{job_slug}.mp4"
     out_mp4 = os.path.join(FINAL_DIR, output_filename)

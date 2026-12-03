@@ -95,6 +95,7 @@ def create_job(
         "duration_sec": 0.0,
         "segments": [],
         "meme_inserts": [],
+        "logs": [],
         "settings_snapshot": dict(settings_snapshot or {}),
         "output_filename": "",
         "video_path": "",
@@ -136,6 +137,35 @@ def update_job(
         except Exception:
             return None
         job.update(updates or {})
+        job["updated_at"] = _utc_now()
+        _atomic_write_json(path, job)
+        return job
+
+
+def append_log(
+    job_id: str,
+    line: str,
+    *,
+    message: Optional[str] = None,
+    progress: Optional[int] = None,
+    work_root: Optional[str | Path] = None,
+) -> Optional[Dict[str, Any]]:
+    """Append a timestamped log line to a Reup Studio job (keeps latest 80 lines)."""
+    path = _job_json_path(job_id, work_root)
+    with _store_lock:
+        if not path.exists():
+            return None
+        try:
+            job = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+        logs = list(job.get("logs") or [])
+        logs.append(str(line))
+        job["logs"] = logs[-80:]
+        if message is not None:
+            job["message"] = str(message)
+        if progress is not None:
+            job["progress"] = int(progress)
         job["updated_at"] = _utc_now()
         _atomic_write_json(path, job)
         return job

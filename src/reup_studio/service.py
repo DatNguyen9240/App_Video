@@ -66,6 +66,27 @@ def run_prepare_stage(
         preview_jpg = os.path.join(work_dir, "preview_frame.jpg")
         preview_path = _extract_preview_frame(reup_pipeline.get_ffmpeg_exe(), source_video, preview_jpg, dur_sec)
 
+        detected_band: Dict[str, Any] = {}
+        if cfg.get("mask_old_sub", True) and cfg.get("auto_detect_sub_box", True) and str(cfg.get("subtitle_cover_mode", "blur_band")) != "none":
+            try:
+                from .subtitle_detector import detect_subtitle_band
+                detected_band = detect_subtitle_band(
+                    source_video,
+                    work_dir,
+                    duration_sec=dur_sec,
+                    ffmpeg_exe=reup_pipeline.get_ffmpeg_exe(),
+                )
+                if detected_band.get("detected") and detected_band.get("mask_y_percent") is not None:
+                    cfg["mask_y_percent"] = float(detected_band["mask_y_percent"])
+                    cfg["mask_height_percent"] = float(detected_band["mask_height_percent"])
+                    job_store.append_log(
+                        job_id,
+                        f"🎯 AI phát hiện vùng Sub cũ: Y={int(cfg['mask_y_percent']*100)}% (cao {int(cfg['mask_height_percent']*100)}%, nguồn: {detected_band.get('source')})",
+                        work_root=work_root,
+                    )
+            except Exception:
+                detected_band = {}
+
         job_store.update_job(
             job_id,
             {
@@ -75,6 +96,8 @@ def run_prepare_stage(
                 "source_video": source_video,
                 "preview_frame": preview_path,
                 "duration_sec": dur_sec,
+                "settings_snapshot": cfg,
+                "detected_subtitle_band": detected_band,
             },
             work_root=work_root,
         )
@@ -174,6 +197,12 @@ def run_render_stage(
             },
             work_root=work_root,
         )
+        def _on_tts_sentence(done_cnt: int, total: int, seg_idx: int, text: str, elapsed: float) -> None:
+            preview = (text[:48] + "…") if len(text) > 48 else text
+            pct = 60 + int((done_cnt / max(1, total)) * 13)
+            msg = f'🎙️ [TTS {done_cnt}/{total}] Xong câu #{seg_idx} ({elapsed:.1f}s): "{preview}"'
+            job_store.append_log(job_id, msg, message=msg, progress=pct, work_root=work_root)
+
         enriched_segs = reup_pipeline.synthesize_reup_tts(
             segments_in,
             work_dir,
@@ -181,6 +210,7 @@ def run_render_stage(
             rate=str(cfg["rate"]),
             auto_fit_speed=bool(cfg.get("auto_fit_speed", True)),
             max_fit_speed=float(cfg.get("max_fit_speed", 1.6)),
+            on_segment_done=_on_tts_sentence,
         )
         if not enriched_segs:
             raise RuntimeError("Không có câu thoại hợp lệ để tạo TTS.")
