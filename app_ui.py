@@ -1651,6 +1651,7 @@ HTML_TEMPLATE = """
                   <label class="text-xs font-semibold text-slate-400 block mb-1">Cảm xúc:</label>
                   <select v-model="cmt.emotion" class="w-full glass-input rounded-xl px-3 py-1.5 text-xs bg-slate-800 text-indigo-300 font-medium">
                     <option value="funny">😂 Hài hước</option>
+                    <option value="sad">😢 Buồn / Khóc</option>
                     <option value="shocked">💥 Bẻ lái sốc</option>
                     <option value="awkward">💀 Cạn lời</option>
                     <option value="sarcastic">😏 Châm biếm</option>
@@ -7956,6 +7957,22 @@ HTML_TEMPLATE = """
             this.notify('🎬 Đã nạp chủ đề vào Studio! Bấm "Tạo Kịch Bản" hoặc "1-Click Tạo Video" ngay.', 'success');
           }
         },
+        _detectCommentEmotionAndMeme(text) {
+          const t = String(text || '').toLowerCase();
+          if (/[😭😢😿💔]/.test(t) || /khóc|buồn|tội nghiệp|thương/.test(t)) {
+            return { emotion: 'sad', sfx: 'sad_violin', meme_file: 'sad_violin.gif' };
+          }
+          if (/[💀🤡]/.test(t) || /cạn lời|chịu thua|vcl|vãi/.test(t)) {
+            return { emotion: 'deadpan', sfx: 'bruh', meme_file: 'bruh.gif' };
+          }
+          if (/[😱🤯⚡]/.test(t) || /sốc|bất ngờ|giật mình/.test(t)) {
+            return { emotion: 'shock', sfx: 'boom', meme_file: 'boom.gif' };
+          }
+          if (/[😏🙄]/.test(t) || /cà khịa|khôn|láo/.test(t)) {
+            return { emotion: 'sarcastic', sfx: 'side_eye', meme_file: 'side_eye.gif' };
+          }
+          return { emotion: 'funny', sfx: 'none', meme_file: '' };
+        },
         _prepareMarketItemPayload(item) {
           const isUnverified = item.data_quality === 'needs_verification' ||
             (item.extra_meta && item.extra_meta.affiliate_eligible === false) ||
@@ -8014,10 +8031,10 @@ HTML_TEMPLATE = """
               avatar_url: String(c.avatar_url || c.profile_pic_url || ''),
               avatar_path: '',
               likes: Number(c.likes_count || 0),
-              emotion: 'funny',
-              sfx: 'none',
+              emotion: this._detectCommentEmotionAndMeme(c.text).emotion,
+              sfx: this._detectCommentEmotionAndMeme(c.text).sfx,
               voice_id: voiceCmt,
-              meme_file: '',
+              meme_file: this._detectCommentEmotionAndMeme(c.text).meme_file,
               selected: idx < 6
             })).filter(c => c.content)
           };
