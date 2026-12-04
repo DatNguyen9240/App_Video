@@ -14,7 +14,7 @@ import os
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .cloudflare_client import CloudflareBridgeClient
 from .normalizer import is_archive_path

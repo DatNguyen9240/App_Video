@@ -4,6 +4,7 @@ import { AuthService } from './auth.service';
 import { DEFAULT_USER_ID } from '../common/constants';
 
 const PUBLIC_PATHS = new Set([
+  '/api/health',
   '/api/auth/login',
   '/api/auth/register',
 ]);
@@ -39,7 +40,8 @@ export class AuthMiddleware implements NestMiddleware {
     if (
       PUBLIC_PATHS.has(reqPath) ||
       /^\/api\/social-accounts\/[^/]+\/callback$/.test(reqPath) ||
-      reqPath.startsWith('/api/docs')
+      reqPath.startsWith('/api/docs') ||
+      reqPath.startsWith('/uploads/')
     ) {
       return next();
     }

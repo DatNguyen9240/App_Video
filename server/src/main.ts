@@ -11,6 +11,9 @@ async function bootstrap() {
   const logger = new Logger('Bootstrap');
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
 
+  // Trust reverse proxy headers (Railway / Cloudflare / Nginx)
+  app.set('trust proxy', 1);
+
   // Global API Prefix
   app.setGlobalPrefix('api');
 
@@ -33,6 +36,9 @@ async function bootstrap() {
 
   // Serve static files from local uploads folder if needed
   const uploadsDir = path.resolve(process.cwd(), 'uploads');
+  if (!fs.existsSync(uploadsDir)) {
+    fs.mkdirSync(uploadsDir, { recursive: true });
+  }
   app.useStaticAssets(uploadsDir, { prefix: '/uploads/' });
 
   const outputFinalDir = path.resolve(process.cwd(), '../output/final');
@@ -58,7 +64,9 @@ async function bootstrap() {
   SwaggerModule.setup('api/docs', app, document);
 
   const port = process.env.PORT || 3000;
-  const host = process.env.HOST || '127.0.0.1';
+  const host =
+    process.env.HOST ||
+    (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
   await app.listen(port, host);
   logger.log(`🚀 Social Auto Publishing Server running at: http://${host}:${port}/api`);
   logger.log(`📚 Swagger API Documentation available at: http://localhost:${port}/api/docs`);

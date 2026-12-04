@@ -11,6 +11,33 @@ import { PublishingModule } from './publishing/publishing.module';
 import { ContentModule } from './content/content.module';
 import { MediaModule } from './media/media.module';
 import { DashboardModule } from './dashboard/dashboard.module';
+import { HealthModule } from './health/health.module';
+
+function buildRedisConnection(config: ConfigService) {
+  const redisUrl = config.get<string>('REDIS_URL');
+  if (redisUrl) {
+    const parsed = new URL(redisUrl);
+    return {
+      host: parsed.hostname,
+      port: parsed.port ? Number(parsed.port) : 6379,
+      ...(parsed.username ? { username: decodeURIComponent(parsed.username) } : {}),
+      ...(parsed.password ? { password: decodeURIComponent(parsed.password) } : {}),
+      ...(parsed.protocol === 'rediss:' ? { tls: {} } : {}),
+    };
+  }
+
+  return {
+    host: config.get<string>('REDIS_HOST') || config.get<string>('REDISHOST') || 'localhost',
+    port: Number(config.get<string>('REDIS_PORT') || config.get<string>('REDISPORT') || 6379),
+    ...(config.get<string>('REDIS_USER') || config.get<string>('REDISUSER')
+      ? { username: config.get<string>('REDIS_USER') || config.get<string>('REDISUSER') }
+      : {}),
+    password:
+      config.get<string>('REDIS_PASSWORD') ||
+      config.get<string>('REDISPASSWORD') ||
+      'redis_secure_pass',
+  };
+}
 
 @Module({
   imports: [
@@ -21,11 +48,7 @@ import { DashboardModule } from './dashboard/dashboard.module';
     BullModule.forRootAsync({
       imports: [ConfigModule],
       useFactory: (config: ConfigService) => ({
-        connection: {
-          host: config.get<string>('REDIS_HOST', 'localhost'),
-          port: config.get<number>('REDIS_PORT', 6379),
-          password: config.get<string>('REDIS_PASSWORD', 'redis_secure_pass'),
-        },
+        connection: buildRedisConnection(config),
       }),
       inject: [ConfigService],
     }),
@@ -38,6 +61,7 @@ import { DashboardModule } from './dashboard/dashboard.module';
     ContentModule,
     MediaModule,
     DashboardModule,
+    HealthModule,
   ],
 })
 export class AppModule implements NestModule {

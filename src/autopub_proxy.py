@@ -42,6 +42,27 @@ def _forward_headers(include_content_type: bool = False) -> Dict[str, str]:
 def api_autopub_health():
     api_url = autopub_api_base()
     try:
+        r = requests.get(f"{api_url}/health", timeout=3.0)
+        if r.status_code == 200:
+            payload = r.json() if r.headers.get("Content-Type", "").startswith("application/json") else {}
+            return jsonify({
+                "success": True,
+                "online": True,
+                "db_ready": bool(payload.get("db_ready", True)),
+                "api_url": api_url,
+                **({"error": payload["db_error"]} if payload.get("db_error") else {}),
+            })
+        if r.status_code != 404:
+            return jsonify({
+                "success": True,
+                "online": True,
+                "db_ready": False,
+                "api_url": api_url,
+                "status_code": r.status_code,
+                "error": r.text[:240],
+            })
+
+        # Fallback for older AutoPub server builds without /api/health
         r = requests.get(
             f"{api_url}/dashboard/overview",
             headers=_forward_headers(),
