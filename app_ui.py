@@ -43,11 +43,20 @@ import pipeline_tracker as tracker
 
 import importlib.util
 
+_LOADED_MODS = {}
+
 def load_mod(name, fname):
+    if name in _LOADED_MODS:
+        return _LOADED_MODS[name]
+    if name in sys.modules:
+        _LOADED_MODS[name] = sys.modules[name]
+        return sys.modules[name]
     p = os.path.join(SRC_DIR, fname)
     s = importlib.util.spec_from_file_location(name, p)
     m = importlib.util.module_from_spec(s)
+    sys.modules[name] = m
     s.loader.exec_module(m)
+    _LOADED_MODS[name] = m
     return m
 
 content_mod  = load_mod("content", "01_content.py")

@@ -61,11 +61,21 @@ output/*
 data/
 
 
+# Node / Frontend dependencies & build outputs
+node_modules/
+**/node_modules/
+dist/
+build/
+.vite/
+remotion-studio/out/
+
+# Runtime avatar cache
+assets/avatars/cache_*.jpg
+
 # Scratch & Temporary test files
 scratch/
 test_*.mp3
-remotion-studio/node_modules/
-remotion-studio/out/
+.pytest_cache/
 
 # Python cache & virtual environment
 __pycache__/
