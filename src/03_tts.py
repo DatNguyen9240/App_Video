@@ -15,6 +15,7 @@ Chức năng:
 
 import os
 import re
+import json
 import time
 import shutil
 import threading
@@ -69,28 +70,84 @@ DEFAULT_VOICE, DEFAULT_RATE = get_configured_voice_and_rate()
 
 
 def clean_for_tts(text: str) -> str:
-    """Loại bỏ URL, emoji, ký tự đặc biệt/rác và chuẩn hóa teencode sang tiếng Việt đọc tự nhiên."""
+    """Loại bỏ URL, emoji, ký tự đặc biệt/rác và chuẩn hóa teencode/viết tắt sang tiếng Việt đọc tự nhiên."""
     cleaned = str(text or "")
     # Xóa URL để TTS không đọc từng chữ cái đường dẫn
     cleaned = re.sub(r"https?://\S+|www\.\S+", " ", cleaned)
-    # Xóa ký tự khối/hình học (như ▓, █, ░) và emoticon text (=))), :)), :v)
+    # Xóa ký tự khối/hình học (như ▓, █, ░) và emoticon text (=))), :)), :v, :3, ^^, -_-)
     cleaned = re.sub(r"[\u2500-\u25FF]+", " ", cleaned)
-    cleaned = re.sub(r"(?:=+\)+|:+\)+|:+\(+)", " ", cleaned)
+    cleaned = re.sub(r"(?:=+\)+|:+\)+|:+\(+|:\s*[vVpPdD3]+|\^\^|-_-)", " ", cleaned)
 
     cleaned = cleaned.replace("%", " phần trăm ").replace("&", " và ").replace("@", " a còng ")
+
+    # Chuẩn hóa giờ giấc, khoảng cách, tiền tệ trước khi tách từ
+    cleaned = re.sub(r"\b(\d{1,2})h\s*[-–~]\s*(\d{1,2})h\b", r"\1 giờ đến \2 giờ", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b(\d{1,2})h(\d{1,2})\b", r"\1 giờ \2", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b(\d{1,2})h\b", r"\1 giờ", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b(\d+)\s*[-–]\s*(\d+)m\b", r"\1 đến \2 mét", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b(\d+(?:[.,]\d+)?)\s*km\b", r"\1 ki lô mét", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b(\d+(?:[.,]\d+)?)\s*k\b", r"\1 nghìn", cleaned, flags=re.IGNORECASE)
+
+    # Cụm viết tắt nhiều từ phổ biến trên Threads / Gen Z
+    phrase_replacements = [
+        (r"(?<!\w)y\s+zậy(?!\w)", "y vậy"),
+        (r"(?<!\w)y\s+z(?!\w)", "y vậy"),
+        (r"(?<!\w)ng\s+ta(?!\w)", "người ta"),
+        (r"(?<!\w)sao\s+v(?!\w)", "sao vậy"),
+        (r"(?<!\w)như\s+v(?!\w)", "như vậy"),
+        (r"(?<!\w)v\s+luôn(?!\w)", "vậy luôn"),
+        (r"(?<!\w)v\s+à(?!\w)", "vậy à"),
+    ]
+    for pat, rep in phrase_replacements:
+        cleaned = re.sub(pat, rep, cleaned, flags=re.IGNORECASE)
+
     # Chuẩn hóa từ viết tắt & tiếng lóng phổ biến trên Threads
     word_replacements = {
         "ko": "không",
         "k": "không",
+        "kh": "không",
+        "hk": "không",
         "đc": "được",
         "dc": "được",
+        "t": "tao",
+        "m": "mày",
+        "đh": "đại học",
+        "zậy": "vậy",
+        "z": "vậy",
+        "r": "rồi",
+        "cx": "cũng",
+        "vs": "với",
+        "mn": "mọi người",
+        "mng": "mọi người",
+        "ngta": "người ta",
+        "ng": "người",
+        "ny": "người yêu",
+        "nyc": "người yêu cũ",
+        "nhma": "nhưng mà",
+        "nhg": "nhưng",
+        "đg": "đang",
+        "trc": "trước",
+        "ms": "mới",
+        "j": "gì",
+        "hqua": "hôm qua",
+        "hnay": "hôm nay",
+        "đt": "điện thoại",
+        "bth": "bình thường",
+        "nch": "nói chung",
+        "đr": "đúng rồi",
+        "tl": "trả lời",
         "cty": "công ty",
         "ckđ": "che khuyết điểm",
         "nv": "nhân viên",
+        "bv": "bệnh viện",
+        "csgt": "cảnh sát giao thông",
         "kpi": "ca pê i",
         "2end": "hàng si",
         "cmt": "bình luận",
         "ib": "nhắn tin",
+        "đhs": "không hiểu sao",
+        "vkl": "vãi",
+        "vl": "vãi",
     }
     for k, v in word_replacements.items():
         cleaned = re.sub(rf"(?<!\w){re.escape(k)}(?!\w)", v, cleaned, flags=re.IGNORECASE)
@@ -101,8 +158,6 @@ def clean_for_tts(text: str) -> str:
         "unisex": "thời trang",
         "Shop": "Người bán",
         "shop": "người bán",
-        "199k": "hai trăm nghìn",
-        "200k": "hai trăm nghìn",
         "cành": "nghìn",
         "áo lót": "áo hai dây",
         "quần lót": "đồ mặc trong",
@@ -811,17 +866,7 @@ def get_mp3_duration_ms(filepath: str) -> float:
     return 3000.0
 
 
-def prepare_script_for_tts_ai(items: list[dict]) -> dict[str, str]:
-    """Use Gemini Flash to rewrite Gen Z slang, puns, and time/number abbreviations into natural spoken Vietnamese.
-
-    `items` is a list of `{"key": str, "text": str}`.
-    Returns a dict mapping `key -> tts_ready_text`. Never mutates the display text.
-    """
-    out: dict[str, str] = {str(it["key"]): clean_for_tts(str(it.get("text") or "")) for it in items if it.get("key")}
-    non_empty = [it for it in items if _has_speakable_text(str(it.get("text") or ""))]
-    if not non_empty:
-        return out
-
+def _load_gemini_keys_for_tts() -> list[str]:
     keys: list[str] = []
     try:
         import db_store
@@ -831,48 +876,91 @@ def prepare_script_for_tts_ai(items: list[dict]) -> dict[str, str]:
     env_k = os.environ.get("GEMINI_API_KEY", "").strip()
     if env_k and env_k not in keys:
         keys.append(env_k)
+    if os.path.exists(ENV_PATH):
+        try:
+            with open(ENV_PATH, "r", encoding="utf-8") as f:
+                for line in f:
+                    s = line.strip()
+                    if s.startswith("GEMINI_API_KEY="):
+                        v = s.split("=", 1)[1].strip().strip('"').strip("'")
+                        if v and v not in keys:
+                            keys.append(v)
+        except Exception:
+            pass
+    return keys
+
+
+def prepare_script_for_tts_ai(items: list[dict], return_meta: bool = False):
+    """Use Gemini AI (with multi-model fallback) to rewrite Gen Z slang, abbreviations, typos, and puns into natural spoken Vietnamese.
+
+    `items` is a list of `{"key": str, "text": str}`.
+    Returns `dict[key, tts_text]` (or `(out, meta)` when `return_meta=True`). Never mutates display text.
+    """
+    out: dict[str, str] = {str(it["key"]): clean_for_tts(str(it.get("text") or "")) for it in items if it.get("key")}
+    meta: dict = {"engine": "rule_fallback", "model": "", "error": ""}
+    non_empty = [it for it in items if _has_speakable_text(str(it.get("text") or ""))]
+    if not non_empty:
+        return (out, meta) if return_meta else out
+
+    keys = _load_gemini_keys_for_tts()
     if not keys:
-        return out
+        meta["error"] = "Không tìm thấy GEMINI_API_KEY khả dụng; dùng bộ lọc Gen Z offline."
+        print(f"  ⚠️ [Pre-TTS AI]: {meta['error']}")
+        return (out, meta) if return_meta else out
 
     try:
         from google import genai
         from google.genai import types
-    except Exception:
-        return out
+    except Exception as exc:
+        meta["error"] = f"Thiếu google-genai ({exc}); dùng bộ lọc Gen Z offline."
+        print(f"  ⚠️ [Pre-TTS AI]: {meta['error']}")
+        return (out, meta) if return_meta else out
 
     payload_lines = [f'- key="{it["key"]}": {str(it.get("text") or "").strip()}' for it in non_empty]
     prompt = (
         "Bạn là chuyên gia chuẩn hóa ngữ âm Tiếng Việt cho hệ thống đọc Text-To-Speech (TTS).\n"
-        "Hãy chuyển đổi từng đoạn văn sau thành văn nói tiếng Việt tự nhiên để AI đọc KHÔNG bị vấp, KHÔNG đọc sai nghĩa:\n"
-        "1. Hiểu chơi chữ / teencode / đồng âm Gen Z theo đúng ngữ cảnh câu:\n"
-        "   - Ví dụ: 'sự tích cây tre trump đốt' -> 'sự tích cây tre trăm đốt' (vì 'trump' chơi chữ của 'trăm')\n"
-        "   - 'ko/k' -> 'không', 'đc/dc' -> 'được', 't' -> 'tao' hoặc 'tui' (theo ngữ cảnh), 'm' -> 'mày', 'ổng' -> 'ổng', 'bả' -> 'bả', 'ngta' -> 'người ta', 'j' -> 'gì'\n"
-        "2. Đọc tự nhiên giờ giấc, số đo, tiền tệ, viết tắt:\n"
-        "   - '12h-1h' -> 'mười hai giờ đến một giờ', '6-700m' -> 'sáu trăm đến bảy trăm mét', '1km' -> 'một ki lô mét', '500k' -> 'năm trăm nghìn'\n"
-        "3. Giữ nguyên ý nghĩa và giọng điệu tự nhiên, bỏ emoji/link/ký tự rác, giữ dấu câu (, .) để tạo nhịp ngắt tự nhiên.\n"
+        "Hãy chuyển đổi từng đoạn văn sau thành văn nói tiếng Việt tự nhiên, KHÔNG viết tắt để AI đọc trôi chảy và đúng nghĩa:\n"
+        "1. Giải nghĩa 100% từ viết tắt, teencode, tiếng lóng, chơi chữ đồng âm Gen Z theo đúng ngữ cảnh câu:\n"
+        "   - Ví dụ: 'sự tích cây tre trump đốt' -> 'sự tích cây tre trăm đốt'\n"
+        "   - 't' -> 'tao' hoặc 'tui' (theo ngữ cảnh), 'm' -> 'mày', 'đh' -> 'đại học', 'y z' / 'y zậy' -> 'y vậy', 'ko/k' -> 'không', 'đc/dc' -> 'được', 'cx' -> 'cũng', 'vs' -> 'với', 'r' -> 'rồi', 'mn/mng' -> 'mọi người', 'ngta' -> 'người ta', 'ny/nyc' -> 'người yêu / người yêu cũ', 'j' -> 'gì', 'bth' -> 'bình thường', 'đt' -> 'điện thoại'\n"
+        "2. Sửa lỗi gõ thiếu dấu / sai chính tả hiển nhiên theo ngữ cảnh (ví dụ: 'nói xấu từ đưa này tới đứa khác' -> 'nói xấu từ đứa này tới đứa khác').\n"
+        "3. Đọc tự nhiên giờ giấc, số đo, tiền tệ ('12h-1h' -> 'mười hai giờ đến một giờ', '6-700m' -> 'sáu trăm đến bảy trăm mét', '500k' -> 'năm trăm nghìn').\n"
+        "4. Giữ nguyên ý nghĩa, giọng điệu tự nhiên và dấu câu (, .) để tạo nhịp ngắt; bỏ emoji/link/ký tự cười (=))))).\n"
         'Trả về STRICT JSON object dạng {"<key>": "<văn bản chuẩn TTS>", ...}.\n\n'
         "Danh sách đoạn văn:\n" + "\n".join(payload_lines)
     )
 
-    for api_key in keys[:3]:
-        try:
-            client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
-            resp = client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=prompt,
-                config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.1),
-            )
-            parsed = json.loads((getattr(resp, "text", None) or "").strip())
-            if isinstance(parsed, dict):
-                for it in non_empty:
-                    k = str(it["key"])
-                    val = str(parsed.get(k) or "").strip()
-                    if val:
-                        out[k] = clean_for_tts(val)
-                return out
-        except Exception:
-            continue
-    return out
+    models_to_try = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+    last_err = ""
+    for model_name in models_to_try:
+        for api_key in keys[:3]:
+            try:
+                client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.1),
+                )
+                raw = (getattr(resp, "text", None) or "").strip()
+                if raw.startswith("```"):
+                    raw = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", raw).strip()
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    for it in non_empty:
+                        k = str(it["key"])
+                        val = str(parsed.get(k) or "").strip()
+                        if val:
+                            out[k] = clean_for_tts(val)
+                    meta = {"engine": "gemini_ai", "model": model_name, "error": ""}
+                    print(f"  🧠 [Pre-TTS AI]: Đã chuẩn hóa {len(non_empty)} đoạn văn nói tiếng Việt qua {model_name}.")
+                    return (out, meta) if return_meta else out
+            except Exception as exc:
+                last_err = str(exc)
+                continue
+
+    meta["error"] = f"Gemini Pre-TTS fallback ({last_err[:140]}); đã dùng bộ lọc Gen Z offline."
+    print(f"  ⚠️ [Pre-TTS AI]: {meta['error']}")
+    return (out, meta) if return_meta else out
 
 
 def generate_all_audio(
@@ -899,12 +987,30 @@ def generate_all_audio(
     }
 
     # Tiền xử lý ngữ âm Gen Z / chơi chữ bằng AI trước khi TTS (không làm thay đổi text hiển thị trên thẻ)
-    if progress_cb:
-        progress_cb("AI đang phân tích ngữ cảnh & chuẩn hóa ngữ âm Gen Z trước khi đọc...", 8)
-    tts_items = [{"key": "post", "text": getattr(post, "content", "")}]
+    tts_text_map: dict[str, str] = {}
+    need_ai_items: list[dict] = []
+    pre_post_tts = str(getattr(post, "tts_text", "") or "").strip()
+    if pre_post_tts:
+        tts_text_map["post"] = clean_for_tts(pre_post_tts)
+    else:
+        need_ai_items.append({"key": "post", "text": getattr(post, "content", "")})
+
     for i, cmt in enumerate(post.comments, 1):
-        tts_items.append({"key": f"comment_{i}", "text": getattr(cmt, "content", "")})
-    tts_text_map = prepare_script_for_tts_ai(tts_items)
+        pre_cmt_tts = str(getattr(cmt, "tts_text", "") or "").strip()
+        if pre_cmt_tts:
+            tts_text_map[f"comment_{i}"] = clean_for_tts(pre_cmt_tts)
+        else:
+            need_ai_items.append({"key": f"comment_{i}", "text": getattr(cmt, "content", "")})
+
+    if need_ai_items:
+        if progress_cb:
+            progress_cb(f"AI đang phân tích & chuẩn hóa ngữ âm Gen Z cho {len(need_ai_items)} câu...", 8)
+        ai_res, ai_meta = prepare_script_for_tts_ai(need_ai_items, return_meta=True)
+        tts_text_map.update(ai_res)
+        if progress_cb and ai_meta.get("engine") == "gemini_ai":
+            progress_cb(f"🧠 AI ({ai_meta.get('model')}) đã chuẩn hóa lời đọc không viết tắt.", 11)
+        elif progress_cb and ai_meta.get("error"):
+            progress_cb(f"⚠️ {ai_meta['error']}", 11)
 
     # 1. Diễn xuất bài đăng tác giả
     post_voice = getattr(post, "voice_id", "") or default_voice

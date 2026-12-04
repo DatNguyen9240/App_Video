@@ -97,55 +97,55 @@
     ],
     "roles": {
       "author": {
-        "voice": "nam_hai",
+        "voice": "capcut:BV075_streaming",
         "rate": "+0%",
         "pitch": "+0Hz",
         "style": "cheerful"
       },
       "commenter_1": {
-        "voice": "nu_cakhia",
+        "voice": "capcut:BV074_streaming",
         "rate": "+0%",
         "pitch": "+0Hz",
         "style": "sarcastic"
       },
       "commenter_2": {
-        "voice": "nam_tram_hai",
+        "voice": "capcut:multi_male_felipe_uranus_bigtts",
         "rate": "+0%",
         "pitch": "+0Hz",
         "style": "dramatic"
       },
       "commenter_3": {
-        "voice": "nu_nhinhanh",
+        "voice": "capcut:BV421_vivn_streaming",
         "rate": "+0%",
         "pitch": "+0Hz",
         "style": "cheerful"
       },
       "commenter_4": {
-        "voice": "nam_hai",
+        "voice": "capcut:BV075_streaming",
         "rate": "+0%",
         "pitch": "+0Hz",
         "style": "chat"
       },
       "commenter_5": {
-        "voice": "nu_cakhia",
+        "voice": "capcut:multi_female_richgirl_uranus_bigtts",
         "rate": "+0%",
         "pitch": "+0Hz",
         "style": "sarcastic"
       },
       "commenter_6": {
-        "voice": "nam_tram_hai",
+        "voice": "capcut:multi_male_felipe_uranus_bigtts",
         "rate": "+0%",
         "pitch": "+0Hz",
         "style": "dramatic"
       },
       "commenter_7": {
-        "voice": "nu_nhinhanh",
+        "voice": "capcut:multi_female_yangguangnv_uranus_bigtts",
         "rate": "+0%",
         "pitch": "+0Hz",
         "style": "cheerful"
       },
       "commenter_8": {
-        "voice": "nam_hai",
+        "voice": "capcut:BV562_streaming",
         "rate": "+0%",
         "pitch": "+0Hz",
         "style": "chat"
