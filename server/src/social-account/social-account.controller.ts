@@ -9,11 +9,13 @@ import {
   Res,
   Headers,
   HttpStatus,
+  Optional,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { Response } from 'express';
 import { ConfigService } from '@nestjs/config';
 import { SocialAccountService } from './social-account.service';
+import { GoogleDriveService } from '../storage/google-drive.service';
 import { DEFAULT_USER_ID } from '../common/constants';
 
 @ApiTags('Social Accounts')
@@ -22,6 +24,7 @@ export class SocialAccountController {
   constructor(
     private readonly socialAccountService: SocialAccountService,
     private readonly configService: ConfigService,
+    @Optional() private readonly googleDriveService?: GoogleDriveService,
   ) {}
 
   @Get()
@@ -89,13 +92,22 @@ export class SocialAccountController {
   }
 
   @Get('youtube/callback')
-  @ApiOperation({ summary: 'Google YouTube OAuth callback handler' })
+  @ApiOperation({ summary: 'Google YouTube & Google Drive OAuth callback handler' })
   async youtubeCallback(
     @Query('code') code: string,
     @Query('state') state: string,
     @Res() res: Response,
   ) {
     const frontendUrl = this.configService.get<string>('FRONTEND_URL', 'http://localhost:5000');
+    if (state && state.startsWith('gdrive_') && this.googleDriveService) {
+      try {
+        await this.googleDriveService.handleOAuthCallback(code, state);
+        return res.redirect(`${frontendUrl}/accounts?status=success&platform=google_drive`);
+      } catch (err: any) {
+        const errMsg = encodeURIComponent(err.message || 'Google Drive authorization failed');
+        return res.redirect(`${frontendUrl}/accounts?status=error&platform=google_drive&message=${errMsg}`);
+      }
+    }
     try {
       await this.socialAccountService.handleYouTubeCallback(code, state);
       return res.redirect(`${frontendUrl}/accounts?status=success&platform=youtube`);

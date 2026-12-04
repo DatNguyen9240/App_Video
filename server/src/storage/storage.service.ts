@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   S3Client,
@@ -9,8 +9,10 @@ import {
   CreateBucketCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import { GoogleDriveService } from './google-drive.service';
 
 export interface UploadResult {
   storageKey: string;
@@ -28,7 +30,10 @@ export class StorageService implements OnModuleInit {
   private isS3Available = false;
   private readonly localStorageDir: string;
 
-  constructor(private readonly configService: ConfigService) {
+  constructor(
+    private readonly configService: ConfigService,
+    @Optional() private readonly googleDriveService?: GoogleDriveService,
+  ) {
     this.bucket = this.configService.get<string>('S3_BUCKET_NAME', 'social-media-assets');
     const endpoint = this.configService.get<string>('S3_ENDPOINT', 'http://localhost:9000');
     const region = this.configService.get<string>('S3_REGION', 'us-east-1');
@@ -112,6 +117,14 @@ export class StorageService implements OnModuleInit {
    * Deletes a file from storage.
    */
   async deleteFile(storageKey: string): Promise<void> {
+    if (GoogleDriveService.isGdriveStorageKey(storageKey)) {
+      if (this.googleDriveService) {
+        const parsed = GoogleDriveService.parseStorageKey(storageKey);
+        await this.googleDriveService.deleteFile(parsed.fileId, parsed.userId);
+      }
+      return;
+    }
+
     if (this.isS3Available) {
       try {
         await this.s3Client.send(
@@ -157,6 +170,14 @@ export class StorageService implements OnModuleInit {
    * Gets absolute local path of a file if available, or downloads buffer.
    */
   async getFileBuffer(storageKey: string): Promise<Buffer> {
+    if (GoogleDriveService.isGdriveStorageKey(storageKey)) {
+      if (!this.googleDriveService) {
+        throw new Error('GoogleDriveService is not initialized.');
+      }
+      const parsed = GoogleDriveService.parseStorageKey(storageKey);
+      return this.googleDriveService.downloadFileBuffer(parsed.fileId, parsed.userId);
+    }
+
     const localFilePath = path.join(this.localStorageDir, storageKey);
     if (fs.existsSync(localFilePath)) {
       return fs.readFileSync(localFilePath);
@@ -182,7 +203,93 @@ export class StorageService implements OnModuleInit {
     throw new Error(`File '${storageKey}' not found in storage.`);
   }
 
+  private getPublicOrigin(): string {
+    const explicit = (this.configService.get<string>('PUBLIC_API_URL', '') || '').trim().replace(/\/+$/, '');
+    if (explicit) return explicit;
+    const railwayDomain = (this.configService.get<string>('RAILWAY_PUBLIC_DOMAIN', '') || '').trim();
+    if (railwayDomain) return `https://${railwayDomain}`;
+    return '';
+  }
+
+  private getSigningSecret(): string {
+    return (
+      this.configService.get<string>('JWT_SECRET', '') ||
+      'autopub_dev_jwt_secret_change_in_production'
+    );
+  }
+
+  signPublicMediaToken(storageKey: string, ttlSeconds: number = 86400): string {
+    const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
+    const payload = Buffer.from(JSON.stringify({ k: storageKey, exp }), 'utf8')
+      .toString('base64')
+      .replace(/=/g, '')
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_');
+    const sig = crypto
+      .createHmac('sha256', this.getSigningSecret())
+      .update(payload)
+      .digest('base64')
+      .replace(/=/g, '')
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_');
+    return `${payload}.${sig}`;
+  }
+
+  verifyPublicMediaToken(token: string): { storageKey: string } {
+    const parts = String(token || '').split('.');
+    if (parts.length !== 2) {
+      throw new Error('Invalid media token.');
+    }
+    const [payload, sig] = parts;
+    const expected = crypto
+      .createHmac('sha256', this.getSigningSecret())
+      .update(payload)
+      .digest('base64')
+      .replace(/=/g, '')
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_');
+    const sigBuf = Buffer.from(sig);
+    const expBuf = Buffer.from(expected);
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      throw new Error('Invalid media signature.');
+    }
+    const padded = payload.replace(/-/g, '+').replace(/_/g, '/');
+    const decoded = JSON.parse(
+      Buffer.from(padded + '='.repeat((4 - (padded.length % 4)) % 4), 'base64').toString('utf8'),
+    );
+    if (!decoded?.k || (decoded.exp && decoded.exp < Math.floor(Date.now() / 1000))) {
+      throw new Error('Media token expired.');
+    }
+    return { storageKey: decoded.k };
+  }
+
+  async getPublicMediaStream(storageKey: string, rangeHeader?: string) {
+    if (GoogleDriveService.isGdriveStorageKey(storageKey)) {
+      if (!this.googleDriveService) {
+        throw new Error('GoogleDriveService is not initialized.');
+      }
+      const parsed = GoogleDriveService.parseStorageKey(storageKey);
+      return this.googleDriveService.getFileStream(parsed.fileId, rangeHeader, parsed.userId);
+    }
+
+    const buf = await this.getFileBuffer(storageKey);
+    const { Readable } = await import('stream');
+    return {
+      stream: Readable.from(buf),
+      statusCode: 200,
+      contentType: 'application/octet-stream',
+      contentLength: String(buf.length),
+      contentRange: undefined,
+      acceptRanges: 'bytes',
+    };
+  }
+
   getPublicUrl(storageKey: string): string {
+    if (GoogleDriveService.isGdriveStorageKey(storageKey)) {
+      const token = this.signPublicMediaToken(storageKey);
+      const origin = this.getPublicOrigin();
+      return `${origin}/api/media/public/${token}`;
+    }
     return `${this.publicBaseUrl}/${storageKey}`;
   }
 }

@@ -3,9 +3,11 @@ import {
   BadRequestException,
   NotFoundException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
+import { GoogleDriveService } from '../storage/google-drive.service';
 import { v4 as uuidv4 } from 'uuid';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -28,6 +30,7 @@ export class MediaService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly storageService: StorageService,
+    @Optional() private readonly googleDriveService?: GoogleDriveService,
   ) {}
 
   async uploadMedia(
@@ -87,6 +90,7 @@ export class MediaService {
 
     const media = await this.prisma.media.create({
       data: {
+        userId,
         contentId: contentId || null,
         storageKey: uploadResult.storageKey,
         originalName: file.originalname,
@@ -104,6 +108,78 @@ export class MediaService {
     };
   }
 
+  async registerGdriveMedia(
+    userId: string,
+    dto: {
+      fileId: string;
+      fileName?: string;
+      mimeType?: string;
+      fileSize?: number;
+      duration?: number;
+      width?: number;
+      height?: number;
+      contentId?: string;
+    },
+  ) {
+    const fileId = String(dto?.fileId || '').trim();
+    if (!fileId) {
+      throw new BadRequestException('Google Drive fileId is required.');
+    }
+
+    let meta = {
+      id: fileId,
+      name: dto.fileName || 'video.mp4',
+      mimeType: dto.mimeType || 'video/mp4',
+      size: Number(dto.fileSize || 0),
+    };
+
+    if (this.googleDriveService) {
+      const driveMeta = await this.googleDriveService.getFileMetadata(fileId, userId);
+      meta = {
+        id: driveMeta.id,
+        name: dto.fileName || driveMeta.name,
+        mimeType: dto.mimeType || driveMeta.mimeType,
+        size: Number(dto.fileSize || driveMeta.size || 0),
+      };
+    }
+
+    const storageKey = GoogleDriveService.buildStorageKey(userId, meta.id);
+    const existing = await this.prisma.media.findFirst({
+      where: {
+        storageKey,
+        OR: [{ userId }, { content: { userId } }],
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    if (existing) {
+      return {
+        ...existing,
+        url: this.storageService.getPublicUrl(existing.storageKey),
+      };
+    }
+
+    const isVideo = meta.mimeType.startsWith('video/');
+    const media = await this.prisma.media.create({
+      data: {
+        userId,
+        contentId: dto.contentId || null,
+        storageKey,
+        originalName: meta.name,
+        mimeType: meta.mimeType,
+        fileSize: meta.size,
+        duration: dto.duration ?? (isVideo ? Math.max(5, Math.round(meta.size / (1024 * 500))) : null),
+        width: dto.width ?? (isVideo ? 1080 : 1200),
+        height: dto.height ?? (isVideo ? 1920 : 630),
+      },
+    });
+
+    return {
+      ...media,
+      url: this.storageService.getPublicUrl(media.storageKey),
+    };
+  }
+
   async getMediaList(userId: string, page: number = 1, limit: number = 20) {
     const pageVal = Number(page);
     const limitVal = Number(limit);
@@ -111,26 +187,25 @@ export class MediaService {
     const limitNum = (!isNaN(limitVal) && limitVal > 0) ? limitVal : 20;
     const skip = (pageNum - 1) * limitNum;
 
+    const ownerFilter = {
+      OR: [
+        { userId },
+        { storageKey: { startsWith: `media/${userId}/` } },
+        { storageKey: { startsWith: `gdrive:${userId}:` } },
+        { content: { userId } },
+      ],
+    };
+
     // List media belonging to content created by user or unassigned uploaded by user
     const [items, total] = await Promise.all([
       this.prisma.media.findMany({
-        where: {
-          OR: [
-            { storageKey: { startsWith: `media/${userId}/` } },
-            { content: { userId } },
-          ],
-        },
+        where: ownerFilter,
         orderBy: { createdAt: 'desc' },
         skip,
         take: limitNum,
       }),
       this.prisma.media.count({
-        where: {
-          OR: [
-            { storageKey: { startsWith: `media/${userId}/` } },
-            { content: { userId } },
-          ],
-        },
+        where: ownerFilter,
       }),
     ]);
 
@@ -153,7 +228,9 @@ export class MediaService {
       where: {
         id,
         OR: [
+          { userId },
           { storageKey: { startsWith: `media/${userId}/` } },
+          { storageKey: { startsWith: `gdrive:${userId}:` } },
           { content: { userId } },
         ],
       },

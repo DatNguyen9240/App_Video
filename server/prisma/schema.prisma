@@ -48,9 +48,10 @@ model User {
   createdAt    DateTime        @default(now())
   updatedAt    DateTime        @updatedAt
 
-  socialAccounts     SocialAccount[]
-  contents           Content[]
-  platformAppConfigs PlatformAppConfig[]
+  socialAccounts        SocialAccount[]
+  contents              Content[]
+  platformAppConfigs    PlatformAppConfig[]
+  googleDriveCredential GoogleDriveCredential?
 
   @@map("users")
 }
@@ -126,8 +127,9 @@ model Content {
 
 model Media {
   id           String   @id @default(uuid())
+  userId       String?
   contentId    String?
-  storageKey   String   // S3 / MinIO object key
+  storageKey   String   // S3 / MinIO object key or gdrive:<userId>:<fileId>
   originalName String
   mimeType     String
   fileSize     Int
@@ -140,7 +142,25 @@ model Media {
   content Content? @relation(fields: [contentId], references: [id], onDelete: SetNull)
 
   @@index([contentId])
+  @@index([userId])
   @@map("media")
+}
+
+model GoogleDriveCredential {
+  id                    String    @id @default(uuid())
+  userId                String    @unique
+  email                 String?
+  accessTokenEncrypted  String
+  refreshTokenEncrypted String?
+  tokenExpiresAt        DateTime?
+  folderId              String?
+  folderName            String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("google_drive_credentials")
 }
 
 model PublishingTask {

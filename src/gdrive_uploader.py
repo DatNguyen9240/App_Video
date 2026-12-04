@@ -1,0 +1,362 @@
+"""Google Drive Resumable MP4 Uploader & AutoPub Registration Bridge.
+
+Uploads rendered MP4 files directly from local `output/final/` to the user's
+Google Drive inventory folder using a short-lived OAuth access token issued by
+the Railway AutoPub backend, then registers `gdrive:<userId>:<fileId>` in
+Railway PostgreSQL without routing large video bytes through the Railway API.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+from typing import Any, Dict, Optional, Tuple
+
+import requests
+
+CHUNK_SIZE_BYTES = 4 * 1024 * 1024  # 4 MiB (multiple of 256 KiB required by Drive API)
+
+
+def resolve_safe_studio_mp4(final_dir: Path, file_name: str) -> Tuple[str, Path]:
+    if not isinstance(file_name, str):
+        raise ValueError("Invalid studio video fileName.")
+    safe_name = file_name.strip()
+    parts = safe_name.split("/")
+    bad = {"__proto__", "constructor", "prototype", ".", ".."}
+    if (
+        not safe_name
+        or safe_name != file_name
+        or len(safe_name) > 240
+        or "\x00" in safe_name
+        or "\\" in safe_name
+        or ".." in safe_name
+        or len(parts) > 2
+        or any((not p or p.lower() in bad or Path(p).stem.lower() in bad) for p in parts)
+        or not safe_name.lower().endswith(".mp4")
+    ):
+        raise ValueError("Invalid studio video fileName.")
+
+    base_resolved = final_dir.resolve()
+    target = (base_resolved / safe_name).resolve()
+    if base_resolved not in target.parents:
+        raise ValueError("Invalid studio video path.")
+    if not target.is_file():
+        raise FileNotFoundError(f"Video '{safe_name}' không tồn tại trong output/final.")
+    return safe_name, target
+
+
+def probe_video_metadata(file_path: Path) -> Dict[str, Any]:
+    file_size = file_path.stat().st_size
+    width = 1080
+    height = 1920
+    duration = max(5.0, round(file_size / (1024 * 500), 1))
+    try:
+        import imageio_ffmpeg
+
+        ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        ffprobe_exe = str(Path(ffmpeg_exe).with_name("ffprobe" + (".exe" if os.name == "nt" else "")))
+        if Path(ffprobe_exe).exists():
+            proc = subprocess.run(
+                [
+                    ffprobe_exe,
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=width,height:format=duration",
+                    "-of",
+                    "json",
+                    str(file_path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                info = json.loads(proc.stdout)
+                streams = info.get("streams") or []
+                if streams:
+                    width = int(streams[0].get("width") or width)
+                    height = int(streams[0].get("height") or height)
+                fmt_dur = (info.get("format") or {}).get("duration")
+                if fmt_dur:
+                    duration = round(float(fmt_dur), 2)
+    except Exception:
+        pass
+    return {"fileSize": file_size, "width": width, "height": height, "duration": duration}
+
+
+def resumable_upload_to_drive(
+    file_path: Path,
+    access_token: str,
+    folder_id: Optional[str] = None,
+    drive_name: Optional[str] = None,
+    mime_type: str = "video/mp4",
+    chunk_size: int = CHUNK_SIZE_BYTES,
+    session: Optional[requests.Session] = None,
+) -> Dict[str, Any]:
+    if not file_path.is_file():
+        raise FileNotFoundError(f"File not found: {file_path}")
+    total_size = file_path.stat().st_size
+    if total_size <= 0:
+        raise ValueError(f"Cannot upload empty file: {file_path}")
+
+    http = session or requests.Session()
+    metadata: Dict[str, Any] = {"name": drive_name or file_path.name}
+    if folder_id:
+        metadata["parents"] = [folder_id]
+
+    init_resp = http.post(
+        "https://www.googleapis.com/upload/drive/v3/files"
+        "?uploadType=resumable&fields=id,name,mimeType,size,md5Checksum&supportsAllDrives=true",
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json; charset=UTF-8",
+            "X-Upload-Content-Type": mime_type,
+            "X-Upload-Content-Length": str(total_size),
+        },
+        data=json.dumps(metadata),
+        timeout=30,
+    )
+    if init_resp.status_code not in (200, 201):
+        raise RuntimeError(f"Google Drive init upload failed ({init_resp.status_code}): {init_resp.text[:300]}")
+
+    upload_url = init_resp.headers.get("Location")
+    if not upload_url:
+        raise RuntimeError("Google Drive did not return resumable upload Location URL.")
+
+    offset = 0
+    with file_path.open("rb") as f:
+        while offset < total_size:
+            f.seek(offset)
+            chunk = f.read(chunk_size)
+            if not chunk:
+                break
+            end = offset + len(chunk) - 1
+            headers = {
+                "Content-Length": str(len(chunk)),
+                "Content-Range": f"bytes {offset}-{end}/{total_size}",
+                "Content-Type": mime_type,
+            }
+
+            resp = None
+            for attempt in range(3):
+                try:
+                    resp = http.put(upload_url, headers=headers, data=chunk, timeout=120)
+                    if resp.status_code in (200, 201, 308):
+                        break
+                    if resp.status_code < 500:
+                        break
+                except requests.RequestException:
+                    if attempt == 2:
+                        raise
+                time.sleep(1.5 * (attempt + 1))
+
+            if resp is None:
+                raise RuntimeError("Google Drive chunk upload produced no response.")
+
+            if resp.status_code in (200, 201):
+                return resp.json()
+
+            if resp.status_code == 308:
+                range_hdr = resp.headers.get("Range", "")
+                if "-" in range_hdr:
+                    try:
+                        acked_end = int(range_hdr.split("-", 1)[1])
+                        offset = acked_end + 1
+                        continue
+                    except ValueError:
+                        pass
+                offset = end + 1
+                continue
+
+            raise RuntimeError(f"Google Drive upload error ({resp.status_code}): {resp.text[:300]}")
+
+    raise RuntimeError("Google Drive upload ended unexpectedly before completion.")
+
+
+def load_published_registry(registry_path: Path) -> Dict[str, Any]:
+    if not registry_path.is_file():
+        return {}
+    try:
+        data = json.loads(registry_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_published_registry(registry_path: Path, data: Dict[str, Any]) -> None:
+    registry_path.parent.mkdir(parents=True, exist_ok=True)
+    registry_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def upload_studio_video_to_drive(
+    *,
+    file_name: str,
+    final_dir: Path,
+    registry_path: Path,
+    api_base: str,
+    auth_headers: Dict[str, str],
+    delete_local: bool = False,
+) -> Dict[str, Any]:
+    safe_name, file_path = resolve_safe_studio_mp4(final_dir, file_name)
+    meta = probe_video_metadata(file_path)
+
+    tok_resp = requests.get(
+        f"{api_base}/media/gdrive/upload-token",
+        headers=auth_headers,
+        timeout=20,
+    )
+    if tok_resp.status_code >= 400:
+        try:
+            err = tok_resp.json().get("message") or tok_resp.text[:240]
+        except Exception:
+            err = tok_resp.text[:240]
+        raise RuntimeError(f"Không lấy được token Google Drive từ AutoPub ({tok_resp.status_code}): {err}")
+
+    tok_data = tok_resp.json()
+    access_token = tok_data.get("accessToken") or tok_data.get("access_token")
+    folder_id = tok_data.get("folderId") or tok_data.get("folder_id")
+    if not access_token:
+        raise RuntimeError("AutoPub không trả về Google Drive accessToken.")
+
+    drive_display_name = safe_name.replace("/", "_")
+    drive_file = resumable_upload_to_drive(
+        file_path=file_path,
+        access_token=access_token,
+        folder_id=folder_id,
+        drive_name=drive_display_name,
+        mime_type="video/mp4",
+    )
+    file_id = drive_file.get("id")
+    if not file_id:
+        raise RuntimeError("Google Drive upload succeeded but returned no file ID.")
+
+    reg_resp = requests.post(
+        f"{api_base}/media/register-gdrive",
+        headers={**auth_headers, "Content-Type": "application/json"},
+        json={
+            "fileId": file_id,
+            "fileName": safe_name,
+            "mimeType": "video/mp4",
+            "fileSize": meta["fileSize"],
+            "duration": meta["duration"],
+            "width": meta["width"],
+            "height": meta["height"],
+        },
+        timeout=20,
+    )
+    if reg_resp.status_code >= 400:
+        try:
+            err = reg_resp.json().get("message") or reg_resp.text[:240]
+        except Exception:
+            err = reg_resp.text[:240]
+        raise RuntimeError(f"Không đăng ký được video Drive vào AutoPub ({reg_resp.status_code}): {err}")
+
+    media_obj = reg_resp.json()
+
+    registry = load_published_registry(registry_path)
+    prev = registry.get(safe_name) if isinstance(registry.get(safe_name), dict) else {}
+    registry[safe_name] = {
+        **prev,
+        "gdriveFileId": file_id,
+        "gdriveFolderId": folder_id,
+        "gdriveUrl": f"https://drive.google.com/file/d/{file_id}/view",
+        "mediaId": media_obj.get("id"),
+        "driveUploadedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+
+    deleted_local = False
+    if delete_local:
+        try:
+            file_path.unlink()
+            deleted_local = True
+            registry[safe_name]["localDeleted"] = True
+        except OSError:
+            pass
+
+    save_published_registry(registry_path, registry)
+    return {
+        **media_obj,
+        "driveFileId": file_id,
+        "driveUrl": f"https://drive.google.com/file/d/{file_id}/view",
+        "deletedLocal": deleted_local,
+    }
+
+
+def _drive_prefs_path(final_dir: Path) -> Path:
+    return final_dir.parent / ".drive_prefs.json"
+
+
+def save_drive_prefs(final_dir: Path, prefs: Dict[str, Any]) -> Dict[str, Any]:
+    path = _drive_prefs_path(final_dir)
+    current = load_drive_prefs(final_dir)
+    merged = {
+        "auto_upload": bool(prefs.get("auto_upload", current.get("auto_upload", False))),
+        "delete_local": bool(prefs.get("delete_local", current.get("delete_local", False))),
+        "token": str(prefs.get("token", current.get("token", "")) or "").strip(),
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {
+        "auto_upload": merged["auto_upload"],
+        "delete_local": merged["delete_local"],
+        "has_token": bool(merged["token"]),
+    }
+
+
+def load_drive_prefs(final_dir: Path) -> Dict[str, Any]:
+    path = _drive_prefs_path(final_dir)
+    if not path.is_file():
+        return {"auto_upload": False, "delete_local": False, "token": ""}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {
+                "auto_upload": bool(data.get("auto_upload", False)),
+                "delete_local": bool(data.get("delete_local", False)),
+                "token": str(data.get("token", "") or "").strip(),
+            }
+    except Exception:
+        pass
+    return {"auto_upload": False, "delete_local": False, "token": ""}
+
+
+def maybe_auto_upload_rendered_video(
+    *,
+    final_dir: Path,
+    file_name: Optional[str],
+    api_base: str,
+    log_fn=None,
+) -> Optional[Dict[str, Any]]:
+    if not file_name:
+        return None
+    prefs = load_drive_prefs(final_dir)
+    if not prefs.get("auto_upload"):
+        return None
+    headers: Dict[str, str] = {"x-user-id": "demo-user-id-00000000-0000-0000"}
+    if prefs.get("token"):
+        headers["Authorization"] = f"Bearer {prefs['token']}"
+    try:
+        if log_fn:
+            log_fn(f"☁️ Đang tự động đẩy {file_name} lên Google Drive...")
+        res = upload_studio_video_to_drive(
+            file_name=file_name,
+            final_dir=final_dir,
+            registry_path=final_dir.parent / "published_registry.json",
+            api_base=api_base,
+            auth_headers=headers,
+            delete_local=bool(prefs.get("delete_local")),
+        )
+        if log_fn:
+            suffix = " (đã xóa bản local)" if res.get("deletedLocal") else ""
+            log_fn(f"☁️ Đã lưu lên Google Drive thành công: {res.get('driveFileId')}{suffix}")
+        return res
+    except Exception as exc:
+        if log_fn:
+            log_fn(f"⚠️ Chưa tự đẩy lên Google Drive được: {exc}", level="WARN")
+        return None

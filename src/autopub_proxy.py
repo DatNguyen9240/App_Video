@@ -159,6 +159,195 @@ def api_autopub_proxy(subpath: str):
         }), 503
 
 
+@autopub_bp.route("/api/autopub/local-studio-videos", methods=["GET"])
+def api_autopub_local_studio_videos():
+    from gdrive_uploader import load_published_registry
+
+    final_dir = Path(current_app.config.get("FINAL_DIR") or (_BASE_DIR / "output" / "final"))
+    registry_path = final_dir.parent / "published_registry.json"
+    local_registry = load_published_registry(registry_path)
+
+    if not final_dir.exists():
+        return jsonify([])
+
+    discovered = []
+    for entry in final_dir.iterdir():
+        if entry.is_file() and entry.name.lower().endswith(".mp4") and not entry.name.startswith("_"):
+            base = entry.name[:-4]
+            discovered.append({
+                "fileName": entry.name,
+                "fullPath": entry,
+                "captionFile": final_dir / f"{base}_caption.txt",
+                "thumbFile": final_dir / f"{base}_thumbnail.jpg",
+                "relThumb": f"{base}_thumbnail.jpg",
+            })
+        elif entry.is_dir():
+            sub_vid = entry / "video.mp4"
+            if sub_vid.is_file():
+                discovered.append({
+                    "fileName": f"{entry.name}/video.mp4",
+                    "fullPath": sub_vid,
+                    "captionFile": entry / "caption.txt",
+                    "thumbFile": entry / "thumbnail.jpg",
+                    "relThumb": f"{entry.name}/thumbnail.jpg",
+                })
+
+    # Optional cross-reference with Railway media library
+    remote_by_name: Dict[str, dict] = {}
+    try:
+        r = requests.get(
+            f"{autopub_api_base()}/media?limit=100",
+            headers=_forward_headers(),
+            timeout=3.0,
+        )
+        if r.status_code == 200:
+            items = (r.json() or {}).get("data") or []
+            for m in items:
+                oname = m.get("originalName")
+                if oname and oname not in remote_by_name:
+                    remote_by_name[oname] = m
+    except Exception:
+        pass
+
+    result = []
+    for item in discovered:
+        fname = item["fileName"]
+        stat = item["fullPath"].stat()
+        caption = ""
+        if item["captionFile"].is_file():
+            try:
+                caption = item["captionFile"].read_text(encoding="utf-8", errors="ignore").strip()
+            except OSError:
+                pass
+        reg = local_registry.get(fname) if isinstance(local_registry.get(fname), dict) else {}
+        remote_m = remote_by_name.get(fname) or {}
+        gdrive_file_id = reg.get("gdriveFileId") or (
+            remote_m.get("storageKey", "").split(":")[-1]
+            if str(remote_m.get("storageKey", "")).startswith("gdrive:")
+            else None
+        )
+        result.append({
+            "fileName": fname,
+            "fileSize": stat.st_size,
+            "createdAt": stat.st_mtime,
+            "videoUrl": f"/output-final/{fname}",
+            "thumbnailUrl": f"/output-final/{item['relThumb']}" if item["thumbFile"].is_file() else None,
+            "caption": caption,
+            "isPublished": bool(reg.get("isPublished")),
+            "isScheduled": False,
+            "publishedAt": reg.get("publishedAt"),
+            "publishedPlatforms": reg.get("platforms") or [],
+            "publishedAccounts": [],
+            "postUrls": [],
+            "gdriveFileId": gdrive_file_id,
+            "driveUploaded": bool(gdrive_file_id),
+            "mediaId": reg.get("mediaId") or remote_m.get("id"),
+        })
+
+    result.sort(key=lambda x: x["createdAt"], reverse=True)
+    return jsonify(result)
+
+
+@autopub_bp.route("/api/autopub/studio-videos/upload-drive", methods=["POST"])
+def api_autopub_upload_studio_video_drive():
+    from gdrive_uploader import upload_studio_video_to_drive
+
+    body = request.get_json(silent=True) or {}
+    file_name = body.get("fileName") or ""
+    delete_local = bool(body.get("deleteLocal", False))
+    final_dir = Path(current_app.config.get("FINAL_DIR") or (_BASE_DIR / "output" / "final"))
+    registry_path = final_dir.parent / "published_registry.json"
+
+    try:
+        res = upload_studio_video_to_drive(
+            file_name=file_name,
+            final_dir=final_dir,
+            registry_path=registry_path,
+            api_base=autopub_api_base(),
+            auth_headers=_forward_headers(),
+            delete_local=delete_local,
+        )
+        return jsonify(res)
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
+    except FileNotFoundError as exc:
+        return jsonify({"message": str(exc)}), 404
+    except Exception as exc:
+        return jsonify({"message": str(exc)}), 502
+
+
+@autopub_bp.route("/api/autopub/studio-videos/upload-direct", methods=["POST"])
+def api_autopub_upload_studio_video_direct():
+    from gdrive_uploader import resolve_safe_studio_mp4
+
+    body = request.get_json(silent=True) or {}
+    file_name = body.get("fileName") or ""
+    final_dir = Path(current_app.config.get("FINAL_DIR") or (_BASE_DIR / "output" / "final"))
+    try:
+        safe_name, file_path = resolve_safe_studio_mp4(final_dir, file_name)
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
+    except FileNotFoundError as exc:
+        return jsonify({"message": str(exc)}), 404
+
+    try:
+        with file_path.open("rb") as f:
+            resp = requests.post(
+                f"{autopub_api_base()}/media/upload",
+                headers=_forward_headers(include_content_type=False),
+                files={"file": (safe_name.replace("/", "_"), f, "video/mp4")},
+                timeout=180.0,
+            )
+        ct = resp.headers.get("Content-Type", "application/json; charset=utf-8")
+        return Response(resp.content, status=resp.status_code, content_type=ct)
+    except requests.RequestException as exc:
+        return jsonify({"message": f"Không upload được lên AutoPub server: {exc}"}), 502
+
+
+@autopub_bp.route("/api/autopub/studio-videos/toggle-published", methods=["POST"])
+def api_autopub_toggle_studio_published():
+    from gdrive_uploader import load_published_registry, resolve_safe_studio_mp4, save_published_registry
+
+    body = request.get_json(silent=True) or {}
+    file_name = body.get("fileName") or ""
+    is_published = bool(body.get("isPublished"))
+    final_dir = Path(current_app.config.get("FINAL_DIR") or (_BASE_DIR / "output" / "final"))
+    registry_path = final_dir.parent / "published_registry.json"
+    try:
+        safe_name, _ = resolve_safe_studio_mp4(final_dir, file_name)
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
+    except FileNotFoundError as exc:
+        return jsonify({"message": str(exc)}), 404
+
+    reg = load_published_registry(registry_path)
+    prev = reg.get(safe_name) if isinstance(reg.get(safe_name), dict) else {}
+    reg[safe_name] = {
+        **prev,
+        "isPublished": is_published,
+        "publishedAt": prev.get("publishedAt") if is_published else None,
+    }
+    save_published_registry(registry_path, reg)
+    return jsonify({"success": True, "fileName": safe_name, "isPublished": is_published})
+
+
+@autopub_bp.route("/api/autopub/local-drive-prefs", methods=["GET", "POST"])
+def api_autopub_local_drive_prefs():
+    from gdrive_uploader import load_drive_prefs, save_drive_prefs
+
+    final_dir = Path(current_app.config.get("FINAL_DIR") or (_BASE_DIR / "output" / "final"))
+    if request.method == "GET":
+        p = load_drive_prefs(final_dir)
+        return jsonify({
+            "auto_upload": p["auto_upload"],
+            "delete_local": p["delete_local"],
+            "has_token": bool(p["token"]),
+        })
+    body = request.get_json(silent=True) or {}
+    saved = save_drive_prefs(final_dir, body)
+    return jsonify({"success": True, **saved})
+
+
 @autopub_bp.route("/uploads/<path:subpath>", methods=["GET"])
 def proxy_autopub_uploads(subpath: str):
     origin = autopub_origin()

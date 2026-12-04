@@ -40,6 +40,7 @@ export class AuthMiddleware implements NestMiddleware {
     if (
       PUBLIC_PATHS.has(reqPath) ||
       /^\/api\/social-accounts\/[^/]+\/callback$/.test(reqPath) ||
+      reqPath.startsWith('/api/media/public/') ||
       reqPath.startsWith('/api/docs') ||
       reqPath.startsWith('/uploads/')
     ) {

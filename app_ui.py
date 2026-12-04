@@ -367,6 +367,29 @@ app.config["FINAL_DIR"] = FINAL_DIR
 from autopub_proxy import autopub_bp, autopub_api_base as _autopub_api_base, DEFAULT_USER_ID as _AUTOPUB_DEFAULT_USER_ID
 app.register_blueprint(autopub_bp)
 
+
+def _auto_push_rendered_to_drive(output_path_or_name):
+    if not output_path_or_name:
+        return
+    try:
+        from pathlib import Path as _Path
+        from gdrive_uploader import maybe_auto_upload_rendered_video
+
+        p = _Path(str(output_path_or_name))
+        final_root = _Path(FINAL_DIR).resolve()
+        if p.is_absolute():
+            rel = p.resolve().relative_to(final_root).as_posix()
+        else:
+            rel = str(output_path_or_name).replace("\\", "/")
+        maybe_auto_upload_rendered_video(
+            final_dir=final_root,
+            file_name=rel,
+            api_base=_autopub_api_base(),
+            log_fn=tracker.log,
+        )
+    except Exception:
+        pass
+
 HTML_TEMPLATE = """
 <!DOCTYPE html>
 <html lang="vi" class="dark">
@@ -957,7 +980,21 @@ HTML_TEMPLATE = """
               </strong>
               • Workspace:
               <strong>{{ autopub.user ? (autopub.user.name || autopub.user.email) : 'Demo Workspace' }}</strong>
+              • Google Drive:
+              <strong :class="autopub.gdriveStatus?.connected ? 'text-emerald-500' : 'text-amber-500'">
+                {{ autopub.gdriveStatus?.connected ? ('☁️ ' + (autopub.gdriveStatus.email || 'Đã kết nối')) : '☁️ Chưa kết nối' }}
+              </strong>
             </p>
+            <div class="flex flex-wrap items-center gap-4 mt-1.5 text-[11px]">
+              <label class="flex items-center gap-1.5 cursor-pointer">
+                <input type="checkbox" v-model="autopub.autoUploadDrive" @change="apSaveLocalDrivePrefs()">
+                <span>Tự động đẩy lên Google Drive sau khi render xong</span>
+              </label>
+              <label class="flex items-center gap-1.5 cursor-pointer">
+                <input type="checkbox" v-model="autopub.deleteLocalAfterDrive" @change="apSaveLocalDrivePrefs()">
+                <span>Xóa MP4 local sau khi đẩy lên Drive</span>
+              </label>
+            </div>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <button type="button" @click="loadAutopubAll()" class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">
@@ -966,6 +1003,16 @@ HTML_TEMPLATE = """
             <a :href="(autopub.apiUrl || 'http://127.0.0.1:3000/api') + '/docs'" target="_blank" rel="noreferrer" class="px-3 py-1.5 rounded-lg border font-semibold">
               <i class="fa-solid fa-book mr-1"></i>Swagger API ↗
             </a>
+            <button v-if="!autopub.gdriveStatus?.connected" type="button" @click="apConnectGdrive()"
+              :disabled="autopub.gdriveStatus?.loading"
+              class="px-3 py-1.5 rounded-lg border border-emerald-500/40 text-emerald-500 font-semibold cursor-pointer">
+              <i class="fa-brands fa-google-drive mr-1"></i>{{ autopub.gdriveStatus?.loading ? 'Đang mở...' : 'Kết nối Drive' }}
+            </button>
+            <button v-else type="button" @click="apDisconnectGdrive()"
+              title="Ngắt kết nối Google Drive"
+              class="px-3 py-1.5 rounded-lg border border-emerald-500/40 text-emerald-500 font-semibold cursor-pointer">
+              <i class="fa-brands fa-google-drive mr-1"></i>Drive OK
+            </button>
             <button v-if="!autopub.user" type="button" @click="openAutopubAuthModal('login')" class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">
               <i class="fa-solid fa-right-to-bracket mr-1"></i>Đăng nhập
             </button>
@@ -1430,10 +1477,14 @@ HTML_TEMPLATE = """
       <section v-if="autopub.subtab === 'media'" class="datta-card p-5 space-y-4 text-xs">
         <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-500/20 pb-3">
           <div>
-            <h3 class="text-sm font-bold">Thư Viện Media MinIO / S3 ({{ (autopub.mediaItems || []).length }})</h3>
-            <p class="opacity-70">Lưu trữ, xem trước và tái sử dụng video/ảnh trong MinIO.</p>
+            <h3 class="text-sm font-bold">Thư Viện Media ({{ (autopub.mediaItems || []).length }})</h3>
+            <p class="opacity-70">Lưu trữ video trên Google Drive / Storage và tái sử dụng khi đăng bài.</p>
           </div>
           <div class="flex flex-wrap gap-2">
+            <button v-if="!autopub.gdriveStatus?.connected" type="button" @click="apConnectGdrive()"
+              class="px-3 py-1.5 rounded-lg border border-emerald-500/40 text-emerald-500 font-semibold cursor-pointer">
+              ☁️ Kết nối Google Drive
+            </button>
             <button type="button" @click="autopub.studioModalContext = 'media'; autopub.studioModalOpen = true; loadAutopubStudioVideos(false);"
               class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">
               🎬 Đồng bộ từ Studio ({{ apStudioCounts.total }} video)
@@ -1739,9 +1790,14 @@ HTML_TEMPLATE = """
                   <span class="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-white text-[10px]">{{ ((sv.fileSize || 0) / 1024 / 1024).toFixed(1) }} MB</span>
                 </div>
                 <div class="flex items-center justify-between gap-2">
-                  <span :class="['px-2 py-0.5 rounded-full text-[10px] font-bold', sv.isPublished ? 'bg-emerald-500/15 text-emerald-500' : 'bg-amber-500/15 text-amber-500']">
-                    {{ sv.isPublished ? 'Đã đăng' : 'Chưa đăng' }}
-                  </span>
+                  <div class="flex items-center gap-1.5">
+                    <span :class="['px-2 py-0.5 rounded-full text-[10px] font-bold', sv.isPublished ? 'bg-emerald-500/15 text-emerald-500' : 'bg-amber-500/15 text-amber-500']">
+                      {{ sv.isPublished ? 'Đã đăng' : 'Chưa đăng' }}
+                    </span>
+                    <span v-if="sv.driveUploaded" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/15 text-sky-400">
+                      ☁️ Drive
+                    </span>
+                  </div>
                   <button type="button" @click="apToggleStudioPublished(sv)" class="text-[11px] text-indigo-500 hover:underline cursor-pointer">
                     {{ sv.isPublished ? 'Đổi sang Chưa đăng' : 'Đánh dấu Đã đăng' }}
                   </button>
@@ -1753,7 +1809,7 @@ HTML_TEMPLATE = """
                 @click="autopub.studioModalContext === 'media' ? apImportStudioVideoToLibrary(sv) : apSelectStudioVideo(sv)"
                 :disabled="autopub.createForm.importingFileName === sv.fileName"
                 class="w-full py-2 rounded-lg datta-btn-purple font-bold cursor-pointer">
-                {{ autopub.createForm.importingFileName === sv.fileName ? '⏳ Đang nạp...' : (autopub.studioModalContext === 'media' ? 'Nạp vào Thư viện Media' : 'Chọn video & Điền nội dung tự động') }}
+                {{ autopub.createForm.importingFileName === sv.fileName ? '⏳ Đang đẩy lên cloud...' : (autopub.studioModalContext === 'media' ? (autopub.gdriveStatus?.connected ? '☁️ Đẩy lên Google Drive' : 'Nạp vào Thư viện Media') : 'Chọn video & Đẩy lên Cloud') }}
               </button>
             </div>
           </div>
@@ -6601,89 +6657,6 @@ HTML_TEMPLATE = """
             original_volume: 0.0,
             tts_volume: 1.0,
             bgm_volume: 0.30,
-            auto_detect_sub_box: true,
-            subtitle_cover_mode: 'blur_band',
-            mask_y_percent: 0.72,
-            mask_height_percent: 0.14,
-            mask_bg_opacity: 0.75,
-            subtitles_enabled: true,
-            subtitle_y_percent: 0.76,
-            subtitle_font_size: 58,
-            enable_meme_inserts: false,
-            meme_mode: 'auto',
-            meme_volume: 0.85,
-            meme_position: 'bottom_center',
-            manual_memes: [],
-            zoom_percent: 102,
-            enable_voice_cta: false
-          },
-          creatorCrawler: {
-            summary: {
-              total_videos: 0,
-              passed_count: 0,
-              needs_verification_count: 0,
-              filtered_out_count: 0,
-              approved_rights_count: 0,
-              duplicate_count: 0,
-              pending_requests: 0,
-              last_sync_at: null,
-              last_sync_status: 'idle'
-            },
-            form: {
-              platform: 'auto',
-              profileUrl: '',
-              requestedCount: 20,
-              driveFolderId: '',
-              cookiesText: ''
-            },
-            isRunningCookieCrawl: false,
-            filters: {
-              douyin: { min_likes: 5000, old_video_exception_min_likes: 50000 },
-              bilibili: { min_views: 50000, min_likes: 5000, old_video_exception_min_views: 1000000, old_video_exception_min_likes: 50000 },
-              common: { max_duration_seconds: 300, max_age_days: 365 }
-            },
-            query: {
-              platform: 'all',
-              crawlId: 'all',
-              creatorId: '',
-              filterStatus: 'all',
-              rightsStatus: 'all',
-              sortBy: 'likes_desc',
-              search: '',
-              page: 1,
-              pageSize: 24
-            },
-            facets: { crawl_runs: [], creators: [] },
-            pagination: { total: 0, page: 1, total_pages: 1 },
-            showFiltersConfig: false,
-            showManualImport: false,
-            isCreatingRequest: false,
-            isSyncing: false,
-            isImporting: false,
-            activePrompt: null,
-            museWebUrl: 'https://muse.ai/',
-            manualJsonText: '',
-            manualFileName: 'manual_import.json',
-            manualImportRequestId: '',
-            requests: [],
-            profiles: [],
-            videos: [],
-            driveSyncBlocker: 'Endpoint Market (/api/app/market/files) chỉ đọc 01_Market_Data; file Creator ngoài 01_Market_Data vui lòng dùng Import JSON thủ công.',
-            jobs: [],
-            selectedKeys: [],
-            syncPollTimer: null
-          },
-          commentCountInput: 'auto',
-          authorVoiceInput: 'capcut:BV075_streaming',
-          previewingVoiceKey: '',
-          voicePreviewAudio: null,
-          isGeneratingScript: false,
-          isCrawlingTrending: false,
-          previewMode: 'cards',
-          cardTimestamp: Date.now(),
-          showAvatarModal: false,
-          avatarTarget: { type: 'author', index: 0 },
-          avatarGallery: [
             { id: "female_office_1.jpg", label: "Chị Trưởng Phòng", sub: "Nữ Công Sở #1", category: "cong_so", url: "/api/avatar_file/female_office_1.jpg" },
             { id: "female_office_2.jpg", label: "Nữ Văn Phòng", sub: "Nữ Công Sở #2", category: "cong_so", url: "/api/avatar_file/female_office_2.jpg" },
             { id: "female_office_3.jpg", label: "Nữ Chuyên Viên", sub: "Nữ Công Sở #3", category: "cong_so", url: "/api/avatar_file/female_office_3.jpg" },
@@ -10730,6 +10703,7 @@ def api_create_video_one_click():
                     tracker=tracker,
                     motion_style=sets.get("motion_style", "tiktok_split"),
                 )
+                _auto_push_rendered_to_drive(out_name)
                 return
 
             # Tự động kết nối video và ảnh tư liệu thực tế nếu là True Story Trojan T-Shirt
@@ -10756,7 +10730,7 @@ def api_create_video_one_click():
             tracker.finish_step("cards")
 
             # BƯỚC 3 -> 6: CHẠY TIẾP ĐỂ DỰNG VIDEO THÀNH PHẨM (TTS, AUDIO, COMPOSITE, EXPORT)
-            pipeline_mod.run_pipeline(
+            out_path = pipeline_mod.run_pipeline(
                 post,
                 bg_mode=bg_mode,
                 card_theme=card_theme,
@@ -10767,6 +10741,7 @@ def api_create_video_one_click():
                 bgm_volume=bgm_volume,
                 platform=platform
             )
+            _auto_push_rendered_to_drive(out_path)
 
         except tracker.PipelineCancelledError:
             tracker.log("🛑 Worker 1-Click đã dừng theo yêu cầu ngắt.", level="WARN")
@@ -11102,9 +11077,10 @@ def _async_render_worker(post_obj, bg_mode, card_theme, layout_preset="split_scr
                 tracker=tracker,
                 motion_style=motion_style,
             )
+            _auto_push_rendered_to_drive(out_name)
             return
 
-        pipeline_mod.run_pipeline(
+        out_path = pipeline_mod.run_pipeline(
             post_obj,
             bg_mode=bg_mode,
             card_theme=card_theme,
@@ -11114,6 +11090,7 @@ def _async_render_worker(post_obj, bg_mode, card_theme, layout_preset="split_scr
             meme_volume=meme_volume,
             platform=platform
         )
+        _auto_push_rendered_to_drive(out_path)
     except tracker.PipelineCancelledError:
         tracker.log("🛑 Worker Render đã dừng theo yêu cầu ngắt.", level="WARN")
     except Exception as e:
@@ -11246,6 +11223,7 @@ def api_batch_render():
             t = topics[(i - 1) % len(topics)]
             p = ai_mod.generate_story_with_gemini(t, api_key=api_key)
             v = pipeline_mod.run_pipeline(p)
+            _auto_push_rendered_to_drive(v)
             completed.append(os.path.basename(v))
 
         return jsonify({"success": True, "completed": completed})
@@ -12694,6 +12672,7 @@ def api_creator_reup_run_selected():
                         caption=res.get("caption", ""),
                     )
                     if updated_job and updated_job["status"] == "completed":
+                        _auto_push_rendered_to_drive(out_path or res.get("video_filename"))
                         last_ok = res
                         succeeded_count += 1
                     else:

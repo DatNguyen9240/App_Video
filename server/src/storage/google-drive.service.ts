@@ -1,0 +1,494 @@
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { Platform } from '@prisma/client';
+import axios from 'axios';
+import * as crypto from 'crypto';
+import { google } from 'googleapis';
+import { EncryptionService } from '../common/services/encryption.service';
+import { PrismaService } from '../prisma/prisma.service';
+
+export interface ParsedGdriveKey {
+  userId?: string;
+  fileId: string;
+}
+
+@Injectable()
+export class GoogleDriveService {
+  private readonly logger = new Logger(GoogleDriveService.name);
+  private readonly defaultFolderName = 'App_Video_Rendered';
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly configService: ConfigService,
+    private readonly encryptionService: EncryptionService,
+  ) {}
+
+  static isGdriveStorageKey(storageKey: string): boolean {
+    return typeof storageKey === 'string' && storageKey.startsWith('gdrive:');
+  }
+
+  static parseStorageKey(storageKey: string): ParsedGdriveKey {
+    if (!GoogleDriveService.isGdriveStorageKey(storageKey)) {
+      throw new Error(`Not a Google Drive storageKey: ${storageKey}`);
+    }
+    const rest = storageKey.slice('gdrive:'.length);
+    const sep = rest.indexOf(':');
+    if (sep > 0) {
+      return {
+        userId: rest.slice(0, sep),
+        fileId: rest.slice(sep + 1),
+      };
+    }
+    return { fileId: rest };
+  }
+
+  static buildStorageKey(userId: string, fileId: string): string {
+    return `gdrive:${userId}:${fileId}`;
+  }
+
+  private async resolveGoogleOAuthApp(userId: string): Promise<{
+    clientId: string;
+    clientSecret: string;
+    redirectUri: string;
+  }> {
+    const dbCfg = await this.prisma.platformAppConfig.findUnique({
+      where: { userId_platform: { userId, platform: Platform.YOUTUBE } },
+    });
+
+    const envClientId = this.configService.get<string>('GOOGLE_CLIENT_ID', '').trim();
+    const envClientSecret = this.configService.get<string>('GOOGLE_CLIENT_SECRET', '').trim();
+    const envRedirectUri = this.configService.get<string>(
+      'GOOGLE_OAUTH_REDIRECT_URI',
+      'http://localhost:3000/api/social-accounts/youtube/callback',
+    ).trim();
+
+    if (dbCfg && dbCfg.isActive && dbCfg.appId && dbCfg.appSecretEncrypted) {
+      return {
+        clientId: dbCfg.appId,
+        clientSecret: this.encryptionService.decrypt(dbCfg.appSecretEncrypted),
+        redirectUri: dbCfg.redirectUri || envRedirectUri,
+      };
+    }
+
+    if (!envClientId || !envClientSecret) {
+      throw new BadRequestException(
+        'Missing GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET for Google Drive OAuth.',
+      );
+    }
+
+    return {
+      clientId: envClientId,
+      clientSecret: envClientSecret,
+      redirectUri: envRedirectUri,
+    };
+  }
+
+  async generateAuthUrl(userId: string, redirectOverride?: string) {
+    const creds = await this.resolveGoogleOAuthApp(userId);
+    const redirectUri = redirectOverride || creds.redirectUri;
+    const state = `gdrive_${crypto.randomBytes(24).toString('hex')}`;
+
+    await this.prisma.oAuthState.create({
+      data: {
+        state,
+        userId,
+        platform: Platform.YOUTUBE,
+        redirectUri,
+        expiresAt: new Date(Date.now() + 15 * 60 * 1000),
+      },
+    });
+
+    const oauth2Client = new google.auth.OAuth2(
+      creds.clientId,
+      creds.clientSecret,
+      redirectUri,
+    );
+
+    const scope = this.configService.get<string>(
+      'GOOGLE_DRIVE_SCOPE',
+      'https://www.googleapis.com/auth/drive',
+    );
+
+    const url = oauth2Client.generateAuthUrl({
+      access_type: 'offline',
+      prompt: 'consent',
+      scope: [scope, 'https://www.googleapis.com/auth/userinfo.email'],
+      state,
+    });
+
+    return { url, state };
+  }
+
+  async handleOAuthCallback(code: string, state: string) {
+    if (!code) {
+      throw new BadRequestException('Google authorization code is missing.');
+    }
+    if (!state || !state.startsWith('gdrive_')) {
+      throw new BadRequestException('Invalid Google Drive OAuth state.');
+    }
+
+    const record = await this.prisma.oAuthState.findUnique({ where: { state } });
+    if (!record) {
+      throw new BadRequestException('Invalid or expired Google Drive OAuth state.');
+    }
+    await this.prisma.oAuthState.delete({ where: { state } });
+    if (record.expiresAt < new Date()) {
+      throw new BadRequestException('Google Drive OAuth state expired. Please retry.');
+    }
+
+    const creds = await this.resolveGoogleOAuthApp(record.userId);
+    const redirectUri = record.redirectUri || creds.redirectUri;
+    const oauth2Client = new google.auth.OAuth2(
+      creds.clientId,
+      creds.clientSecret,
+      redirectUri,
+    );
+
+    const { tokens } = await oauth2Client.getToken(code);
+    if (!tokens.access_token) {
+      throw new BadRequestException('Google did not return an access token for Drive.');
+    }
+    oauth2Client.setCredentials(tokens);
+
+    let email: string | null = null;
+    try {
+      const oauth2 = google.oauth2({ version: 'v2', auth: oauth2Client });
+      const profile = await oauth2.userinfo.get();
+      email = profile.data.email || null;
+    } catch (err: any) {
+      this.logger.warn(`Failed to read Google Drive userinfo email: ${err.message}`);
+    }
+
+    const existing = await this.prisma.googleDriveCredential.findUnique({
+      where: { userId: record.userId },
+    });
+
+    const refreshEncrypted = tokens.refresh_token
+      ? this.encryptionService.encrypt(tokens.refresh_token)
+      : existing?.refreshTokenEncrypted || null;
+
+    const accessEncrypted = this.encryptionService.encrypt(tokens.access_token);
+    const expiresAt = tokens.expiry_date
+      ? new Date(tokens.expiry_date)
+      : new Date(Date.now() + 55 * 60 * 1000);
+
+    const saved = await this.prisma.googleDriveCredential.upsert({
+      where: { userId: record.userId },
+      create: {
+        userId: record.userId,
+        email,
+        accessTokenEncrypted: accessEncrypted,
+        refreshTokenEncrypted: refreshEncrypted,
+        tokenExpiresAt: expiresAt,
+      },
+      update: {
+        ...(email ? { email } : {}),
+        accessTokenEncrypted: accessEncrypted,
+        refreshTokenEncrypted: refreshEncrypted,
+        tokenExpiresAt: expiresAt,
+      },
+    });
+
+    // Ensure target inventory folder exists immediately
+    const folder = await this.ensureTargetFolder(record.userId, tokens.access_token).catch((err) => {
+      this.logger.warn(`Could not pre-create Drive folder: ${err.message}`);
+      return null;
+    });
+
+    return {
+      connected: true,
+      email: saved.email,
+      folderId: folder?.folderId || saved.folderId,
+      folderName: folder?.folderName || saved.folderName || this.defaultFolderName,
+    };
+  }
+
+  async getStatus(userId: string) {
+    const cred = await this.prisma.googleDriveCredential.findUnique({
+      where: { userId },
+    });
+    const envRefresh = this.configService.get<string>('GOOGLE_DRIVE_REFRESH_TOKEN', '').trim();
+
+    if (!cred && !envRefresh) {
+      return {
+        connected: false,
+        email: null,
+        folderId: this.configService.get<string>('GOOGLE_DRIVE_FOLDER_ID', '').trim() || null,
+        folderName: this.defaultFolderName,
+        hasRefreshToken: false,
+        source: null,
+      };
+    }
+
+    return {
+      connected: true,
+      email: cred?.email || 'Env Refresh Token',
+      folderId:
+        this.configService.get<string>('GOOGLE_DRIVE_FOLDER_ID', '').trim() ||
+        cred?.folderId ||
+        null,
+      folderName: cred?.folderName || this.defaultFolderName,
+      tokenExpiresAt: cred?.tokenExpiresAt || null,
+      hasRefreshToken: Boolean(cred?.refreshTokenEncrypted || envRefresh),
+      source: cred ? 'DATABASE' : 'ENV',
+    };
+  }
+
+  async disconnect(userId: string) {
+    await this.prisma.googleDriveCredential.deleteMany({ where: { userId } });
+    return { success: true, connected: false };
+  }
+
+  async getValidAccessToken(userId?: string): Promise<{
+    accessToken: string;
+    userId?: string;
+    folderId?: string | null;
+    folderName?: string | null;
+    email?: string | null;
+  }> {
+    let cred = userId
+      ? await this.prisma.googleDriveCredential.findUnique({ where: { userId } })
+      : await this.prisma.googleDriveCredential.findFirst({ orderBy: { updatedAt: 'desc' } });
+
+    const envRefresh = this.configService.get<string>('GOOGLE_DRIVE_REFRESH_TOKEN', '').trim();
+    if (!cred && !envRefresh) {
+      throw new UnauthorizedException(
+        'Google Drive chưa được kết nối. Vui lòng kết nối Google Drive trong AutoPub.',
+      );
+    }
+
+    const effectiveUserId = cred?.userId || userId;
+    const nowPlusBuffer = new Date(Date.now() + 5 * 60 * 1000);
+
+    if (
+      cred &&
+      cred.accessTokenEncrypted &&
+      cred.tokenExpiresAt &&
+      cred.tokenExpiresAt > nowPlusBuffer
+    ) {
+      return {
+        accessToken: this.encryptionService.decrypt(cred.accessTokenEncrypted),
+        userId: cred.userId,
+        folderId: cred.folderId,
+        folderName: cred.folderName,
+        email: cred.email,
+      };
+    }
+
+    const refreshToken = cred?.refreshTokenEncrypted
+      ? this.encryptionService.decrypt(cred.refreshTokenEncrypted)
+      : envRefresh;
+
+    if (!refreshToken) {
+      throw new UnauthorizedException(
+        'Google Drive access token đã hết hạn và thiếu refresh token. Vui lòng kết nối lại Google Drive.',
+      );
+    }
+
+    const creds = effectiveUserId
+      ? await this.resolveGoogleOAuthApp(effectiveUserId)
+      : {
+          clientId: this.configService.get<string>('GOOGLE_CLIENT_ID', '').trim(),
+          clientSecret: this.configService.get<string>('GOOGLE_CLIENT_SECRET', '').trim(),
+          redirectUri: '',
+        };
+
+    const oauth2Client = new google.auth.OAuth2(creds.clientId, creds.clientSecret);
+    oauth2Client.setCredentials({ refresh_token: refreshToken });
+    const { credentials } = await oauth2Client.refreshAccessToken();
+
+    if (!credentials.access_token) {
+      throw new UnauthorizedException('Không thể làm mới Google Drive token. Hãy kết nối lại.');
+    }
+
+    const newExpires = credentials.expiry_date
+      ? new Date(credentials.expiry_date)
+      : new Date(Date.now() + 55 * 60 * 1000);
+
+    if (cred) {
+      cred = await this.prisma.googleDriveCredential.update({
+        where: { id: cred.id },
+        data: {
+          accessTokenEncrypted: this.encryptionService.encrypt(credentials.access_token),
+          tokenExpiresAt: newExpires,
+          ...(credentials.refresh_token
+            ? { refreshTokenEncrypted: this.encryptionService.encrypt(credentials.refresh_token) }
+            : {}),
+        },
+      });
+    }
+
+    return {
+      accessToken: credentials.access_token,
+      userId: cred?.userId,
+      folderId: cred?.folderId,
+      folderName: cred?.folderName,
+      email: cred?.email,
+    };
+  }
+
+  async ensureTargetFolder(
+    userId: string,
+    accessTokenOverride?: string,
+  ): Promise<{ folderId: string; folderName: string }> {
+    const envFolder = this.configService.get<string>('GOOGLE_DRIVE_FOLDER_ID', '').trim();
+    if (envFolder) {
+      return { folderId: envFolder, folderName: this.defaultFolderName };
+    }
+
+    const tokenInfo = accessTokenOverride
+      ? { accessToken: accessTokenOverride }
+      : await this.getValidAccessToken(userId);
+
+    const cred = await this.prisma.googleDriveCredential.findUnique({ where: { userId } });
+    if (cred?.folderId) {
+      try {
+        const check = await axios.get(
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(cred.folderId)}?fields=id,name,trashed&supportsAllDrives=true`,
+          { headers: { Authorization: `Bearer ${tokenInfo.accessToken}` }, timeout: 10000 },
+        );
+        if (check.data?.id && !check.data?.trashed) {
+          return {
+            folderId: check.data.id,
+            folderName: check.data.name || cred.folderName || this.defaultFolderName,
+          };
+        }
+      } catch {
+        // Folder missing or inaccessible; recreate/find below
+      }
+    }
+
+    // Search existing non-trashed folder by name
+    const q = `name = '${this.defaultFolderName}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
+    const listRes = await axios.get(
+      `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=5`,
+      { headers: { Authorization: `Bearer ${tokenInfo.accessToken}` }, timeout: 10000 },
+    );
+
+    let folderId: string | undefined = listRes.data?.files?.[0]?.id;
+    let folderName: string = listRes.data?.files?.[0]?.name || this.defaultFolderName;
+
+    if (!folderId) {
+      const createRes = await axios.post(
+        'https://www.googleapis.com/drive/v3/files?fields=id,name',
+        {
+          name: this.defaultFolderName,
+          mimeType: 'application/vnd.google-apps.folder',
+        },
+        { headers: { Authorization: `Bearer ${tokenInfo.accessToken}` }, timeout: 10000 },
+      );
+      folderId = createRes.data?.id;
+      folderName = createRes.data?.name || this.defaultFolderName;
+    }
+
+    if (!folderId) {
+      throw new Error('Could not resolve or create Google Drive inventory folder.');
+    }
+
+    if (cred) {
+      await this.prisma.googleDriveCredential.update({
+        where: { userId },
+        data: { folderId, folderName },
+      });
+    }
+
+    return { folderId, folderName };
+  }
+
+  async getUploadTarget(userId: string) {
+    const tokenInfo = await this.getValidAccessToken(userId);
+    const folder = await this.ensureTargetFolder(userId, tokenInfo.accessToken);
+    return {
+      accessToken: tokenInfo.accessToken,
+      folderId: folder.folderId,
+      folderName: folder.folderName,
+      email: tokenInfo.email || null,
+    };
+  }
+
+  async getFileMetadata(fileId: string, userId?: string): Promise<{
+    id: string;
+    name: string;
+    mimeType: string;
+    size: number;
+    md5Checksum?: string;
+  }> {
+    const { accessToken } = await this.getValidAccessToken(userId);
+    const res = await axios.get(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,size,md5Checksum,trashed&supportsAllDrives=true`,
+      { headers: { Authorization: `Bearer ${accessToken}` }, timeout: 15000 },
+    );
+    if (!res.data?.id || res.data?.trashed) {
+      throw new BadRequestException(`Google Drive file '${fileId}' not found or trashed.`);
+    }
+    return {
+      id: res.data.id,
+      name: res.data.name || 'video.mp4',
+      mimeType: res.data.mimeType || 'video/mp4',
+      size: Number(res.data.size || 0),
+      md5Checksum: res.data.md5Checksum,
+    };
+  }
+
+  async downloadFileBuffer(fileId: string, userId?: string): Promise<Buffer> {
+    const { accessToken } = await this.getValidAccessToken(userId);
+    const res = await axios.get(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        responseType: 'arraybuffer',
+        timeout: 180000,
+        maxContentLength: Infinity,
+        maxBodyLength: Infinity,
+      },
+    );
+    return Buffer.from(res.data);
+  }
+
+  async getFileStream(fileId: string, rangeHeader?: string, userId?: string) {
+    const { accessToken } = await this.getValidAccessToken(userId);
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${accessToken}`,
+    };
+    if (rangeHeader) {
+      headers['Range'] = rangeHeader;
+    }
+
+    const res = await axios.get(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`,
+      {
+        headers,
+        responseType: 'stream',
+        timeout: 180000,
+        validateStatus: (s) => s >= 200 && s < 300,
+      },
+    );
+
+    return {
+      stream: res.data,
+      statusCode: res.status,
+      contentType: String(res.headers['content-type'] || 'video/mp4'),
+      contentLength: res.headers['content-length'] ? String(res.headers['content-length']) : undefined,
+      contentRange: res.headers['content-range'] ? String(res.headers['content-range']) : undefined,
+      acceptRanges: String(res.headers['accept-ranges'] || 'bytes'),
+    };
+  }
+
+  async deleteFile(fileId: string, userId?: string): Promise<void> {
+    try {
+      const { accessToken } = await this.getValidAccessToken(userId);
+      await axios.patch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?supportsAllDrives=true`,
+        { trashed: true },
+        { headers: { Authorization: `Bearer ${accessToken}` }, timeout: 15000 },
+      );
+    } catch (err: any) {
+      this.logger.warn(`Failed to trash Drive file ${fileId}: ${err.message}`);
+    }
+  }
+}

@@ -59,12 +59,16 @@ export class TikTokAdapter implements SocialPlatformAdapter {
 
     const publicUrl = this.storageService.getPublicUrl(videoMedia.storageKey);
     const isLocalhost = publicUrl.includes('localhost') || publicUrl.includes('127.0.0.1');
+    const useFileUpload =
+      isLocalhost ||
+      !publicUrl.startsWith('http') ||
+      String(videoMedia.storageKey || '').startsWith('gdrive:');
 
     try {
       this.logger.log(`Starting TikTok video publish for account: ${account.accountName} (${account.platformAccountId})`);
 
-      // Determine upload strategy: FILE_UPLOAD (recommended, works anywhere including local dev) vs PULL_FROM_URL
-      if (isLocalhost) {
+      // Determine upload strategy: FILE_UPLOAD (works without TikTok URL domain verification) vs PULL_FROM_URL
+      if (useFileUpload) {
         // Read binary buffer from local/minio storage for direct chunked upload
         const videoBuffer = await this.storageService.getFileBuffer(videoMedia.storageKey);
         const videoSize = videoBuffer.length;

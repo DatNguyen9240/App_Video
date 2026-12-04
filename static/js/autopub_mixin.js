@@ -86,6 +86,17 @@
           contentStatusFilter: '',
           publishingContentId: '',
 
+          // Google Drive Inventory
+          gdriveStatus: {
+            connected: false,
+            email: null,
+            folderId: null,
+            folderName: 'App_Video_Rendered',
+            loading: false
+          },
+          autoUploadDrive: false,
+          deleteLocalAfterDrive: false,
+
           // Media Library
           mediaItems: [],
           mediaUploading: false,
@@ -226,18 +237,20 @@
             else if (status) this.autopub.subtab = 'accounts';
 
             if (status === 'success') {
+              const label = platform === 'google_drive' ? 'Google Drive' : (platform || 'tài khoản');
               this.autopub.oauthBanner = {
                 type: 'success',
                 title: 'Kết nối thành công',
-                message: `🎉 Kết nối ${platform || 'tài khoản'} thành công!`
+                message: `🎉 Kết nối ${label} thành công!`
               };
             } else if (status === 'error') {
+              const label = platform === 'google_drive' ? 'Google Drive' : (platform || 'tài khoản');
               this.autopub.oauthBanner = {
                 type: 'error',
                 title: 'Lỗi kết nối',
                 message: message
                   ? decodeURIComponent(message)
-                  : `Kết nối ${platform || 'tài khoản'} thất bại. Vui lòng kiểm tra quyền hoặc cấu hình OAuth.`
+                  : `Kết nối ${label} thất bại. Vui lòng kiểm tra quyền hoặc cấu hình OAuth.`
               };
             }
             if (window.history && window.history.replaceState) {
@@ -302,7 +315,9 @@
         this.autopub.loading = true;
         try {
           await this.checkAutopubHealth();
+          await this.apLoadLocalDrivePrefs();
           if (!this.autopub.online || !this.autopub.dbReady) return;
+          await this.apLoadGdriveStatus();
           if (subtab === 'overview') {
             await Promise.all([
               this.loadAutopubOverview(),
@@ -373,6 +388,7 @@
             this.autopub.token = res.accessToken;
             this.autopub.user = res.user || { email: f.email };
             this.autopub.authModalOpen = false;
+            await this.apSaveLocalDrivePrefs();
             this.notify('Đăng nhập AutoPub Workspace thành công!', 'success');
             await this.loadAutopubAll();
           }
@@ -389,8 +405,75 @@
         this.autopub.token = '';
         this.autopub.user = null;
         this.autopub.authModalOpen = false;
+        this.apSaveLocalDrivePrefs();
         this.notify('Đang sử dụng Demo Workspace (không cần đăng nhập).', 'success');
         this.loadAutopubAll();
+      },
+
+      // --- Google Drive Inventory ---
+      async apLoadGdriveStatus() {
+        try {
+          const st = await this.apFetch('/media/gdrive/status');
+          if (st) {
+            this.autopub.gdriveStatus = Object.assign({}, this.autopub.gdriveStatus, st);
+          }
+        } catch (e) {
+          this.autopub.gdriveStatus.connected = false;
+        }
+      },
+
+      async apConnectGdrive() {
+        this.autopub.gdriveStatus.loading = true;
+        try {
+          const data = await this.apFetch('/media/gdrive/connect');
+          if (data?.url) {
+            window.location.href = data.url;
+          } else {
+            this.notify('Không lấy được link OAuth Google Drive.', 'error');
+          }
+        } catch (e) {
+          this.notify('Lỗi kết nối Google Drive: ' + e.message, 'error');
+        } finally {
+          this.autopub.gdriveStatus.loading = false;
+        }
+      },
+
+      async apDisconnectGdrive() {
+        if (!window.confirm('Ngắt kết nối Google Drive khỏi AutoPub?')) return;
+        try {
+          await this.apFetch('/media/gdrive/disconnect', { method: 'DELETE' });
+          this.autopub.gdriveStatus.connected = false;
+          this.autopub.gdriveStatus.email = null;
+          this.notify('Đã ngắt kết nối Google Drive.', 'success');
+        } catch (e) {
+          this.notify('Lỗi ngắt kết nối Google Drive: ' + e.message, 'error');
+        }
+      },
+
+      async apLoadLocalDrivePrefs() {
+        try {
+          const r = await fetch('/api/autopub/local-drive-prefs');
+          const d = await r.json();
+          this.autopub.autoUploadDrive = Boolean(d.auto_upload);
+          this.autopub.deleteLocalAfterDrive = Boolean(d.delete_local);
+          if (this.autopub.token && !d.has_token) {
+            await this.apSaveLocalDrivePrefs();
+          }
+        } catch (e) {}
+      },
+
+      async apSaveLocalDrivePrefs() {
+        try {
+          await fetch('/api/autopub/local-drive-prefs', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              auto_upload: Boolean(this.autopub.autoUploadDrive),
+              delete_local: Boolean(this.autopub.deleteLocalAfterDrive),
+              token: this.autopub.token || ''
+            })
+          });
+        } catch (e) {}
       },
 
       // --- Accounts ---
@@ -497,7 +580,10 @@
       async loadAutopubStudioVideos(autoLoadFirst = false) {
         this.autopub.studioLoading = true;
         try {
-          const list = await this.apFetch('/media/studio-videos');
+          const headers = { 'x-user-id': DEMO_USER_ID };
+          if (this.autopub.token) headers['Authorization'] = `Bearer ${this.autopub.token}`;
+          const res = await fetch('/api/autopub/local-studio-videos', { headers });
+          const list = res.ok ? await res.json() : await this.apFetch('/media/studio-videos');
           this.autopub.studioVideos = Array.isArray(list) ? list : [];
           const cf = this.autopub.createForm;
           if (
@@ -573,6 +659,28 @@
         };
       },
 
+      async _apUploadStudioVideoToCloud(item) {
+        const useDrive = Boolean(this.autopub.gdriveStatus?.connected);
+        const endpoint = useDrive
+          ? '/api/autopub/studio-videos/upload-drive'
+          : '/api/autopub/studio-videos/upload-direct';
+        const headers = { 'Content-Type': 'application/json', 'x-user-id': DEMO_USER_ID };
+        if (this.autopub.token) headers['Authorization'] = `Bearer ${this.autopub.token}`;
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            fileName: item.fileName,
+            deleteLocal: useDrive ? Boolean(this.autopub.deleteLocalAfterDrive) : false
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.message || `HTTP ${res.status}`);
+        }
+        return data;
+      },
+
       async apSelectStudioVideo(item) {
         const cf = this.autopub.createForm;
         const parsed = this.apParseStudioCaption(item.caption, item.fileName);
@@ -596,16 +704,15 @@
         this.autopub.studioModalOpen = false;
 
         try {
-          const media = await this.apFetch('/media/import-studio-video', {
-            method: 'POST',
-            body: JSON.stringify({ fileName: item.fileName })
-          });
+          const media = await this._apUploadStudioVideoToCloud(item);
           cf.uploadedMedia = [{
             ...media,
             thumbnailUrl: item.thumbnailUrl || null,
             isPendingImport: false
           }];
-          this.notify(`Đã nạp & đồng bộ video ${item.fileName} lên MinIO!`, 'success');
+          const targetLabel = this.autopub.gdriveStatus?.connected ? 'Google Drive' : 'AutoPub Server';
+          this.notify(`Đã đẩy & đồng bộ video ${item.fileName} lên ${targetLabel}!`, 'success');
+          await this.loadAutopubStudioVideos(false);
         } catch (e) {
           cf.uploadedMedia = [];
           this.notify('Lỗi chuẩn bị video: ' + e.message, 'error');
@@ -617,14 +724,15 @@
       async apImportStudioVideoToLibrary(item) {
         this.autopub.createForm.importingFileName = item.fileName;
         try {
-          await this.apFetch('/media/import-studio-video', {
-            method: 'POST',
-            body: JSON.stringify({ fileName: item.fileName })
-          });
-          this.notify(`Đã nạp ${item.fileName} vào Thư viện Media!`, 'success');
-          await this.loadAutopubMedia();
+          await this._apUploadStudioVideoToCloud(item);
+          const targetLabel = this.autopub.gdriveStatus?.connected ? 'Google Drive' : 'Thư viện Media';
+          this.notify(`Đã đẩy ${item.fileName} lên ${targetLabel}!`, 'success');
+          await Promise.all([
+            this.loadAutopubMedia(),
+            this.loadAutopubStudioVideos(false)
+          ]);
         } catch (e) {
-          this.notify('Lỗi import video: ' + e.message, 'error');
+          this.notify('Lỗi đẩy video: ' + e.message, 'error');
         } finally {
           this.autopub.createForm.importingFileName = '';
         }
@@ -632,10 +740,12 @@
 
       async apToggleStudioPublished(item) {
         try {
-          await this.apFetch('/media/toggle-studio-video-published', {
+          const res = await fetch('/api/autopub/studio-videos/toggle-published', {
             method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ fileName: item.fileName, isPublished: !item.isPublished })
           });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
           await this.loadAutopubStudioVideos(false);
         } catch (e) {
           this.notify('Không đổi được trạng thái: ' + e.message, 'error');
