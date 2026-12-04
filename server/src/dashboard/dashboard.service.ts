@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { TaskStatus, ContentStatus, Platform } from '@prisma/client';
+import { TaskStatus, ContentStatus, Platform } from '../common/enums';
 
 @Injectable()
 export class DashboardService {
@@ -24,7 +24,16 @@ export class DashboardService {
       this.prisma.publishingTask.count({ where: { content: { userId }, status: { in: [TaskStatus.PENDING, TaskStatus.PROCESSING] } } }),
       this.prisma.publishingTask.count({ where: { content: { userId }, status: TaskStatus.FAILED } }),
       this.prisma.content.count({ where: { userId } }),
-      this.prisma.media.count({ where: { OR: [{ storageKey: { startsWith: `media/${userId}/` } }, { content: { userId } }] } }),
+      this.prisma.media.count({
+        where: {
+          OR: [
+            { userId },
+            { storageKey: { startsWith: `media/${userId}/` } },
+            { storageKey: { startsWith: `gdrive:${userId}:` } },
+            { content: { userId } },
+          ],
+        },
+      }),
     ]);
 
     return {

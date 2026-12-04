@@ -3,7 +3,8 @@ import { ConfigService } from '@nestjs/config';
 import { FacebookAdapter } from './facebook.adapter';
 import { EncryptionService } from '../../common/services/encryption.service';
 import { StorageService } from '../../storage/storage.service';
-import { Platform, Content, SocialAccount, Media } from '@prisma/client';
+import { Content, SocialAccount, Media } from '@prisma/client';
+import { Platform } from '../../common/enums';
 import axios from 'axios';
 
 jest.mock('axios');

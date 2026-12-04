@@ -9,7 +9,7 @@ import {
   Put,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
-import { Platform } from '@prisma/client';
+import { Platform } from '../common/enums';
 import { IsBoolean, IsOptional, IsString } from 'class-validator';
 import { SettingsService } from './settings.service';
 import { DEFAULT_USER_ID } from '../common/constants';

@@ -4,7 +4,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { PlatformAdapterRegistry } from './adapters/adapter.registry';
 import { SocialAccountService } from '../social-account/social-account.service';
 import { PublishingService } from './publishing.service';
-import { TaskStatus, AccountStatus, Platform } from '@prisma/client';
+import { TaskStatus, AccountStatus, Platform } from '../common/enums';
 import { Job } from 'bullmq';
 
 const mockTask = (overrides: Partial<any> = {}) => ({

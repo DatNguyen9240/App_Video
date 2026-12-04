@@ -2,7 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { PublishingService } from './publishing.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { PlatformAdapterRegistry } from './adapters/adapter.registry';
-import { ContentStatus, TaskStatus, Platform } from '@prisma/client';
+import { ContentStatus, TaskStatus, Platform } from '../common/enums';
 import { getQueueToken } from '@nestjs/bullmq';
 import { QUEUE_NAMES } from '../common/constants';
 

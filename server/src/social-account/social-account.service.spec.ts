@@ -4,7 +4,7 @@ import { SocialAccountService } from './social-account.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { EncryptionService } from '../common/services/encryption.service';
 import { ConfigService } from '@nestjs/config';
-import { Platform, AccountStatus } from '@prisma/client';
+import { Platform, AccountStatus } from '../common/enums';
 import axios from 'axios';
 
 jest.mock('axios');

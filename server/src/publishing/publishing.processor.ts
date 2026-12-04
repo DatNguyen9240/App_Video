@@ -5,7 +5,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { PlatformAdapterRegistry } from './adapters/adapter.registry';
 import { SocialAccountService } from '../social-account/social-account.service';
 import { PublishingService } from './publishing.service';
-import { TaskStatus, AccountStatus } from '@prisma/client';
+import { TaskStatus, AccountStatus, Platform, stringifyJson } from '../common/enums';
 import { QUEUE_NAMES, JOB_NAMES } from '../common/constants';
 
 @Processor(QUEUE_NAMES.PUBLISHING)
@@ -63,7 +63,7 @@ export class PublishingProcessor extends WorkerHost {
       }
 
       // Check adapter availability
-      const adapter = this.adapterRegistry.getAdapter(task.platform);
+      const adapter = this.adapterRegistry.getAdapter(task.platform as Platform);
 
       // 4. Execute Real Publishing via Platform Adapter
       this.logger.log(`Calling ${task.platform} adapter to publish content '${task.content.title || task.content.id}' to account '${account.accountName}'`);
@@ -78,7 +78,7 @@ export class PublishingProcessor extends WorkerHost {
             publishedAt: new Date(),
             externalPostId: result.externalPostId,
             externalPostUrl: result.externalPostUrl,
-            platformMetadata: result.metadata || {},
+            platformMetadata: stringifyJson(result.metadata || {}),
             errorCode: null,
             errorMessage: null,
           },

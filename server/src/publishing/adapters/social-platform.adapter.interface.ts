@@ -1,4 +1,5 @@
-import { Platform, SocialAccount, Content, Media } from '@prisma/client';
+import { SocialAccount, Content, Media } from '@prisma/client';
+import { Platform } from '../../common/enums';
 
 export interface PublishResult {
   success: boolean;

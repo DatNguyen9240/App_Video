@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { Platform } from '@prisma/client';
+import { Platform } from '../../common/enums';
 import { SocialPlatformAdapter } from './social-platform.adapter.interface';
 import { FacebookAdapter } from './facebook.adapter';
 import { YouTubeAdapter } from './youtube.adapter';

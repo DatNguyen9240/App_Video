@@ -5,7 +5,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Platform } from '@prisma/client';
+import { Platform } from '../common/enums';
 import axios from 'axios';
 import * as crypto from 'crypto';
 import { google } from 'googleapis';

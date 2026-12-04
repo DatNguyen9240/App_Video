@@ -19,6 +19,3 @@ customtkinter>=6.0.0
 
 # Tải & Crawl video đa nền tảng cho chế độ Reup
 yt-dlp>=2024.0.0
-
-# Đọc & tạo file Excel cấu hình (.xlsx) đồng bộ về server
-openpyxl>=3.1.0

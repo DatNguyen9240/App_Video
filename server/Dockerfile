@@ -22,13 +22,14 @@ RUN apk add --no-cache openssl
 
 ENV NODE_ENV=production
 ENV HOST=0.0.0.0
+ENV DATABASE_URL=file:/app/data/autopub.db
 
 COPY --from=builder /app/package*.json ./
 COPY --from=builder /app/prisma ./prisma/
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 
-RUN mkdir -p /app/uploads
+RUN mkdir -p /app/uploads /app/data
 
 EXPOSE 3000
 

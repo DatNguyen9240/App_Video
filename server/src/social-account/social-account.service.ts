@@ -10,7 +10,8 @@ import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { EncryptionService } from '../common/services/encryption.service';
 import { SettingsService } from '../settings/settings.service';
-import { Platform, AccountStatus, SocialAccount } from '@prisma/client';
+import { SocialAccount } from '@prisma/client';
+import { Platform, AccountStatus, parseJson, stringifyJson } from '../common/enums';
 import axios from 'axios';
 import { google } from 'googleapis';
 import * as crypto from 'crypto';
@@ -82,7 +83,10 @@ export class SocialAccountService {
         updatedAt: true,
       },
     });
-    return accounts;
+    return accounts.map((acc) => ({
+      ...acc,
+      metadata: parseJson(acc.metadata, null),
+    }));
   }
 
   async getAccountById(userId: string, id: string) {
@@ -106,7 +110,10 @@ export class SocialAccountService {
     if (!account) {
       throw new NotFoundException(`Social account with id '${id}' not found.`);
     }
-    return account;
+    return {
+      ...account,
+      metadata: parseJson(account.metadata, null),
+    };
   }
 
   /**
@@ -242,20 +249,20 @@ export class SocialAccountService {
             accessTokenEncrypted,
             status: AccountStatus.CONNECTED,
             scopes: 'pages_manage_posts,pages_read_engagement',
-            metadata: {
+            metadata: stringifyJson({
               category: page.category,
               tasks: page.tasks,
-            },
+            }),
           },
           update: {
             accountName: pageName,
             avatarUrl,
             accessTokenEncrypted,
             status: AccountStatus.CONNECTED,
-            metadata: {
+            metadata: stringifyJson({
               category: page.category,
               tasks: page.tasks,
-            },
+            }),
             updatedAt: new Date(),
           },
         });
@@ -394,12 +401,12 @@ export class SocialAccountService {
           tokenExpiresAt,
           status: AccountStatus.CONNECTED,
           scopes: tokens.scope || 'https://www.googleapis.com/auth/youtube.upload',
-          metadata: {
+          metadata: stringifyJson({
             subscriberCount: channel.statistics?.subscriberCount,
             videoCount: channel.statistics?.videoCount,
             viewCount: channel.statistics?.viewCount,
             customUrl: channel.snippet?.customUrl,
-          },
+          }),
         },
         update: {
           accountName: channelTitle,
@@ -408,12 +415,12 @@ export class SocialAccountService {
           ...(refreshTokenEncrypted ? { refreshTokenEncrypted } : {}),
           tokenExpiresAt,
           status: AccountStatus.CONNECTED,
-          metadata: {
+          metadata: stringifyJson({
             subscriberCount: channel.statistics?.subscriberCount,
             videoCount: channel.statistics?.videoCount,
             viewCount: channel.statistics?.viewCount,
             customUrl: channel.snippet?.customUrl,
-          },
+          }),
           updatedAt: new Date(),
         },
       });
@@ -555,10 +562,10 @@ export class SocialAccountService {
           tokenExpiresAt,
           status: AccountStatus.CONNECTED,
           scopes: 'threads_basic,threads_content_publish',
-          metadata: {
+          metadata: stringifyJson({
             threadsUserId: String(threadsUserId),
             username,
-          },
+          }),
         },
         update: {
           accountName: `@${username.replace(/^@/, '')}`,
@@ -712,9 +719,9 @@ export class SocialAccountService {
           tokenExpiresAt,
           status: AccountStatus.CONNECTED,
           scopes: tokenData.scope || 'user.info.basic,video.publish,video.upload',
-          metadata: {
+          metadata: stringifyJson({
             openId,
-          },
+          }),
         },
         update: {
           accountName,
@@ -784,7 +791,7 @@ export class SocialAccountService {
           tokenExpiresAt: new Date(Date.now() + 86400 * 1000),
           status: AccountStatus.CONNECTED,
           scopes: 'user.info.basic,video.publish,video.upload',
-          metadata: { openId },
+          metadata: stringifyJson({ openId }),
         },
         update: {
           accountName,
@@ -870,10 +877,10 @@ export class SocialAccountService {
           tokenExpiresAt,
           status: AccountStatus.CONNECTED,
           scopes: 'threads_basic,threads_content_publish',
-          metadata: {
+          metadata: stringifyJson({
             threadsUserId: String(threadsUserId),
             username,
-          },
+          }),
         },
         update: {
           accountName: `@${username.replace(/^@/, '')}`,
@@ -995,10 +1002,10 @@ export class SocialAccountService {
             accessTokenEncrypted,
             status: AccountStatus.CONNECTED,
             scopes: 'pages_manage_posts,pages_read_engagement',
-            metadata: {
+            metadata: stringifyJson({
               category: page.category,
               tasks: page.tasks,
-            },
+            }),
           },
           update: {
             accountName: pageName,

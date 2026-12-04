@@ -1,4 +1,4 @@
-import { Platform, AccountStatus } from '@prisma/client';
+import { Platform, AccountStatus } from '../../common/enums';
 
 export class SocialAccountResponseDto {
   id: string;

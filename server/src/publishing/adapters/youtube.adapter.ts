@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Platform, SocialAccount, Content, Media } from '@prisma/client';
+import { SocialAccount, Content, Media } from '@prisma/client';
+import { Platform } from '../../common/enums';
 import {
   SocialPlatformAdapter,
   PublishResult,

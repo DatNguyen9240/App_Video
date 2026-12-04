@@ -2,7 +2,7 @@ import { Injectable, NotFoundException, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { PublishingService } from '../publishing/publishing.service';
 import { CreateContentDto, UpdateContentDto } from './dto/content.dto';
-import { ContentStatus } from '@prisma/client';
+import { ContentStatus, parseJson, stringifyJson } from '../common/enums';
 
 @Injectable()
 export class ContentService {
@@ -13,14 +13,25 @@ export class ContentService {
     private readonly publishingService: PublishingService,
   ) {}
 
+  private formatContent<T extends { targetPlatforms?: any; targetAccountIds?: any }>(item: T): T {
+    if (!item) return item;
+    return {
+      ...item,
+      targetPlatforms: parseJson(item.targetPlatforms, []),
+      targetAccountIds: parseJson(item.targetAccountIds, null),
+    };
+  }
+
   async createContent(dto: CreateContentDto, userId: string) {
-    const { mediaIds, publishImmediately, scheduledAt, ...rest } = dto;
+    const { mediaIds, publishImmediately, scheduledAt, targetPlatforms, targetAccountIds, ...rest } = dto;
 
     const content = await this.prisma.content.create({
       data: {
         ...rest,
         userId,
         status: ContentStatus.DRAFT,
+        targetPlatforms: stringifyJson(targetPlatforms || []) || '[]',
+        targetAccountIds: stringifyJson(targetAccountIds),
         scheduledAt: scheduledAt ? new Date(scheduledAt) : null,
       },
     });
@@ -83,7 +94,7 @@ export class ContentService {
     ]);
 
     return {
-      data: items,
+      data: items.map((item) => this.formatContent(item)),
       total,
       page: pageNum,
       limit: limitNum,
@@ -113,18 +124,24 @@ export class ContentService {
     if (!content) {
       throw new NotFoundException(`Content with id '${id}' not found.`);
     }
-    return content;
+    return this.formatContent(content);
   }
 
   async updateContent(id: string, dto: UpdateContentDto, userId: string) {
     await this.getContentById(id, userId);
 
-    const { mediaIds, scheduledAt, ...rest } = dto;
+    const { mediaIds, scheduledAt, targetPlatforms, targetAccountIds, ...rest } = dto;
 
     await this.prisma.content.update({
       where: { id },
       data: {
         ...rest,
+        ...(targetPlatforms !== undefined
+          ? { targetPlatforms: stringifyJson(targetPlatforms) || '[]' }
+          : {}),
+        ...(targetAccountIds !== undefined
+          ? { targetAccountIds: stringifyJson(targetAccountIds) }
+          : {}),
         ...(scheduledAt !== undefined
           ? { scheduledAt: scheduledAt ? new Date(scheduledAt) : null }
           : {}),

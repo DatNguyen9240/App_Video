@@ -8,12 +8,13 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service';
 import { PlatformAdapterRegistry } from './adapters/adapter.registry';
+import { PublishingTask } from '@prisma/client';
 import {
   ContentStatus,
   TaskStatus,
   Platform,
-  PublishingTask,
-} from '@prisma/client';
+  parseJson,
+} from '../common/enums';
 import { QUEUE_NAMES, JOB_NAMES } from '../common/constants';
 import * as crypto from 'crypto';
 
@@ -66,7 +67,7 @@ export class PublishingService {
       throw new NotFoundException(`Content with id '${contentId}' not found.`);
     }
 
-    const targetPlatforms = (content.targetPlatforms as string[]) || [];
+    const targetPlatforms = parseJson<string[]>(content.targetPlatforms, []);
     if (targetPlatforms.length === 0) {
       throw new BadRequestException('Content has no target platforms specified.');
     }
@@ -81,7 +82,7 @@ export class PublishingService {
     });
 
     // If specific accounts were targeted in metadata, filter by them
-    const targetAccountIds = (content.targetAccountIds as string[]) || [];
+    const targetAccountIds = parseJson<string[]>(content.targetAccountIds, []);
     if (targetAccountIds.length > 0) {
       accounts = accounts.filter((acc) => targetAccountIds.includes(acc.id));
     }

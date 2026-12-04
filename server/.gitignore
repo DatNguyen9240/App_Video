@@ -1,5 +1,10 @@
 node_modules/
 dist/
 uploads/
+data/
 coverage/
 .env
+*.db
+*.db-journal
+*.db-wal
+*.db-shm

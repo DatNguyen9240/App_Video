@@ -12,7 +12,7 @@ import {
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import { ContentService } from './content.service';
 import { CreateContentDto, UpdateContentDto } from './dto/content.dto';
-import { ContentStatus } from '@prisma/client';
+import { ContentStatus } from '../common/enums';
 import { DEFAULT_USER_ID } from '../common/constants';
 
 @ApiTags('Content')

@@ -3,7 +3,7 @@ import { NotFoundException } from '@nestjs/common';
 import { ContentService } from './content.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { PublishingService } from '../publishing/publishing.service';
-import { ContentStatus } from '@prisma/client';
+import { ContentStatus } from '../common/enums';
 import { CreateContentDto, UpdateContentDto } from './dto/content.dto';
 
 const mockContent = (overrides: Partial<any> = {}) => ({
