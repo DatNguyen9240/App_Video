@@ -12,6 +12,8 @@ export interface ResolvedPlatformCredentials {
 }
 
 export interface UpsertPlatformConfigDto {
+  id?: string;
+  label?: string;
   appId: string;
   appSecret?: string;
   redirectUri?: string;
@@ -81,34 +83,60 @@ export class SettingsService {
   async getPlatformConfigs(userId: string) {
     const dbConfigs = await this.prisma.platformAppConfig.findMany({
       where: { userId },
+      orderBy: [{ isActive: 'desc' }, { updatedAt: 'desc' }],
     });
-    const byPlatform = new Map(dbConfigs.map((c) => [c.platform, c]));
+    const grouped = new Map<string, typeof dbConfigs>();
+    for (const cfg of dbConfigs) {
+      const arr = grouped.get(cfg.platform) || [];
+      arr.push(cfg);
+      grouped.set(cfg.platform, arr);
+    }
 
     return SUPPORTED_PLATFORMS.map((platform) => {
-      const dbCfg = byPlatform.get(platform);
+      const list = grouped.get(platform) || [];
       const envCfg = this.getEnvDefaults(platform);
-
-      if (dbCfg) {
-        return {
-          platform,
-          appId: dbCfg.appId,
-          redirectUri: dbCfg.redirectUri || envCfg.redirectUri || '',
-          hasSecret: Boolean(dbCfg.appSecretEncrypted),
-          isActive: dbCfg.isActive,
-          source: 'DATABASE' as const,
-          updatedAt: dbCfg.updatedAt,
-        };
-      }
-
       const hasEnv = Boolean(envCfg.appId && envCfg.appSecret);
-      return {
-        platform,
+      const envFallback = {
         appId: envCfg.appId || '',
         redirectUri: envCfg.redirectUri || '',
         hasSecret: Boolean(envCfg.appSecret),
-        isActive: hasEnv,
         source: hasEnv ? ('ENV' as const) : ('UNCONFIGURED' as const),
+      };
+
+      const profiles = list.map((dbCfg, idx) => ({
+        id: dbCfg.id,
+        label: (dbCfg.label || '').trim() || `Hồ sơ #${idx + 1}`,
+        platform,
+        appId: dbCfg.appId,
+        redirectUri: dbCfg.redirectUri || envCfg.redirectUri || '',
+        hasSecret: Boolean(dbCfg.appSecretEncrypted),
+        isActive: dbCfg.isActive,
+        source: 'DATABASE' as const,
+        updatedAt: dbCfg.updatedAt,
+      }));
+
+      const activeDb = profiles.find((p) => p.isActive) || null;
+
+      if (activeDb) {
+        return {
+          ...activeDb,
+          profiles,
+          envFallback,
+        };
+      }
+
+      return {
+        id: null,
+        label: hasEnv ? 'Mặc định (.env)' : '',
+        platform,
+        appId: envFallback.appId,
+        redirectUri: envFallback.redirectUri,
+        hasSecret: envFallback.hasSecret,
+        isActive: hasEnv,
+        source: envFallback.source,
         updatedAt: null,
+        profiles,
+        envFallback,
       };
     });
   }
@@ -121,13 +149,22 @@ export class SettingsService {
     if (!SUPPORTED_PLATFORMS.includes(platform)) {
       throw new BadRequestException(`Unsupported platform: ${platform}`);
     }
-    if (!dto.appId?.trim()) {
+    const cleanAppId = dto.appId?.trim();
+    if (!cleanAppId) {
       throw new BadRequestException('appId / Client Key is required.');
     }
 
-    const existing = await this.prisma.platformAppConfig.findUnique({
-      where: { userId_platform: { userId, platform } },
-    });
+    let existing = null as Awaited<ReturnType<typeof this.prisma.platformAppConfig.findUnique>> | null;
+    if (dto.id?.trim()) {
+      existing = await this.prisma.platformAppConfig.findFirst({
+        where: { id: dto.id.trim(), userId, platform },
+      });
+    }
+    if (!existing) {
+      existing = await this.prisma.platformAppConfig.findUnique({
+        where: { userId_platform_appId: { userId, platform, appId: cleanAppId } },
+      });
+    }
 
     let appSecretEncrypted = existing?.appSecretEncrypted || '';
     if (dto.appSecret && dto.appSecret.trim()) {
@@ -138,25 +175,41 @@ export class SettingsService {
       throw new BadRequestException('appSecret / Client Secret is required when creating config.');
     }
 
-    const saved = await this.prisma.platformAppConfig.upsert({
-      where: { userId_platform: { userId, platform } },
-      update: {
-        appId: dto.appId.trim(),
-        appSecretEncrypted,
-        redirectUri: dto.redirectUri?.trim() || null,
-        isActive: dto.isActive ?? true,
-      },
-      create: {
-        userId,
-        platform,
-        appId: dto.appId.trim(),
-        appSecretEncrypted,
-        redirectUri: dto.redirectUri?.trim() || null,
-        isActive: dto.isActive ?? true,
-      },
-    });
+    const shouldActivate = dto.isActive ?? true;
+    if (shouldActivate) {
+      await this.prisma.platformAppConfig.updateMany({
+        where: { userId, platform, ...(existing ? { id: { not: existing.id } } : {}) },
+        data: { isActive: false },
+      });
+    }
+
+    const cleanLabel = dto.label?.trim() || existing?.label || null;
+    const saved = existing
+      ? await this.prisma.platformAppConfig.update({
+          where: { id: existing.id },
+          data: {
+            label: cleanLabel,
+            appId: cleanAppId,
+            appSecretEncrypted,
+            redirectUri: dto.redirectUri?.trim() || null,
+            isActive: shouldActivate,
+          },
+        })
+      : await this.prisma.platformAppConfig.create({
+          data: {
+            userId,
+            platform,
+            label: cleanLabel,
+            appId: cleanAppId,
+            appSecretEncrypted,
+            redirectUri: dto.redirectUri?.trim() || null,
+            isActive: shouldActivate,
+          },
+        });
 
     return {
+      id: saved.id,
+      label: saved.label || '',
       platform: saved.platform,
       appId: saved.appId,
       redirectUri: saved.redirectUri || '',
@@ -167,7 +220,69 @@ export class SettingsService {
     };
   }
 
-  async deletePlatformConfig(userId: string, platform: Platform) {
+  async activatePlatformConfig(userId: string, platform: Platform, id: string) {
+    if (!SUPPORTED_PLATFORMS.includes(platform)) {
+      throw new BadRequestException(`Unsupported platform: ${platform}`);
+    }
+    const target = await this.prisma.platformAppConfig.findFirst({
+      where: { id, userId, platform },
+    });
+    if (!target) {
+      throw new BadRequestException('OAuth profile not found for this platform.');
+    }
+    await this.prisma.platformAppConfig.updateMany({
+      where: { userId, platform, id: { not: id } },
+      data: { isActive: false },
+    });
+    const updated = await this.prisma.platformAppConfig.update({
+      where: { id },
+      data: { isActive: true },
+    });
+    return {
+      id: updated.id,
+      label: updated.label || '',
+      platform: updated.platform,
+      appId: updated.appId,
+      isActive: updated.isActive,
+      source: 'DATABASE' as const,
+    };
+  }
+
+  async useEnvPlatformConfig(userId: string, platform: Platform) {
+    if (!SUPPORTED_PLATFORMS.includes(platform)) {
+      throw new BadRequestException(`Unsupported platform: ${platform}`);
+    }
+    await this.prisma.platformAppConfig.updateMany({
+      where: { userId, platform },
+      data: { isActive: false },
+    });
+    return { success: true, message: `${platform} switched to .env fallback (saved DB profiles preserved).` };
+  }
+
+  async deletePlatformConfig(userId: string, platform: Platform, id?: string) {
+    if (id) {
+      const target = await this.prisma.platformAppConfig.findFirst({
+        where: { id, userId, platform },
+      });
+      if (!target) {
+        return { success: true, message: 'Profile already removed.' };
+      }
+      await this.prisma.platformAppConfig.delete({ where: { id } });
+      if (target.isActive) {
+        const nextProfile = await this.prisma.platformAppConfig.findFirst({
+          where: { userId, platform },
+          orderBy: { updatedAt: 'desc' },
+        });
+        if (nextProfile) {
+          await this.prisma.platformAppConfig.update({
+            where: { id: nextProfile.id },
+            data: { isActive: true },
+          });
+        }
+      }
+      return { success: true, message: `${platform} profile deleted.` };
+    }
+
     await this.prisma.platformAppConfig.deleteMany({
       where: { userId, platform },
     });
@@ -183,8 +298,9 @@ export class SettingsService {
     userId: string,
     platform: Platform,
   ): Promise<ResolvedPlatformCredentials | null> {
-    const dbCfg = await this.prisma.platformAppConfig.findUnique({
-      where: { userId_platform: { userId, platform } },
+    const dbCfg = await this.prisma.platformAppConfig.findFirst({
+      where: { userId, platform, isActive: true },
+      orderBy: { updatedAt: 'desc' },
     });
 
     const envCfg = this.getEnvDefaults(platform);

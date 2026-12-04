@@ -32,8 +32,8 @@ DEFAULT_REUP_SETTINGS: Dict[str, Any] = {
     "mask_old_sub": True,
     "auto_detect_sub_box": True,
     "subtitle_cover_mode": "blur_band",  # blur_band | solid_box | none
-    "mask_y_percent": 0.72,
-    "mask_height_percent": 0.14,
+    "mask_y_percent": 0.76,
+    "mask_height_percent": 0.18,
     "mask_bg_opacity": 0.75,
     "subtitles_enabled": True,
     "subtitle_y_percent": 0.76,

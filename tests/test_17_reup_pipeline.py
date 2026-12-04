@@ -258,6 +258,255 @@ class TestReupPipeline(unittest.TestCase):
         for token in ("sharedReupCookiesText", "saveReupCookies", "Cookie nền tảng", "/api/reup/cookies"):
             self.assertIn(token, html)
 
+    def test_get_ytdlp_base_cmd_prefers_python_module_over_blocked_exe(self):
+        with patch("shutil.which", return_value=r"C:\blocked\Scripts\yt-dlp.exe"), \
+             patch("importlib.util.find_spec", return_value=object()):
+            self.assertEqual(reup_mod._get_ytdlp_base_cmd(), [sys.executable, "-m", "yt_dlp"])
+
+        with patch("shutil.which", return_value=r"C:\tools\yt-dlp.exe"), \
+             patch("importlib.util.find_spec", return_value=None):
+            self.assertEqual(reup_mod._get_ytdlp_base_cmd(), ["yt-dlp"])
+
+    def test_compute_subtitle_mask_rect_maps_landscape_into_blur_bg(self):
+        # 1882x1080 scaled into 1080x1920 blur_bg -> fg height ~620 centered at y=650
+        bx, by, bw, bh = reup_mod._compute_subtitle_mask_rect(
+            1882, 1080, 1080, 1920, "blur_bg", 1.0, 0.80, 0.14
+        )
+        self.assertGreaterEqual(by, 1130)
+        self.assertLessEqual(by + bh, 1280)
+        self.assertGreaterEqual(bw, 950)
+        self.assertGreaterEqual(bh, 80)
+
+    def test_pillow_subtitle_detector_finds_bright_band(self):
+        from pathlib import Path
+        from PIL import Image, ImageDraw
+        from reup_studio.subtitle_detector import _detect_with_pillow_heuristic
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fp = Path(tmp) / "sample_001.jpg"
+            im = Image.new("RGB", (640, 360), (45, 55, 65))
+            draw = ImageDraw.Draw(im)
+            draw.rectangle([120, int(360 * 0.80), 520, int(360 * 0.90)], fill=(250, 250, 250))
+            im.save(fp)
+            res = _detect_with_pillow_heuristic([fp])
+            self.assertIsNotNone(res)
+            self.assertTrue(res["detected"])
+            self.assertEqual(res["source"], "pillow_heuristic")
+            self.assertGreaterEqual(res["mask_y_percent"], 0.70)
+            self.assertLessEqual(res["mask_y_percent"], 0.85)
+            self.assertGreaterEqual(res["mask_y_percent"] + res["mask_height_percent"], 0.88)
+
+    def test_extract_and_translate_segments_chunks_long_audio_and_clamps_timestamps(self):
+        from pydub import AudioSegment
+        from pydub.generators import Sine
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src_mp4 = os.path.join(tmp, "source.mp4")
+            with open(src_mp4, "wb") as f:
+                f.write(b"fake")
+
+            # Generate 95s non-silent WAV so chunking splits into 3 chunks (45s + 45s + 5s)
+            wav_95s = Sine(440).to_audio_segment(duration=95000).apply_gain(-18)
+
+            def fake_subproc_run(cmd, *a, **kw):
+                out_p = cmd[-1]
+                os.makedirs(os.path.dirname(out_p), exist_ok=True)
+                if out_p.endswith(".wav"):
+                    wav_95s.export(out_p, format="wav")
+                elif out_p.endswith(".mp3"):
+                    AudioSegment.silent(duration=1000).export(out_p, format="mp3")
+                return MagicMock(returncode=0, stdout="", stderr="")
+
+            call_idx = {"n": 0}
+
+            class FakeModels:
+                def generate_content(self, model=None, contents=None, config=None):
+                    call_idx["n"] += 1
+                    idx = call_idx["n"]
+                    # Intentionally emit an out-of-bounds end_ms (999999) to verify clamping per chunk
+                    payload = {
+                        "video_title": "TEST TITLE" if idx == 1 else "",
+                        "video_caption": "Cap" if idx == 1 else "",
+                        "hashtags": "#reup" if idx == 1 else "",
+                        "segments": [
+                            {"id": 1, "start_ms": 1000, "end_ms": 999999, "original_text": f"orig {idx}", "vi_text": f"Câu {idx}"}
+                        ],
+                    }
+                    return MagicMock(text=json.dumps(payload))
+
+            class FakeClient:
+                def __init__(self, api_key=None):
+                    self.models = FakeModels()
+
+            with patch.object(reup_mod, "_get_gemini_keys", return_value=["AIzaFakeKey"]), \
+                 patch("subprocess.run", side_effect=fake_subproc_run), \
+                 patch("google.genai.Client", FakeClient):
+                res = reup_mod.extract_and_translate_segments(src_mp4, tmp, duration_sec=95.0)
+
+            self.assertEqual(call_idx["n"], 3)
+            self.assertEqual(len(res["segments"]), 3)
+            # Chunk 1 offset=0, clamped <=45000; Chunk 2 offset=45000, clamped <=90000; Chunk 3 offset=90000, clamped <=95000
+            self.assertEqual(res["segments"][0]["start_ms"], 1000)
+            self.assertEqual(res["segments"][0]["end_ms"], 45000)
+            self.assertEqual(res["segments"][1]["start_ms"], 46000)
+            self.assertEqual(res["segments"][1]["end_ms"], 90000)
+            self.assertEqual(res["segments"][2]["start_ms"], 91000)
+            self.assertEqual(res["segments"][2]["end_ms"], 95000)
+
+    def test_synthesize_reup_tts_recovers_transient_failures(self):
+        from pydub import AudioSegment
+        import importlib
+        tts_mod = importlib.import_module("03_tts")
+
+        attempts = {}
+
+        def flaky_tts(text, output_path, voice="", rate=""):
+            attempts[output_path] = attempts.get(output_path, 0) + 1
+            if output_path.endswith("seg_001.mp3") and attempts[output_path] == 1:
+                # Simulate Edge-TTS leaving a 0-byte file on transient failure
+                with open(output_path, "wb") as f:
+                    pass
+                raise RuntimeError("transient burst error")
+            AudioSegment.silent(duration=500).export(output_path, format="mp3")
+            return output_path
+
+        segs = [
+            {"start_ms": 0, "end_ms": 1000, "vi_text": "Câu một"},
+            {"start_ms": 1200, "end_ms": 2200, "vi_text": "Câu hai"},
+            {"start_ms": 2400, "end_ms": 3400, "vi_text": "Câu ba"},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(tts_mod, "text_to_speech", side_effect=flaky_tts):
+                out = reup_mod.synthesize_reup_tts(segs, tmp, voice="capcut:BV075_streaming")
+            self.assertEqual(len(out), 3)
+            self.assertEqual([s["id"] for s in out], [1, 2, 3])
+            self.assertEqual(attempts[os.path.join(tmp, "tts_segments", "seg_001.mp3")], 2)
+
+    def test_tts_falls_back_to_gtts_when_capcut_vieneu_edge_fail(self):
+        import importlib
+        import tts_providers
+        tts_mod = importlib.import_module("03_tts")
+
+        called = []
+
+        def fake_gtts(text, out_p, extra_filter=""):
+            called.append("gtts")
+            with open(out_p, "wb") as f:
+                f.write(b"ID3" + b"\x00" * 600)
+            return True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_p = os.path.join(tmp, "fb.mp3")
+            with patch.object(tts_providers, "synthesize_capcut_tts", return_value=False), \
+                 patch.object(tts_providers, "synthesize_vieneu_tts", return_value=False), \
+                 patch.object(tts_providers, "synthesize_edge_tts", return_value=False), \
+                 patch.object(tts_mod, "synthesize_gtts", side_effect=fake_gtts):
+                res = tts_mod.text_to_speech("Xin chào kiểm tra dự phòng", out_p, voice="capcut:BV075_streaming")
+            self.assertEqual(res, out_p)
+            self.assertEqual(called, ["gtts"])
+
+    def test_extract_and_translate_segments_handles_gemini_list_json(self):
+        from pydub import AudioSegment
+        from pydub.generators import Sine
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src_mp4 = os.path.join(tmp, "source.mp4")
+            with open(src_mp4, "wb") as f:
+                f.write(b"fake")
+
+            wav_95s = Sine(440).to_audio_segment(duration=95000).apply_gain(-18)
+
+            def fake_subproc_run(cmd, *a, **kw):
+                out_p = cmd[-1]
+                os.makedirs(os.path.dirname(out_p), exist_ok=True)
+                if out_p.endswith(".wav"):
+                    wav_95s.export(out_p, format="wav")
+                elif out_p.endswith(".mp3"):
+                    AudioSegment.silent(duration=1000).export(out_p, format="mp3")
+                return MagicMock(returncode=0, stdout="", stderr="")
+
+            call_idx = {"n": 0}
+
+            class FakeModels:
+                def generate_content(self, model=None, contents=None, config=None):
+                    call_idx["n"] += 1
+                    # Simulate Gemini returning a JSON list instead of {"segments": [...]}
+                    payload = [
+                        {"id": 1, "start_ms": 500, "end_ms": 2500, "original_text": "hi", "vi_text": f"Xin chào {call_idx['n']}"}
+                    ]
+                    return MagicMock(text=json.dumps(payload))
+
+            class FakeClient:
+                def __init__(self, api_key=None):
+                    self.models = FakeModels()
+
+            with patch.object(reup_mod, "_get_gemini_keys", return_value=["AIzaFakeKey"]), \
+                 patch("subprocess.run", side_effect=fake_subproc_run), \
+                 patch("google.genai.Client", FakeClient):
+                res = reup_mod.extract_and_translate_segments(src_mp4, tmp, duration_sec=95.0)
+
+            self.assertEqual(len(res["segments"]), 3)
+            self.assertEqual(res["segments"][1]["vi_text"], "Xin chào 2")
+
+    def test_url_source_cache_reuses_previously_downloaded_video(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cached_mp4 = os.path.join(tmp, "source.mp4")
+            with open(cached_mp4, "wb") as f:
+                f.write(b"\x00" * 20480)
+            url = "https://www.douyin.com/jingxuan?modal_id=999888777"
+            with patch.object(reup_mod, "REUP_WORK_DIR", tmp), \
+                 patch.object(reup_mod, "probe_video_info", return_value={"width": 1080, "height": 1920, "duration": 12.0}):
+                reup_mod._save_cached_source_for_url(url, cached_mp4)
+                found = reup_mod._find_cached_source_for_url("https://www.douyin.com/video/999888777")
+                self.assertEqual(found, os.path.abspath(cached_mp4))
+
+    def test_extract_and_translate_retries_429_and_reports_primary_error(self):
+        from pydub import AudioSegment
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src_mp4 = os.path.join(tmp, "source.mp4")
+            with open(src_mp4, "wb") as f:
+                f.write(b"fake")
+
+            def fake_subproc_run(cmd, *a, **kw):
+                out_p = cmd[-1]
+                os.makedirs(os.path.dirname(out_p), exist_ok=True)
+                if out_p.endswith(".wav"):
+                    AudioSegment.silent(duration=5000).export(out_p, format="wav")
+                elif out_p.endswith(".mp3"):
+                    AudioSegment.silent(duration=5000).export(out_p, format="mp3")
+                return MagicMock(returncode=0, stdout="", stderr="")
+
+            seen_models = []
+
+            class FakeModels:
+                def generate_content(self, model=None, contents=None, config=None):
+                    seen_models.append(model)
+                    if model == "gemini-3.5-flash":
+                        if seen_models.count("gemini-3.5-flash") == 1:
+                            raise RuntimeError("429 RESOURCE_EXHAUSTED: rate limited")
+                        return MagicMock(text=json.dumps({
+                            "video_title": "OK",
+                            "video_caption": "Cap",
+                            "hashtags": "#test",
+                            "segments": [{"id": 1, "start_ms": 0, "end_ms": 2000, "original_text": "hi", "vi_text": "Xin chào"}],
+                        }))
+                    raise RuntimeError(f"404 NOT_FOUND: models/{model} is no longer available")
+
+            class FakeClient:
+                def __init__(self, api_key=None):
+                    self.models = FakeModels()
+
+            with patch.object(reup_mod, "_get_gemini_keys", return_value=["AIzaFakeKey"]), \
+                 patch("subprocess.run", side_effect=fake_subproc_run), \
+                 patch("time.sleep"), \
+                 patch("google.genai.Client", FakeClient):
+                res = reup_mod.extract_and_translate_segments(src_mp4, tmp, duration_sec=5.0)
+
+            self.assertEqual(len(res["segments"]), 1)
+            self.assertEqual(res["segments"][0]["vi_text"], "Xin chào")
+            self.assertGreaterEqual(seen_models.count("gemini-3.5-flash"), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

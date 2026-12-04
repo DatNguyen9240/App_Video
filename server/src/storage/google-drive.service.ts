@@ -56,8 +56,9 @@ export class GoogleDriveService {
     clientSecret: string;
     redirectUri: string;
   }> {
-    const dbCfg = await this.prisma.platformAppConfig.findUnique({
-      where: { userId_platform: { userId, platform: Platform.YOUTUBE } },
+    const dbCfg = await this.prisma.platformAppConfig.findFirst({
+      where: { userId, platform: Platform.YOUTUBE, isActive: true },
+      orderBy: { updatedAt: 'desc' },
     });
 
     const envClientId = this.configService.get<string>('GOOGLE_CLIENT_ID', '').trim();

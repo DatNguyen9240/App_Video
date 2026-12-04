@@ -789,6 +789,12 @@ def _synthesize_single_chunk(
         ):
             return True
 
+    # 5. Dự phòng cuối cùng: gTTS (Google Translate) -> Windows SAPI5
+    if synthesize_gtts(cleaned, output_path, extra_filter=extra_filter):
+        return True
+    if os.name == "nt" and synthesize_windows_sapi(cleaned, output_path, extra_filter=extra_filter):
+        return True
+
     return False
 
 
@@ -930,7 +936,7 @@ def prepare_script_for_tts_ai(items: list[dict], return_meta: bool = False):
         "Danh sách đoạn văn:\n" + "\n".join(payload_lines)
     )
 
-    models_to_try = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+    models_to_try = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
     last_err = ""
     for model_name in models_to_try:
         for api_key in keys[:3]:

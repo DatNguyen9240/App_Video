@@ -27,6 +27,7 @@ model PlatformAppConfig {
   id                 String   @id @default(uuid())
   userId             String
   platform           String
+  label              String?
   appId              String
   appSecretEncrypted String   // AES-256-GCM encrypted
   redirectUri        String?
@@ -37,8 +38,9 @@ model PlatformAppConfig {
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@unique([userId, platform])
+  @@unique([userId, platform, appId])
   @@index([userId])
+  @@index([userId, platform])
   @@map("platform_app_configs")
 }
 

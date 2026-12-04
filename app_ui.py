@@ -44,20 +44,27 @@ import pipeline_tracker as tracker
 import importlib.util
 
 _LOADED_MODS = {}
+_LOAD_MOD_LOCK = threading.Lock()
 
 def load_mod(name, fname):
-    if name in _LOADED_MODS:
-        return _LOADED_MODS[name]
-    if name in sys.modules:
-        _LOADED_MODS[name] = sys.modules[name]
-        return sys.modules[name]
-    p = os.path.join(SRC_DIR, fname)
-    s = importlib.util.spec_from_file_location(name, p)
-    m = importlib.util.module_from_spec(s)
-    sys.modules[name] = m
-    s.loader.exec_module(m)
-    _LOADED_MODS[name] = m
-    return m
+    with _LOAD_MOD_LOCK:
+        if name in _LOADED_MODS:
+            return _LOADED_MODS[name]
+        if name in sys.modules:
+            _LOADED_MODS[name] = sys.modules[name]
+            return sys.modules[name]
+        p = os.path.join(SRC_DIR, fname)
+        s = importlib.util.spec_from_file_location(name, p)
+        m = importlib.util.module_from_spec(s)
+        sys.modules[name] = m
+        try:
+            s.loader.exec_module(m)
+        except BaseException:
+            if sys.modules.get(name) is m:
+                sys.modules.pop(name, None)
+            raise
+        _LOADED_MODS[name] = m
+        return m
 
 content_mod  = load_mod("content", "01_content.py")
 ai_mod       = load_mod("ai_content", "01_ai_content.py")
@@ -1652,34 +1659,91 @@ HTML_TEMPLATE = """
         <div class="datta-card p-5 space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-500/20 pb-3">
             <div>
-              <h3 class="text-sm font-bold">Cấu Hình OAuth App (PostgreSQL AES-256-GCM + .env Fallback)</h3>
-              <p class="opacity-70">Lưu App ID / Client Secret trực tiếp vào PostgreSQL theo từng workspace, ưu tiên ghi đè file .env.</p>
+              <h3 class="text-sm font-bold">Cấu Hình Nhiều Hồ Sơ OAuth App (DB AES-256-GCM + .env Fallback)</h3>
+              <p class="opacity-70">Lưu nhiều bộ App ID / Client ID cho mỗi nền tảng trong Database, chọn bộ đang kích hoạt hoặc chuyển về .env bất cứ lúc nào.</p>
             </div>
-            <span class="px-2.5 py-1 rounded-full bg-indigo-500/15 text-indigo-500 font-bold">DB + .env Fallback</span>
+            <span class="px-2.5 py-1 rounded-full bg-indigo-500/15 text-indigo-500 font-bold">Multi-Profile DB + .env</span>
           </div>
 
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div v-for="cfg in autopub.platformConfigs" :key="'cfg-' + cfg.platform"
               class="p-4 rounded-xl border border-slate-500/25 space-y-3">
-              <div class="flex items-center justify-between">
+              <div class="flex items-center justify-between gap-2">
                 <div class="flex items-center gap-2 font-bold text-sm">
                   <span :class="['w-6 h-6 rounded flex items-center justify-center text-xs', apPlatformMeta(cfg.platform).bg]">{{ apPlatformMeta(cfg.platform).icon }}</span>
                   <span>{{ cfg.platform }}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-slate-500/15 text-[10px] font-semibold opacity-80">
+                    {{ (cfg.profiles || []).length }} hồ sơ DB
+                  </span>
                 </div>
-                <span :class="['px-2 py-0.5 rounded-full text-[10px] font-bold', cfg.source === 'DATABASE' ? 'bg-emerald-500/15 text-emerald-500' : (cfg.source === 'ENV' ? 'bg-amber-500/15 text-amber-500' : 'bg-slate-500/15 text-slate-400')]">
-                  {{ cfg.source === 'DATABASE' ? 'Database' : (cfg.source === 'ENV' ? 'From .env' : 'Not Set') }}
-                </span>
+                <div class="flex items-center gap-1.5">
+                  <span :class="['px-2 py-0.5 rounded-full text-[10px] font-bold', cfg.source === 'DATABASE' ? 'bg-emerald-500/15 text-emerald-500' : (cfg.source === 'ENV' ? 'bg-amber-500/15 text-amber-500' : 'bg-slate-500/15 text-slate-400')]">
+                    {{ cfg.source === 'DATABASE' ? ('DB: ' + (cfg.label || 'Active')) : (cfg.source === 'ENV' ? 'From .env' : 'Not Set') }}
+                  </span>
+                  <button type="button" @click="apNewPlatformProfile(cfg.platform)"
+                    class="px-2 py-0.5 rounded border border-indigo-500/40 text-indigo-500 text-[10px] font-bold cursor-pointer hover:bg-indigo-500/10">
+                    + Thêm bộ mới
+                  </button>
+                </div>
               </div>
 
-              <div v-if="autopub.configDrafts[cfg.platform]">
+              <!-- Danh sách các hồ sơ đã lưu cho nền tảng này -->
+              <div class="space-y-1.5 max-h-40 overflow-y-auto pr-0.5">
+                <div v-for="prof in (cfg.profiles || [])" :key="'prof-' + prof.id"
+                  :class="['p-2 rounded-lg border flex items-center justify-between gap-2', prof.isActive ? 'border-emerald-500/50 bg-emerald-500/10' : 'border-slate-500/20']">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-1.5">
+                      <span class="font-bold truncate">{{ prof.label || 'Hồ sơ DB' }}</span>
+                      <span v-if="prof.isActive" class="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-500 text-[10px] font-bold">Đang dùng</span>
+                    </div>
+                    <div class="text-[10px] opacity-75 font-mono truncate">{{ prof.appId }}</div>
+                  </div>
+                  <div class="flex items-center gap-1 shrink-0">
+                    <button v-if="!prof.isActive" type="button" @click="apActivatePlatformConfig(cfg.platform, prof.id)"
+                      class="px-2 py-1 rounded bg-emerald-600 text-white text-[10px] font-bold cursor-pointer">Dùng</button>
+                    <button type="button" @click="apEditPlatformProfile(cfg.platform, prof)"
+                      class="px-2 py-1 rounded border text-[10px] font-semibold cursor-pointer">Sửa</button>
+                    <button type="button" @click="apDeletePlatformConfig(cfg.platform, prof.id)"
+                      class="px-2 py-1 rounded bg-rose-600/90 text-white text-[10px] font-bold cursor-pointer">Xóa</button>
+                  </div>
+                </div>
+
+                <div v-if="cfg.envFallback && cfg.envFallback.appId"
+                  :class="['p-2 rounded-lg border flex items-center justify-between gap-2', cfg.source === 'ENV' ? 'border-amber-500/50 bg-amber-500/10' : 'border-slate-500/20 opacity-80']">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-1.5">
+                      <span class="font-bold">Mặc định (.env)</span>
+                      <span v-if="cfg.source === 'ENV'" class="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-500 text-[10px] font-bold">Đang dùng</span>
+                    </div>
+                    <div class="text-[10px] opacity-75 font-mono truncate">{{ cfg.envFallback.appId }}</div>
+                  </div>
+                  <button v-if="cfg.source === 'DATABASE'" type="button" @click="apUseEnvPlatformConfig(cfg.platform)"
+                    class="px-2 py-1 rounded border text-[10px] font-semibold cursor-pointer shrink-0">Dùng .env</button>
+                </div>
+              </div>
+
+              <!-- Form thêm mới / sửa hồ sơ OAuth -->
+              <div v-if="autopub.configDrafts[cfg.platform]" class="pt-2 border-t border-slate-500/20">
+                <div class="flex items-center justify-between mb-1.5">
+                  <span class="text-[11px] font-bold text-indigo-400">
+                    {{ autopub.configDrafts[cfg.platform].id ? '✏️ Đang sửa hồ sơ đã lưu' : '➕ Thêm hồ sơ OAuth mới' }}
+                  </span>
+                  <button v-if="autopub.configDrafts[cfg.platform].id" type="button" @click="apNewPlatformProfile(cfg.platform)"
+                    class="text-[10px] underline opacity-75 cursor-pointer">Hủy sửa</button>
+                </div>
+
+                <label class="block font-semibold mb-1">Tên gợi nhớ (tùy chọn)</label>
+                <input v-model="autopub.configDrafts[cfg.platform].label" type="text"
+                  :placeholder="'VD: ' + cfg.platform + ' Project #2'" class="w-full glass-input rounded-lg px-3 py-1.5 text-xs mb-2">
+
                 <label class="block font-semibold mb-1">{{ cfg.platform === 'TIKTOK' ? 'Client Key' : (cfg.platform === 'YOUTUBE' ? 'Client ID' : 'App ID') }}</label>
                 <input v-model="autopub.configDrafts[cfg.platform].appId" type="text" placeholder="Nhập App ID / Client Key" class="w-full glass-input rounded-lg px-3 py-1.5 text-xs mb-2">
 
                 <label class="block font-semibold mb-1">
-                  App Secret <span v-if="cfg.hasSecret" class="text-emerald-500 font-normal">(đã lưu — bỏ trống để giữ nguyên)</span>
+                  App Secret <span v-if="autopub.configDrafts[cfg.platform].id" class="text-emerald-500 font-normal">(bỏ trống để giữ secret cũ)</span>
                 </label>
                 <input v-model="autopub.configDrafts[cfg.platform].appSecret" type="password"
-                  :placeholder="cfg.hasSecret ? '•••••••• (giữ nguyên)' : 'Nhập App Secret'"
+                  :placeholder="autopub.configDrafts[cfg.platform].id ? '•••••••• (giữ nguyên)' : 'Nhập App Secret'"
                   class="w-full glass-input rounded-lg px-3 py-1.5 text-xs mb-2">
 
                 <label class="block font-semibold mb-1">OAuth Redirect URI</label>
@@ -1687,14 +1751,14 @@ HTML_TEMPLATE = """
                   :placeholder="'http://localhost:3000/api/social-accounts/' + cfg.platform.toLowerCase() + '/callback'"
                   class="w-full glass-input rounded-lg px-3 py-1.5 text-xs mb-3">
 
-                <div class="flex items-center gap-2">
+                <div class="flex flex-wrap items-center gap-2">
                   <button type="button" @click="apSavePlatformConfig(cfg.platform)"
                     :disabled="autopub.savingConfigPlatform === cfg.platform"
                     class="px-3 py-1.5 rounded-lg datta-btn-purple font-bold cursor-pointer">
-                    {{ autopub.savedConfigPlatform === cfg.platform ? '✓ Đã lưu!' : (autopub.savingConfigPlatform === cfg.platform ? 'Đang lưu...' : 'Lưu vào DB') }}
+                    {{ autopub.savedConfigPlatform === cfg.platform ? '✓ Đã lưu!' : (autopub.savingConfigPlatform === cfg.platform ? 'Đang lưu...' : (autopub.configDrafts[cfg.platform].id ? 'Cập nhật hồ sơ' : 'Lưu thêm vào DB')) }}
                   </button>
-                  <button v-if="cfg.source === 'DATABASE'" type="button" @click="apDeletePlatformConfig(cfg.platform)"
-                    class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">Khôi phục .env</button>
+                  <button v-if="cfg.source === 'DATABASE'" type="button" @click="apUseEnvPlatformConfig(cfg.platform)"
+                    class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">Chuyển về .env</button>
                 </div>
               </div>
             </div>
@@ -6638,8 +6702,8 @@ HTML_TEMPLATE = """
             bgm_volume: 0.30,
             auto_detect_sub_box: true,
             subtitle_cover_mode: 'blur_band',
-            mask_y_percent: 0.72,
-            mask_height_percent: 0.14,
+            mask_y_percent: 0.76,
+            mask_height_percent: 0.18,
             mask_bg_opacity: 0.75,
             subtitles_enabled: true,
             subtitle_y_percent: 0.76,

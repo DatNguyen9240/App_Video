@@ -12,7 +12,11 @@ describe('SettingsService (DB PlatformAppConfig)', () => {
     platformAppConfig: {
       findMany: jest.Mock;
       findUnique: jest.Mock;
-      upsert: jest.Mock;
+      findFirst: jest.Mock;
+      create: jest.Mock;
+      update: jest.Mock;
+      updateMany: jest.Mock;
+      delete: jest.Mock;
       deleteMany: jest.Mock;
     };
   };
@@ -23,7 +27,11 @@ describe('SettingsService (DB PlatformAppConfig)', () => {
       platformAppConfig: {
         findMany: jest.fn().mockResolvedValue([]),
         findUnique: jest.fn().mockResolvedValue(null),
-        upsert: jest.fn(),
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn(),
+        update: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        delete: jest.fn(),
         deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
     };
@@ -56,14 +64,26 @@ describe('SettingsService (DB PlatformAppConfig)', () => {
     service = module.get<SettingsService>(SettingsService);
   });
 
-  it('should return DB configs merged with .env fallback', async () => {
+  it('should return DB configs (multiple profiles) merged with .env fallback', async () => {
     prisma.platformAppConfig.findMany.mockResolvedValue([
       {
+        id: 'cfg-tt-1',
+        label: 'TikTok App 1',
         platform: Platform.TIKTOK,
         appId: 'db_tt_key',
         appSecretEncrypted: 'enc:db_tt_sec',
         redirectUri: 'http://localhost:3000/tt/cb',
         isActive: true,
+        updatedAt: new Date(),
+      },
+      {
+        id: 'cfg-tt-2',
+        label: 'TikTok App 2',
+        platform: Platform.TIKTOK,
+        appId: 'db_tt_key_2',
+        appSecretEncrypted: 'enc:db_tt_sec_2',
+        redirectUri: 'http://localhost:3000/tt/cb',
+        isActive: false,
         updatedAt: new Date(),
       },
     ]);
@@ -74,12 +94,17 @@ describe('SettingsService (DB PlatformAppConfig)', () => {
 
     expect(fb?.source).toBe('ENV');
     expect(fb?.appId).toBe('env_meta_id');
+    expect(fb?.profiles).toHaveLength(0);
     expect(tt?.source).toBe('DATABASE');
     expect(tt?.appId).toBe('db_tt_key');
+    expect(tt?.profiles).toHaveLength(2);
+    expect(tt?.profiles[1].appId).toBe('db_tt_key_2');
   });
 
-  it('should encrypt appSecret when upserting to DB', async () => {
-    prisma.platformAppConfig.upsert.mockResolvedValue({
+  it('should encrypt appSecret and create new profile without overwriting different appId', async () => {
+    prisma.platformAppConfig.create.mockResolvedValue({
+      id: 'cfg-fb-2',
+      label: 'FB App 2',
       platform: Platform.FACEBOOK,
       appId: 'new_fb_id',
       redirectUri: null,
@@ -88,12 +113,15 @@ describe('SettingsService (DB PlatformAppConfig)', () => {
     });
 
     const saved = await service.upsertPlatformConfig('user-1', Platform.FACEBOOK, {
+      label: 'FB App 2',
       appId: 'new_fb_id',
       appSecret: 'plain_secret',
     });
 
     expect(encryption.encrypt).toHaveBeenCalledWith('plain_secret');
+    expect(prisma.platformAppConfig.updateMany).toHaveBeenCalled();
     expect(saved.source).toBe('DATABASE');
+    expect(saved.id).toBe('cfg-fb-2');
   });
 
   it('should throw BadRequestException if creating config without appSecret', async () => {
@@ -102,8 +130,9 @@ describe('SettingsService (DB PlatformAppConfig)', () => {
     ).rejects.toThrow(BadRequestException);
   });
 
-  it('should resolve DB credentials first and fall back to .env', async () => {
-    prisma.platformAppConfig.findUnique.mockResolvedValueOnce({
+  it('should resolve active DB credentials first and fall back to .env', async () => {
+    prisma.platformAppConfig.findFirst.mockResolvedValueOnce({
+      id: 'cfg-fb-1',
       platform: Platform.FACEBOOK,
       appId: 'db_fb_id',
       appSecretEncrypted: 'enc:db_fb_secret',
@@ -115,9 +144,39 @@ describe('SettingsService (DB PlatformAppConfig)', () => {
     expect(fromDb?.source).toBe('DATABASE');
     expect(fromDb?.appSecret).toBe('db_fb_secret');
 
-    prisma.platformAppConfig.findUnique.mockResolvedValueOnce(null);
+    prisma.platformAppConfig.findFirst.mockResolvedValueOnce(null);
     const fromEnv = await service.resolveCredentials('user-1', Platform.FACEBOOK);
     expect(fromEnv?.source).toBe('ENV');
     expect(fromEnv?.appId).toBe('env_meta_id');
+  });
+
+  it('should activate a specific profile and switch back to .env cleanly', async () => {
+    prisma.platformAppConfig.findFirst.mockResolvedValueOnce({
+      id: 'cfg-yt-2',
+      userId: 'user-1',
+      platform: Platform.YOUTUBE,
+      appId: 'yt_2',
+      isActive: false,
+    });
+    prisma.platformAppConfig.update.mockResolvedValueOnce({
+      id: 'cfg-yt-2',
+      label: 'YT 2',
+      platform: Platform.YOUTUBE,
+      appId: 'yt_2',
+      isActive: true,
+    });
+
+    const act = await service.activatePlatformConfig('user-1', Platform.YOUTUBE, 'cfg-yt-2');
+    expect(act.isActive).toBe(true);
+    expect(prisma.platformAppConfig.updateMany).toHaveBeenCalledWith({
+      where: { userId: 'user-1', platform: Platform.YOUTUBE, id: { not: 'cfg-yt-2' } },
+      data: { isActive: false },
+    });
+
+    await service.useEnvPlatformConfig('user-1', Platform.YOUTUBE);
+    expect(prisma.platformAppConfig.updateMany).toHaveBeenLastCalledWith({
+      where: { userId: 'user-1', platform: Platform.YOUTUBE },
+      data: { isActive: false },
+    });
   });
 });

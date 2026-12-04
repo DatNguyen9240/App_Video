@@ -190,6 +190,7 @@ def synthesize_capcut_tts(
     std_fn = standardize_fn or _default_standardize_mp3
 
     last_err = "unknown error"
+    tmp_out = f"{output_path}.capcut.{threading.get_ident()}.mp3"
     for attempt in range(1, max(1, int(max_retries)) + 1):
         try:
             create_res = client.create_tts_task(texts=clean_text, voice=clean_voice, rate=speed)
@@ -226,16 +227,22 @@ def synthesize_capcut_tts(
             if len(resp.content) < 400:
                 raise RuntimeError(f"CapCut audio too small ({len(resp.content)} bytes)")
 
-            with open(output_path, "wb") as f:
+            with open(tmp_out, "wb") as f:
                 f.write(resp.content)
 
-            if std_fn(output_path, extra_filter=extra_filter):
+            if std_fn(tmp_out, extra_filter=extra_filter):
+                os.replace(tmp_out, output_path)
                 return True
             raise RuntimeError("Standardize MP3 failed for CapCut audio")
         except Exception as exc:
             last_err = str(exc)
+            if os.path.exists(tmp_out):
+                try:
+                    os.remove(tmp_out)
+                except OSError:
+                    pass
             if attempt < max_retries:
-                time.sleep(0.8 * attempt)
+                time.sleep(0.9 * attempt)
 
     print(f"  ⚠️ CapCut TTS lỗi ({clean_voice}): {last_err}")
     return False
@@ -363,11 +370,12 @@ def synthesize_edge_tts(
 
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
     std_fn = standardize_fn or _default_standardize_mp3
+    tmp_edge = f"{output_path}.edge.{threading.get_ident()}.mp3"
 
     async def _run():
         import edge_tts
         comm = edge_tts.Communicate(clean_text, clean_voice, rate=rate_val, pitch=pitch_val)
-        await comm.save(output_path)
+        await comm.save(tmp_edge)
 
     err_holder: List[str] = []
 
@@ -380,9 +388,18 @@ def synthesize_edge_tts(
     t = threading.Thread(target=_thread_target, daemon=True)
     t.start()
     t.join(timeout=45.0)
-    if err_holder:
-        print(f"  ⚠️ Edge-TTS lỗi ({clean_voice}): {err_holder[0]}")
+    try:
+        if err_holder:
+            print(f"  ⚠️ Edge-TTS lỗi ({clean_voice}): {err_holder[0]}")
+            return False
+        if os.path.exists(tmp_edge) and os.path.getsize(tmp_edge) > 400:
+            if std_fn(tmp_edge, extra_filter=extra_filter):
+                os.replace(tmp_edge, output_path)
+                return True
         return False
-    if os.path.exists(output_path) and os.path.getsize(output_path) > 400:
-        return std_fn(output_path, extra_filter=extra_filter)
-    return False
+    finally:
+        if os.path.exists(tmp_edge):
+            try:
+                os.remove(tmp_edge)
+            except OSError:
+                pass

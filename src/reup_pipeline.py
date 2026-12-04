@@ -12,7 +12,9 @@ Quy trình tự động:
      áp bộ lọc chống trùng lặp (anti-reup), chuẩn màu bt709 và burn-in phụ đề ASS sắc nét.
 """
 
+import hashlib
 import html
+import importlib.util
 import json
 import math
 import os
@@ -24,7 +26,7 @@ import threading
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 SRC_DIR = os.path.dirname(os.path.abspath(__file__))
 BASE_DIR = os.path.dirname(SRC_DIR)
@@ -67,6 +69,9 @@ def get_ffprobe_exe() -> str:
 
 
 def _get_ytdlp_base_cmd() -> List[str]:
+    """Ưu tiên `python -m yt_dlp` để tránh lỗi Windows Application Control (WinError 4551) chặn yt-dlp.exe."""
+    if importlib.util.find_spec("yt_dlp") is not None:
+        return [sys.executable, "-m", "yt_dlp"]
     if shutil.which("yt-dlp"):
         return ["yt-dlp"]
     return [sys.executable, "-m", "yt_dlp"]
@@ -1065,17 +1070,216 @@ def extract_and_translate_segments(
         "literal": "Dịch sát nghĩa, giữ đúng thông tin gốc nhưng câu từ tiếng Việt tự nhiên.",
         "natural": "Dịch tự nhiên, trôi chảy như người Việt bản xứ kể chuyện.",
         "viral": "Bản địa hóa theo phong cách viral TikTok/Reels/Threads Việt Nam: câu mở đầu (0-3s) cực kỳ tò mò bắt tai, câu từ ngắn gọn sắc bén dễ đọc thành tiếng.",
+        "review_phim": "Kể chuyện / review cuốn hút, mạch lạc, giữ đúng mạch thoại gốc.",
+        "funny": "Hài hước, duyên dáng kiểu Gen Z Việt Nam nhưng không bỏ sót nội dung gốc.",
+        "dramatic": "Kịch tính, nhấn nhá cao trào tự nhiên nhưng bám sát toàn bộ thoại gốc.",
+        "serious": "Nghiêm túc, rõ ràng, chuẩn xác từng câu thoại.",
     }.get(translation_mode, "Dịch tự nhiên, ngắn gọn, cuốn hút.")
 
     extra_note = f"\nYêu cầu thêm từ người dùng: {custom_prompt.strip()}" if custom_prompt and custom_prompt.strip() else ""
-    dur_hint = f"{duration_sec:.1f} giây" if duration_sec > 0 else "tự xác định theo nội dung"
+    models = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    retired_models = set()
+
+    def _coerce_gemini_payload(raw_txt: str) -> Dict:
+        txt = (raw_txt or "").strip()
+        if txt.startswith("```"):
+            txt = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", txt).strip()
+        data = json.loads(txt)
+        if isinstance(data, list):
+            if len(data) == 1 and isinstance(data[0], dict) and ("segments" in data[0] or "video_title" in data[0]):
+                data = data[0]
+            else:
+                data = {"segments": data}
+        if not isinstance(data, dict):
+            raise ValueError(f"Expected JSON object from Gemini, got {type(data).__name__}")
+        return data
+
+    def _call_gemini_json(req_parts: List) -> Dict:
+        primary_err = None
+        last_err = None
+        active_keys = keys[:5] if keys else []
+        for round_idx in range(2):
+            saw_transient = False
+            for key in active_keys:
+                client = genai.Client(api_key=key)
+                for m in models:
+                    if m in retired_models:
+                        continue
+                    try:
+                        res = client.models.generate_content(
+                            model=m,
+                            contents=req_parts,
+                            config={"response_mime_type": "application/json"},
+                        )
+                        raw_txt = getattr(res, "text", None) or ""
+                        return _coerce_gemini_payload(raw_txt)
+                    except Exception as e:
+                        err_s = str(e)
+                        low_e = err_s.lower()
+                        if "404" in err_s or "not_found" in low_e or "no longer available" in low_e:
+                            retired_models.add(m)
+                        if any(tok in low_e for tok in ("429", "resource_exhausted", "503", "unavailable", "deadline", "timeout", "500")):
+                            saw_transient = True
+                        if primary_err is None and m in ("gemini-3.5-flash", "gemini-3.5-flash-lite"):
+                            primary_err = f"{m}: {err_s}"
+                        last_err = f"{m}: {err_s}"
+                        continue
+            if not saw_transient or round_idx == 1:
+                break
+            default_tracker.check_cancelled()
+            time.sleep(2.5)
+        raise RuntimeError(f"Gemini không thể phân tích/dịch video Reup: {primary_err or last_err}")
+
+    def _sanitize_segments(raw_segs: List, max_ms: int, offset_ms: int = 0) -> List[Dict]:
+        cleaned: List[Dict] = []
+        upper_ms = max(1000, int(max_ms))
+        for item in raw_segs or []:
+            if not isinstance(item, dict):
+                continue
+            vi_txt = str(item.get("vi_text") or "").strip()
+            if not vi_txt:
+                continue
+            try:
+                st = int(float(item.get("start_ms") or 0))
+            except (TypeError, ValueError):
+                st = 0
+            try:
+                en = int(float(item.get("end_ms") or (st + 2500)))
+            except (TypeError, ValueError):
+                en = st + 2500
+            st = max(0, min(st, max(0, upper_ms - 300)))
+            en = max(st + 250, min(en, upper_ms))
+            cleaned.append({
+                "start_ms": offset_ms + st,
+                "end_ms": offset_ms + en,
+                "original_text": str(item.get("original_text") or "").strip(),
+                "vi_text": vi_txt,
+            })
+        return cleaned
+
+    audio_dur_sec = float(duration_sec or 0.0)
+    wav_seg = None
+    if has_audio and os.path.exists(audio_wav):
+        try:
+            wav_seg = AudioSegment.from_wav(audio_wav)
+            if len(wav_seg) > 0:
+                audio_dur_sec = len(wav_seg) / 1000.0
+        except Exception:
+            wav_seg = None
+
+    CHUNK_SEC = 45.0
+    if has_audio and audio_dur_sec > 50.0:
+        chunks_dir = os.path.join(work_dir, "audio_chunks")
+        os.makedirs(chunks_dir, exist_ok=True)
+        total_dur_ms = int(round(audio_dur_sec * 1000))
+        num_chunks = max(1, math.ceil(audio_dur_sec / CHUNK_SEC))
+        merged_segments: List[Dict] = []
+        meta_title = ""
+        meta_caption = ""
+        meta_hashtags = ""
+        prev_tail: List[str] = []
+
+        for c_idx in range(num_chunks):
+            default_tracker.check_cancelled()
+            ch_start_s = c_idx * CHUNK_SEC
+            ch_dur_s = min(CHUNK_SEC, max(0.5, audio_dur_sec - ch_start_s))
+            ch_dur_ms = int(round(ch_dur_s * 1000))
+            ch_offset_ms = int(round(ch_start_s * 1000))
+            ch_mp3 = os.path.join(chunks_dir, f"chunk_{c_idx:03d}.mp3")
+
+            subprocess.run(
+                [
+                    ffmpeg_exe, "-y", "-nostdin",
+                    "-ss", f"{ch_start_s:.3f}",
+                    "-t", f"{ch_dur_s:.3f}",
+                    "-i", audio_wav if os.path.exists(audio_wav) else audio_mp3,
+                    "-ac", "1", "-ar", "16000", "-b:a", "48k", ch_mp3,
+                ],
+                capture_output=True, check=True, timeout=45,
+            )
+            if not os.path.exists(ch_mp3) or os.path.getsize(ch_mp3) < 800:
+                continue
+
+            # Bỏ qua chunk im lặng hoàn toàn
+            is_silent = False
+            try:
+                if wav_seg is not None:
+                    seg_slice = wav_seg[ch_offset_ms:min(total_dur_ms, ch_offset_ms + ch_dur_ms)]
+                    if len(seg_slice) > 0 and seg_slice.dBFS < -55.0:
+                        is_silent = True
+            except Exception:
+                pass
+            if is_silent:
+                continue
+
+            pct = 28 + int(((c_idx + 1) / num_chunks) * 18)
+            default_tracker.update_progress(pct, f"Gemini AI đang bóc thoại & dịch phần {c_idx + 1}/{num_chunks}...")
+
+            ctx_hint = ""
+            if prev_tail:
+                ctx_hint = "\nNgữ cảnh 2 câu ngay trước đó (giữ đồng nhất tên nhân vật & cách xưng hô):\n- " + "\n- ".join(prev_tail[-2:])
+
+            need_meta = (c_idx == 0)
+            meta_instr = (
+                "4. Tạo thêm 'video_title' (tiêu đề ngắn in hoa dưới 10 từ), 'video_caption' (caption đăng TikTok/Reels), 'hashtags' (5-7 hashtag).\n"
+                if need_meta
+                else "4. Đặt 'video_title', 'video_caption', 'hashtags' là chuỗi rỗng \"\".\n"
+            )
+            ch_prompt = (
+                f"Bạn là biên tập viên Reup Video chuyên nghiệp. Đây là PHẦN {c_idx + 1}/{num_chunks} của video, độ dài ĐÚNG {ch_dur_s:.1f} giây (0ms đến {ch_dur_ms}ms).\n"
+                f"Chế độ dịch/viết lại: {mode_desc}{extra_note}{ctx_hint}\n\n"
+                "NHIỆM VỤ BẮT BUỘC:\n"
+                "1. Nghe KỸ TỪNG GIÂY đoạn audio đính kèm và bóc tách + dịch ĐẦY ĐỦ 100% MỌI LỜI THOẠI sang tiếng Việt. TUYỆT ĐỐI KHÔNG ĐƯỢC tóm tắt hay bỏ sót bất kỳ câu thoại nào.\n"
+                f"2. Mọi start_ms và end_ms PHẢI là thời gian CỤC BỘ trong đoạn {ch_dur_s:.1f} giây này (0 <= start_ms < end_ms <= {ch_dur_ms}). Không được vượt quá {ch_dur_ms}.\n"
+                "3. Với mỗi câu thoại, điền 'original_text' (nguyên văn tiếng gốc) và 'vi_text' (tiếng Việt ngắn gọn, tự nhiên, 8-22 từ để đọc kịp tốc độ).\n"
+                f"{meta_instr}"
+                "Trả về JSON chuẩn:\n"
+                '{"video_title": "...", "video_caption": "...", "hashtags": "...", "segments": [{"id": 1, "start_ms": 0, "end_ms": 2800, "original_text": "...", "vi_text": "..."}]}'
+            )
+            with open(ch_mp3, "rb") as f:
+                ch_bytes = f.read()
+
+            parsed_ch = _call_gemini_json([ch_prompt, types.Part.from_bytes(data=ch_bytes, mime_type="audio/mp3")])
+            if need_meta:
+                meta_title = str(parsed_ch.get("video_title") or "").strip()
+                meta_caption = str(parsed_ch.get("video_caption") or "").strip()
+                meta_hashtags = str(parsed_ch.get("hashtags") or "").strip()
+
+            ch_segs = _sanitize_segments(parsed_ch.get("segments") or [], ch_dur_ms, offset_ms=ch_offset_ms)
+            if not ch_segs:
+                # Thử lại 1 lần nếu Gemini bỏ trống chunk có âm thanh
+                try:
+                    parsed_retry = _call_gemini_json([ch_prompt, types.Part.from_bytes(data=ch_bytes, mime_type="audio/mp3")])
+                    ch_segs = _sanitize_segments(parsed_retry.get("segments") or [], ch_dur_ms, offset_ms=ch_offset_ms)
+                except Exception:
+                    ch_segs = []
+
+            for seg in ch_segs:
+                merged_segments.append(seg)
+                prev_tail.append(seg["vi_text"])
+
+        if merged_segments:
+            merged_segments.sort(key=lambda s: (s["start_ms"], s["end_ms"]))
+            for i_s, seg in enumerate(merged_segments, 1):
+                seg["id"] = i_s
+                seg["end_ms"] = min(total_dur_ms, max(seg["start_ms"] + 250, seg["end_ms"]))
+            return {
+                "video_title": meta_title,
+                "video_caption": meta_caption,
+                "hashtags": meta_hashtags,
+                "segments": merged_segments,
+                "original_audio_wav": audio_wav if os.path.exists(audio_wav) else "",
+            }
+
+    dur_hint = f"{audio_dur_sec:.1f} giây" if audio_dur_sec > 0 else "tự xác định theo nội dung"
+    max_total_ms = int(round(audio_dur_sec * 1000)) if audio_dur_sec > 0 else 600000
 
     prompt = (
-        f"Bạn là biên tập viên Reup Video chuyên nghiệp. Tổng thời lượng video: {dur_hint}.\n"
+        f"Bạn là biên tập viên Reup Video chuyên nghiệp. Tổng thời lượng video: {dur_hint} (0ms đến {max_total_ms}ms).\n"
         f"Chế độ dịch/viết lại: {mode_desc}{extra_note}\n\n"
-        "NHIỆM VỤ:\n"
-        "1. Nghe toàn bộ lời thoại (hoặc quan sát các khung hình nếu không có thoại) trong file đính kèm.\n"
-        "2. Chia thành các phân đoạn lời thoại/lời bình liên tiếp nhau theo thời gian (start_ms, end_ms) sao cho khớp nhịp video và mỗi đoạn dài vừa phải (10-22 từ tiếng Việt để đọc kịp tốc độ).\n"
+        "NHIỆM VỤ BẮT BUỘC:\n"
+        "1. Nghe toàn bộ lời thoại (hoặc quan sát các khung hình nếu không có thoại) trong file đính kèm và dịch ĐẦY ĐỦ 100% MỌI CÂU THOẠI. TUYỆT ĐỐI KHÔNG bỏ sót hoặc chỉ tóm tắt vài đoạn.\n"
+        f"2. Mọi start_ms và end_ms PHẢI nằm trong khoảng [0, {max_total_ms}] khớp đúng nhịp video, mỗi đoạn dài vừa phải (8-22 từ tiếng Việt để đọc kịp tốc độ).\n"
         "3. Với mỗi đoạn, điền 'original_text' (ngôn ngữ gốc hoặc mô tả cảnh ngắn) và 'vi_text' (lời thoại tiếng Việt sẽ dùng để lồng tiếng AI và hiện phụ đề).\n"
         "4. Tạo thêm 'video_title' (tiêu đề ngắn in hoa dưới 10 từ), 'video_caption' (caption đăng TikTok/Reels), 'hashtags' (5-7 hashtag).\n"
         "Trả về JSON chuẩn theo cấu trúc:\n"
@@ -1100,27 +1304,16 @@ def extract_and_translate_segments(
             with open(fp, "rb") as f:
                 parts.append(types.Part.from_bytes(data=f.read(), mime_type="image/jpeg"))
 
-    models = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
-    last_err = None
-    for key in keys[:3]:
-        client = genai.Client(api_key=key)
-        for m in models:
-            try:
-                res = client.models.generate_content(
-                    model=m,
-                    contents=parts,
-                    config={"response_mime_type": "application/json"},
-                )
-                raw_txt = getattr(res, "text", None) or ""
-                parsed = json.loads(raw_txt)
-                segs = parsed.get("segments") or []
-                if segs:
-                    parsed["original_audio_wav"] = audio_wav if has_audio and os.path.exists(audio_wav) else ""
-                    return parsed
-            except Exception as e:
-                last_err = e
-                continue
-    raise RuntimeError(f"Gemini không thể phân tích/dịch video Reup: {last_err}")
+    parsed = _call_gemini_json(parts)
+    raw_segs = parsed.get("segments") or []
+    sanitized = _sanitize_segments(raw_segs, max_total_ms, offset_ms=0)
+    if sanitized:
+        for i_s, seg in enumerate(sanitized, 1):
+            seg["id"] = i_s
+        parsed["segments"] = sanitized
+        parsed["original_audio_wav"] = audio_wav if has_audio and os.path.exists(audio_wav) else ""
+        return parsed
+    raise RuntimeError("Gemini trả về danh sách phân đoạn thoại trống.")
 
 
 def _load_audio_via_ffmpeg(audio_path: str, tmp_wav_path: str = "") -> AudioSegment:
@@ -1192,6 +1385,11 @@ def synthesize_reup_tts(
     def _synth_one(item: Tuple[int, Dict, str, str, str]) -> Tuple[int, Dict, str, str, str, float]:
         default_tracker.check_cancelled()
         idx, seg, text, mp3_out, wav_out = item
+        if os.path.exists(mp3_out) and os.path.getsize(mp3_out) < 200:
+            try:
+                os.remove(mp3_out)
+            except OSError:
+                pass
         t0 = time.monotonic()
         tts_mod.text_to_speech(text=text, output_path=mp3_out, voice=voice, rate=rate)
         return idx, seg, text, mp3_out, wav_out, max(0.0, time.monotonic() - t0)
@@ -1207,19 +1405,43 @@ def synthesize_reup_tts(
             except Exception:
                 pass
 
+    total = len(valid_items)
+    done_cnt = 0
+    failed_items: List[Tuple[int, Dict, str, str, str]] = []
     if use_parallel and len(valid_items) > 1:
-        max_w = min(3, len(valid_items))
+        max_w = min(2, len(valid_items))
         with ThreadPoolExecutor(max_workers=max_w) as ex:
-            futures = [ex.submit(_synth_one, it) for it in valid_items]
-            total = len(futures)
-            for done_cnt, fut in enumerate(as_completed(futures), 1):
-                seg_idx, _seg, text, _mp3, _wav, elapsed = fut.result()
-                _emit_tts_log(done_cnt, total, seg_idx, text, elapsed)
+            future_map = {ex.submit(_synth_one, it): it for it in valid_items}
+            for fut in as_completed(future_map):
+                it = future_map[fut]
+                try:
+                    seg_idx, _seg, text, _mp3, _wav, elapsed = fut.result()
+                    done_cnt += 1
+                    _emit_tts_log(done_cnt, total, seg_idx, text, elapsed)
+                except Exception as exc:
+                    if "PipelineCancelledError" in type(exc).__name__:
+                        raise
+                    failed_items.append(it)
     else:
-        total = len(valid_items)
-        for done_cnt, it in enumerate(valid_items, 1):
+        for it in valid_items:
+            try:
+                seg_idx, _seg, text, _mp3, _wav, elapsed = _synth_one(it)
+                done_cnt += 1
+                _emit_tts_log(done_cnt, total, seg_idx, text, elapsed)
+            except Exception as exc:
+                if "PipelineCancelledError" in type(exc).__name__:
+                    raise
+                failed_items.append(it)
+
+    if failed_items:
+        default_tracker.log(f"⚠️ {len(failed_items)} câu TTS bị nghẽn tạm thời, đang chạy lượt phục hồi tuần tự...", level="WARN")
+        time.sleep(1.5)
+        for it in failed_items:
+            default_tracker.check_cancelled()
             seg_idx, _seg, text, _mp3, _wav, elapsed = _synth_one(it)
+            done_cnt += 1
             _emit_tts_log(done_cnt, total, seg_idx, text, elapsed)
+            time.sleep(0.25)
 
     cursor_ms = 0
     enriched = []
@@ -1533,6 +1755,55 @@ def _escape_ffmpeg_sub_path(path: str) -> str:
     return p
 
 
+def _compute_subtitle_mask_rect(
+    src_w: int,
+    src_h: int,
+    out_w: int,
+    out_h: int,
+    frame_mode: str,
+    crop_ratio: float,
+    mask_y_percent: float,
+    mask_height_percent: float,
+) -> Tuple[int, int, int, int]:
+    """Map source-relative subtitle band (y%, h%) onto the rendered foreground rectangle in (out_w, out_h)."""
+    sw = max(1, int(src_w or out_w))
+    sh = max(1, int(src_h or out_h))
+
+    y_top_src = max(0.0, min(0.95, float(mask_y_percent or 0.76)))
+    h_src = max(0.05, min(0.45, float(mask_height_percent or 0.18)))
+    y_bot_src = min(1.0, y_top_src + h_src)
+
+    if crop_ratio < 0.999:
+        margin = (1.0 - crop_ratio) / 2.0
+        y_top_crop = max(0.0, min(1.0, (y_top_src - margin) / crop_ratio))
+        y_bot_crop = max(y_top_crop + 0.04, min(1.0, (y_bot_src - margin) / crop_ratio))
+    else:
+        y_top_crop, y_bot_crop = y_top_src, y_bot_src
+
+    if frame_mode in ("fill_crop", "crop_fill", "ratio_4x5"):
+        scale = max(out_w / float(sw), out_h / float(sh))
+        fg_w = float(out_w)
+        fg_h = sh * scale
+        fg_x0 = 0.0
+        fg_y0 = (out_h - fg_h) / 2.0
+    else:
+        scale = min(out_w / float(sw), out_h / float(sh))
+        fg_w = sw * scale
+        fg_h = sh * scale
+        fg_x0 = (out_w - fg_w) / 2.0
+        fg_y0 = (out_h - fg_h) / 2.0
+
+    raw_y1 = fg_y0 + fg_h * y_top_crop
+    raw_y2 = fg_y0 + fg_h * y_bot_crop
+    y1 = max(0, min(out_h - 32, int(round(raw_y1))))
+    y2 = max(y1 + 32, min(out_h, int(round(raw_y2))))
+    band_h = max(32, min(int(out_h * 0.45), y2 - y1))
+    band_y = max(0, min(out_h - band_h, y1))
+    band_x = max(0, int(round(fg_x0 + fg_w * 0.03)))
+    band_w = max(64, min(out_w - band_x, int(round(fg_w * 0.94))))
+    return band_x, band_y, band_w, band_h
+
+
 def render_reup_video(
     source_video: str,
     mixed_audio_wav: str,
@@ -1545,8 +1816,8 @@ def render_reup_video(
     duration_sec: float = 0.0,
     *,
     subtitle_cover_mode: str = "blur_band",
-    mask_y_percent: float = 0.72,
-    mask_height_percent: float = 0.14,
+    mask_y_percent: float = 0.76,
+    mask_height_percent: float = 0.18,
     mask_bg_opacity: float = 0.75,
     zoom_percent: int = 102,
     meme_inserts: Optional[List[Dict]] = None,
@@ -1556,11 +1827,16 @@ def render_reup_video(
     """
     Render video Reup (9:16 1080x1920 hoặc 4:5 1080x1350 @ 30fps):
     - Hỗ trợ nền mờ / fill crop / 4:5 + zoom anti-reup + mirror
-    - Che phụ đề cũ (blur_band / solid_box / none) theo tọa độ tùy biến
+    - Che phụ đề cũ (blur_band / solid_box / none) theo tọa độ ánh xạ đúng vùng video gốc
     - Burn phụ đề ASS mới + chèn Meme overlay + Logo tùy chọn
     """
     ffmpeg_exe = get_ffmpeg_exe()
     os.makedirs(os.path.dirname(output_mp4), exist_ok=True)
+
+    src_info = probe_video_info(source_video)
+    src_w = int(src_info.get("width") or 1080)
+    src_h = int(src_info.get("height") or 1920)
+    vid_dur = src_info.get("duration") or 0.0
 
     out_w = 1080
     out_h = 1350 if frame_mode == "ratio_4x5" else 1920
@@ -1594,22 +1870,24 @@ def render_reup_video(
         filters.append(f"{cur}{','.join(anti_ops)}[anti_v]")
         cur = "[anti_v]"
 
-    # 3. Che phụ đề cũ theo mode (blur_band | solid_box | none)
+    # 3. Che phụ đề cũ theo mode (blur_band | solid_box | none) — ánh xạ chính xác lên khung video foreground
     cover_mode = (subtitle_cover_mode or "blur_band").lower()
     if mask_old_sub and cover_mode != "none":
-        band_w = 920
-        band_x = 80
-        band_h = max(60, min(int(out_h * float(mask_height_percent or 0.14)), int(out_h * 0.45)))
-        band_y = max(0, min(int(out_h * float(mask_y_percent or 0.72)), out_h - band_h))
+        band_x, band_y, band_w, band_h = _compute_subtitle_mask_rect(
+            src_w, src_h, out_w, out_h, frame_mode, crop_ratio, mask_y_percent, mask_height_percent
+        )
         if cover_mode == "solid_box":
             op = max(0.1, min(float(mask_bg_opacity or 0.75), 1.0))
             filters.append(f"{cur}drawbox=x={band_x}:y={band_y}:w={band_w}:h={band_h}:color=black@{op:.2f}:t=fill[masked_v]")
             cur = "[masked_v]"
         else:
+            low_w = max(48, band_w // 12)
+            low_h = max(24, band_h // 4)
+            blur_r = max(1, min(3, min(low_w, low_h) // 4))
             filters.append(f"{cur}split=2[main_s][sub_s]")
             filters.append(
                 f"[sub_s]crop={band_w}:{band_h}:{band_x}:{band_y},"
-                f"scale=230:52,boxblur=4:2,scale={band_w}:{band_h}:flags=bilinear,eq=brightness=-0.18[blur_band]"
+                f"scale={low_w}:{low_h},boxblur={blur_r}:2,scale={band_w}:{band_h}:flags=bilinear,eq=brightness=-0.22[blur_band]"
             )
             filters.append(f"[main_s][blur_band]overlay={band_x}:{band_y}[masked_v]")
             cur = "[masked_v]"
@@ -1666,7 +1944,6 @@ def render_reup_video(
         enc_args.extend(["-quality", "speed"])
 
     # Tính -t chính xác (min giữa video và audio) để tránh lỗi -shortest tràn RAM (-12 ENOMEM) trên FFmpeg 9.x
-    vid_dur = probe_video_info(source_video).get("duration") or 0.0
     aud_dur = probe_video_info(mixed_audio_wav).get("duration") or 0.0
     if vid_dur > 0 and aud_dur > 0:
         target_dur = min(vid_dur, aud_dur)
@@ -1768,6 +2045,47 @@ def _find_valid_cached_source(work_dir: str) -> Optional[str]:
     return None
 
 
+def _url_cache_meta_path(source_url: str) -> str:
+    clean = normalize_video_url(source_url) or str(source_url or "").strip()
+    digest = hashlib.sha256(clean.encode("utf-8", errors="ignore")).hexdigest()[:16]
+    return os.path.join(REUP_WORK_DIR, "_url_cache", f"{digest}.json")
+
+
+def _find_cached_source_for_url(source_url: str) -> Optional[str]:
+    meta_path = _url_cache_meta_path(source_url)
+    if not os.path.isfile(meta_path):
+        return None
+    try:
+        with open(meta_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        cand = str((data or {}).get("source_video") or "").strip()
+        if not cand or not os.path.isfile(cand) or os.path.getsize(cand) <= 10240:
+            return None
+        info = probe_video_info(cand)
+        if float(info.get("duration") or 0.0) > 0.0:
+            return cand
+    except Exception:
+        return None
+    return None
+
+
+def _save_cached_source_for_url(source_url: str, source_video: str) -> None:
+    if not source_url or not source_video or not os.path.isfile(source_video):
+        return
+    try:
+        if os.path.getsize(source_video) <= 10240:
+            return
+        meta_path = _url_cache_meta_path(source_url)
+        payload = {
+            "url": normalize_video_url(source_url) or str(source_url).strip(),
+            "source_video": os.path.abspath(source_video),
+            "saved_at": int(time.time()),
+        }
+        _atomic_write_text(meta_path, json.dumps(payload, ensure_ascii=False, indent=2))
+    except Exception:
+        pass
+
+
 def run_reup_pipeline(
     source_url: str,
     voice: Optional[str] = None,
@@ -1829,7 +2147,7 @@ def run_reup_pipeline(
     os.makedirs(work_dir, exist_ok=True)
     os.makedirs(FINAL_DIR, exist_ok=True)
 
-    source_video = _find_valid_cached_source(work_dir)
+    source_video = _find_valid_cached_source(work_dir) or _find_cached_source_for_url(source_url)
     if source_video:
         default_tracker.start_step("script", f"Tái sử dụng video nguồn đã tải sẵn ({os.path.basename(source_video)})...", percent=18)
         if stage_cb:
@@ -1844,6 +2162,7 @@ def run_reup_pipeline(
             browser_cookies=browser_cookies,
             custom_cookies=custom_cookies,
         )
+        _save_cached_source_for_url(source_url, source_video)
         if stage_cb:
             stage_cb("downloaded", source_video)
 

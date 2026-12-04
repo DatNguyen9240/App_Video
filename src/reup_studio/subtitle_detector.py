@@ -126,7 +126,7 @@ def _detect_with_gemini_vision(sheet_path: Path) -> Optional[Dict[str, Any]]:
     for key in keys[:2]:
         try:
             client = genai.Client(api_key=key)
-            for model_name in ("gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-3.5-flash"):
+            for model_name in ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-flash"):
                 try:
                     res = client.models.generate_content(
                         model=model_name,
@@ -138,13 +138,15 @@ def _detect_with_gemini_vision(sheet_path: Path) -> Optional[Dict[str, Any]]:
                     )
                     raw = (getattr(res, "text", None) or "").strip()
                     data = json.loads(raw)
-                    if not data.get("has_subtitle"):
+                    if isinstance(data, list):
+                        data = data[0] if data and isinstance(data[0], dict) else {}
+                    if not isinstance(data, dict) or not data.get("has_subtitle"):
                         return {"detected": False, "source": "gemini_vision", "confidence": float(data.get("confidence") or 0.7)}
                     y_top = float(data.get("y_top_percent") or 0.0)
                     y_bot = float(data.get("y_bottom_percent") or 0.0)
                     if 0.35 <= y_top < y_bot <= 0.98:
-                        height_pct = max(0.06, min(0.35, (y_bot - y_top) + 0.02))
-                        y_pct = max(0.35, min(0.90, y_top - 0.01))
+                        height_pct = max(0.10, min(0.36, (y_bot - y_top) + 0.045))
+                        y_pct = max(0.35, min(0.88, y_top - 0.025))
                         return {
                             "detected": True,
                             "source": "gemini_vision",
@@ -216,6 +218,87 @@ def _detect_with_opencv_heuristic(frames: List[Path], crop_bottom_ratio: float =
     }
 
 
+def _detect_with_pillow_heuristic(frames: List[Path], crop_bottom_ratio: float = 0.45) -> Optional[Dict[str, Any]]:
+    """Pure-Pillow fallback to locate horizontal high-contrast subtitle bands when OpenCV is absent."""
+    try:
+        from PIL import Image
+    except Exception:
+        return None
+
+    row_scores: List[float] = []
+    bins = 100
+    acc = [0.0] * bins
+    used = 0
+
+    for fp in frames:
+        try:
+            with Image.open(fp) as im:
+                rgb = im.convert("RGB")
+                w, h = rgb.size
+                if w < 32 or h < 32:
+                    continue
+                # Downscale to fast fixed grid preserving vertical proportions
+                tw = 160
+                th = max(90, int(round(160 * h / float(w))))
+                small = rgb.resize((tw, th)).convert("L")
+                px = small.load()
+                y_start = int(th * (1.0 - crop_bottom_ratio))
+                x_left = int(tw * 0.12)
+                x_right = int(tw * 0.88)
+                span_x = max(1, x_right - x_left)
+                for y in range(y_start, th):
+                    bright_edges = 0.0
+                    bright_runs = 0.0
+                    for x in range(x_left + 1, x_right):
+                        val = px[x, y]
+                        prev = px[x - 1, y]
+                        diff = abs(val - prev)
+                        if val >= 205 and diff >= 35:
+                            bright_edges += 2.0
+                        elif diff >= 65:
+                            bright_edges += 1.0
+                        if val >= 220:
+                            bright_runs += 0.25
+                    norm_y = y / float(th)
+                    b_idx = min(bins - 1, max(0, int(norm_y * bins)))
+                    acc[b_idx] += (bright_edges + bright_runs) / span_x
+                used += 1
+        except Exception:
+            continue
+
+    if used == 0:
+        return None
+
+    row_scores = [v / used for v in acc]
+    start_bin = max(50, int((1.0 - crop_bottom_ratio) * bins))
+    sub_slice = row_scores[start_bin:97]
+    if not sub_slice:
+        return None
+    peak_val = max(sub_slice)
+    if peak_val < 0.04:
+        return None
+
+    peak_bin = start_bin + sub_slice.index(peak_val)
+    thresh = max(0.025, peak_val * 0.30)
+    b_top = peak_bin
+    while b_top > start_bin and row_scores[b_top - 1] >= thresh:
+        b_top -= 1
+    b_bot = peak_bin
+    while b_bot < 96 and row_scores[b_bot + 1] >= thresh:
+        b_bot += 1
+
+    y_pct = max(0.50, min(0.84, (b_top / float(bins)) - 0.06))
+    y_end = min(0.97, ((b_bot + 1) / float(bins)) + 0.03)
+    h_pct = max(0.16, min(0.35, y_end - y_pct))
+    return {
+        "detected": True,
+        "source": "pillow_heuristic",
+        "mask_y_percent": round(y_pct, 3),
+        "mask_height_percent": round(h_pct, 3),
+        "confidence": round(min(0.95, max(0.35, peak_val * 2.5)), 2),
+    }
+
+
 def detect_subtitle_band(
     video_path: str,
     work_dir: str,
@@ -250,5 +333,9 @@ def detect_subtitle_band(
     heur = _detect_with_opencv_heuristic(frames)
     if heur is not None:
         return heur
+
+    pil_heur = _detect_with_pillow_heuristic(frames)
+    if pil_heur is not None:
+        return pil_heur
 
     return {"detected": False, "source": "none_found"}

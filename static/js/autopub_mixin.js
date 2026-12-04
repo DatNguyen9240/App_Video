@@ -987,29 +987,61 @@
         this.autopub.platformConfigs = arr;
         const drafts = {};
         for (const cfg of arr) {
+          const activeDb = (cfg.profiles || []).find(p => p.isActive) || null;
           drafts[cfg.platform] = {
-            appId: cfg.appId || '',
+            id: activeDb ? activeDb.id : '',
+            label: activeDb ? (activeDb.label || '') : '',
+            appId: activeDb ? (activeDb.appId || '') : '',
             appSecret: '',
-            redirectUri: cfg.redirectUri || ''
+            redirectUri: (activeDb && activeDb.redirectUri) || cfg.redirectUri || (cfg.envFallback && cfg.envFallback.redirectUri) || ''
           };
         }
         this.autopub.configDrafts = drafts;
       },
 
+      apNewPlatformProfile(platform) {
+        const cfg = (this.autopub.platformConfigs || []).find(c => c.platform === platform) || {};
+        const defaultRedirect = cfg.redirectUri || (cfg.envFallback && cfg.envFallback.redirectUri) || '';
+        this.autopub.configDrafts[platform] = {
+          id: '',
+          label: '',
+          appId: '',
+          appSecret: '',
+          redirectUri: defaultRedirect
+        };
+      },
+
+      apEditPlatformProfile(platform, profile) {
+        this.autopub.configDrafts[platform] = {
+          id: profile.id || '',
+          label: profile.label || '',
+          appId: profile.appId || '',
+          appSecret: '',
+          redirectUri: profile.redirectUri || ''
+        };
+      },
+
       async apSavePlatformConfig(platform) {
         const draft = this.autopub.configDrafts[platform] || {};
+        if (!(draft.appId || '').trim()) {
+          this.notify(`Vui lòng nhập App ID / Client ID cho ${platform}.`, 'error');
+          return;
+        }
         this.autopub.savingConfigPlatform = platform;
         try {
           await this.apFetch(`/settings/platform-configs/${encodeURIComponent(platform)}`, {
             method: 'PUT',
             body: JSON.stringify({
+              id: (draft.id || '').trim() || undefined,
+              label: (draft.label || '').trim() || undefined,
               appId: (draft.appId || '').trim(),
               appSecret: (draft.appSecret || '').trim() || undefined,
-              redirectUri: (draft.redirectUri || '').trim() || undefined
+              redirectUri: (draft.redirectUri || '').trim() || undefined,
+              isActive: true
             })
           });
           this.autopub.savedConfigPlatform = platform;
-          this.notify(`Đã lưu cấu hình OAuth ${platform} vào PostgreSQL!`, 'success');
+          this.notify(`Đã lưu hồ sơ OAuth ${platform} vào Database!`, 'success');
           setTimeout(() => {
             if (this.autopub.savedConfigPlatform === platform) this.autopub.savedConfigPlatform = '';
           }, 2500);
@@ -1021,13 +1053,41 @@
         }
       },
 
-      async apDeletePlatformConfig(platform) {
+      async apActivatePlatformConfig(platform, profileId) {
         try {
-          await this.apFetch(`/settings/platform-configs/${encodeURIComponent(platform)}`, { method: 'DELETE' });
-          this.notify(`Đã khôi phục cấu hình ${platform} về .env!`, 'success');
+          await this.apFetch(`/settings/platform-configs/${encodeURIComponent(platform)}/${encodeURIComponent(profileId)}/activate`, {
+            method: 'PATCH'
+          });
+          this.notify(`Đã kích hoạt hồ sơ OAuth ${platform}!`, 'success');
           await this.loadAutopubSettings();
         } catch (e) {
-          this.notify(`Lỗi khôi phục ${platform}: ${e.message}`, 'error');
+          this.notify(`Lỗi kích hoạt hồ sơ ${platform}: ${e.message}`, 'error');
+        }
+      },
+
+      async apUseEnvPlatformConfig(platform) {
+        try {
+          await this.apFetch(`/settings/platform-configs/${encodeURIComponent(platform)}/use-env`, {
+            method: 'POST'
+          });
+          this.notify(`Đã chuyển ${platform} về mặc định .env (vẫn giữ nguyên các hồ sơ DB)!`, 'success');
+          await this.loadAutopubSettings();
+        } catch (e) {
+          this.notify(`Lỗi chuyển .env cho ${platform}: ${e.message}`, 'error');
+        }
+      },
+
+      async apDeletePlatformConfig(platform, profileId = '') {
+        if (profileId && !window.confirm(`Xóa hồ sơ OAuth này khỏi ${platform}?`)) return;
+        try {
+          const url = profileId
+            ? `/settings/platform-configs/${encodeURIComponent(platform)}/${encodeURIComponent(profileId)}`
+            : `/settings/platform-configs/${encodeURIComponent(platform)}`;
+          await this.apFetch(url, { method: 'DELETE' });
+          this.notify(profileId ? `Đã xóa hồ sơ OAuth ${platform}!` : `Đã xóa toàn bộ hồ sơ DB của ${platform} về .env!`, 'success');
+          await this.loadAutopubSettings();
+        } catch (e) {
+          this.notify(`Lỗi xóa cấu hình ${platform}: ${e.message}`, 'error');
         }
       }
     }
