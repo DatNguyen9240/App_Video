@@ -83,8 +83,19 @@ def _get_gemini_keys() -> List[str]:
 
 def _default_variables(post_text: str) -> Dict[str, str]:
     clean = re.sub(r"\s+", " ", (post_text or "").strip())
+    low = clean.lower()
     words = clean.split()
     top_words = " ".join(words[:4]).upper() if words else "CHUYỆN THREADS HOT"
+    if "trump" in low or "trăm" in low:
+        return {
+            "scene": "in a sunlit Vietnamese bamboo forest with dramatic golden light",
+            "main_character": "a humorous cute chibi-style Donald Trump character wearing a suit and red tie",
+            "emotion_pose": "looking shocked and scratching his head in confusion",
+            "key_prop": "a giant glowing bamboo stalk with one hundred segments",
+            "headline_top": top_words[:32],
+            "headline_bottom": "CHUYỆN GÌ ĐÂY?!",
+            "meme_choice": "Surprised Pikachu face",
+        }
     return {
         "scene": "in a busy Vietnamese street cafe at dusk with warm practical lights and realistic everyday background",
         "main_character": "a young Vietnamese office worker in casual everyday clothes",
@@ -180,44 +191,153 @@ def _save_vertical_9x16_jpeg(raw_bytes: bytes, out_jpg: str) -> bool:
         return False
 
 
+def _get_ffmpeg_exe() -> str:
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return "ffmpeg"
+
+
+def _extract_video_frame_image(video_path: str, seek_sec: float = 1.5):
+    """Extract a single RGB PIL.Image frame from an MP4 file using imageio_ffmpeg."""
+    import subprocess
+    from PIL import Image
+
+    if not video_path or not os.path.exists(video_path):
+        return None
+    tmp_frame = f"{video_path}.thumb_tmp_{os.getpid()}.jpg"
+    try:
+        subprocess.run(
+            [_get_ffmpeg_exe(), "-y", "-ss", str(seek_sec), "-i", video_path, "-vframes", "1", "-q:v", "2", tmp_frame],
+            capture_output=True,
+            timeout=15,
+        )
+        if os.path.exists(tmp_frame) and os.path.getsize(tmp_frame) > 1000:
+            with Image.open(tmp_frame) as raw:
+                return raw.convert("RGB")
+    except Exception:
+        return None
+    finally:
+        if os.path.exists(tmp_frame):
+            try:
+                os.remove(tmp_frame)
+            except OSError:
+                pass
+    return None
+
+
+def _pick_meme_sticker_image(meme_choice: str = "", target_w: int = 380):
+    """Build a die-cut white-bordered meme sticker from local MP4 meme catalog or PNG stickers."""
+    from PIL import Image, ImageDraw, ImageOps
+
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sticker_raw = None
+
+    # 1. Try matching local video meme frame
+    try:
+        import meme_sound_manager
+        picked = meme_sound_manager.pick_meme_with_audio(keywords=meme_choice or "shock", require_audio=False)
+        if picked and picked.get("visual_path") and os.path.exists(picked["visual_path"]):
+            sticker_raw = _extract_video_frame_image(picked["visual_path"], seek_sec=0.8)
+    except Exception:
+        pass
+
+    # 2. Fallback to any PNG sticker in assets/memes/
+    if sticker_raw is None:
+        memes_dir = os.path.join(base_dir, "assets", "memes")
+        if os.path.isdir(memes_dir):
+            for fname in os.listdir(memes_dir):
+                if fname.lower().endswith(".png"):
+                    try:
+                        with Image.open(os.path.join(memes_dir, fname)) as im:
+                            sticker_raw = im.convert("RGB")
+                            break
+                    except Exception:
+                        continue
+
+    if sticker_raw is None:
+        return None
+
+    aspect = sticker_raw.height / max(1, sticker_raw.width)
+    th = max(240, min(460, int(target_w * aspect)))
+    cropped = ImageOps.fit(sticker_raw, (target_w, th), method=Image.Resampling.LANCZOS).convert("RGBA")
+
+    pad = 12
+    canvas = Image.new("RGBA", (target_w + pad * 2, th + pad * 2), (0, 0, 0, 0))
+    border_mask = Image.new("L", (target_w + pad * 2, th + pad * 2), 0)
+    ImageDraw.Draw(border_mask).rounded_rectangle([0, 0, target_w + pad * 2 - 1, th + pad * 2 - 1], radius=34, fill=255)
+    white_bg = Image.new("RGBA", (target_w + pad * 2, th + pad * 2), (255, 255, 255, 255))
+    canvas.paste(white_bg, (0, 0), border_mask)
+
+    inner_mask = Image.new("L", (target_w, th), 0)
+    ImageDraw.Draw(inner_mask).rounded_rectangle([0, 0, target_w - 1, th - 1], radius=24, fill=255)
+    canvas.paste(cropped, (pad, pad), inner_mask)
+    return canvas
+
+
+def _generate_pollinations_base_image(variables: Dict[str, str]) -> Optional[bytes]:
+    """Generate a free AI photorealistic/chibi 9:16 base image via Pollinations FLUX when Gemini Image hits 429."""
+    try:
+        import urllib.parse
+        import requests
+
+        scene_prompt = (
+            f"Photorealistic vertical 9:16 photo shot on phone, no text, no watermark, no words. "
+            f"Scene: {variables.get('scene', '')}. "
+            f"Main subject: {variables.get('main_character', '')}, {variables.get('emotion_pose', '')}. "
+            f"Key prop: {variables.get('key_prop', '')}. Natural lighting, realistic skin texture, clean centered subject."
+        )
+        encoded = urllib.parse.quote(scene_prompt[:700])
+        url = f"https://image.pollinations.ai/prompt/{encoded}?width=1080&height=1920&nologo=true&model=flux"
+        resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
+        ct = (resp.headers.get("Content-Type") or "").lower()
+        if resp.status_code == 200 and "image" in ct and len(resp.content) > 8000:
+            return resp.content
+    except Exception:
+        pass
+    return None
+
+
 def render_styled_fallback_thumbnail(
     out_jpg: str,
     variables: Dict[str, str],
     video_path: Optional[str] = None,
+    ai_base_bytes: Optional[bytes] = None,
 ) -> bool:
-    """Render a clean 9:16 (1080x1920) styled thumbnail from a video frame + AI headlines when Image API is quota-limited."""
+    """Render a 9:16 (1080x1920) thumbnail with AI/video base + meme sticker + bold Vietnamese headlines."""
     try:
-        import subprocess
         from PIL import Image, ImageDraw, ImageFont, ImageOps
 
         w, h = 1080, 1920
         base_img = None
-        if video_path and os.path.exists(video_path):
-            tmp_frame = out_jpg + ".frame.jpg"
+        if ai_base_bytes:
             try:
-                ffmpeg_exe = "ffmpeg"
-                try:
-                    import bg_audio
-                    ffmpeg_exe = bg_audio.get_ffmpeg_exe()
-                except Exception:
-                    pass
-                subprocess.run(
-                    [ffmpeg_exe, "-y", "-ss", "1.5", "-i", video_path, "-vframes", "1", "-q:v", "2", tmp_frame],
-                    capture_output=True,
-                    timeout=15,
-                )
-                if os.path.exists(tmp_frame) and os.path.getsize(tmp_frame) > 1000:
-                    with Image.open(tmp_frame) as raw:
-                        base_img = ImageOps.fit(raw.convert("RGB"), (w, h), method=Image.Resampling.LANCZOS)
-            finally:
-                if os.path.exists(tmp_frame):
-                    try:
-                        os.remove(tmp_frame)
-                    except OSError:
-                        pass
+                with Image.open(io.BytesIO(ai_base_bytes)) as raw:
+                    rgb = raw.convert("RGB")
+                    # Crop bottom 6% to remove any third-party corner watermark cleanly
+                    if rgb.height > 200:
+                        rgb = rgb.crop((0, 0, rgb.width, int(rgb.height * 0.94)))
+                    base_img = ImageOps.fit(rgb, (w, h), method=Image.Resampling.LANCZOS)
+            except Exception:
+                base_img = None
+
+        if base_img is None and video_path and os.path.exists(video_path):
+            vid_frame = _extract_video_frame_image(video_path, seek_sec=1.5)
+            if vid_frame is not None:
+                base_img = ImageOps.fit(vid_frame, (w, h), method=Image.Resampling.LANCZOS)
 
         if base_img is None:
-            base_img = Image.new("RGB", (w, h), (18, 22, 36))
+            base_img = Image.new("RGB", (w, h), (22, 27, 42))
+
+        # Paste ONE die-cut meme sticker on the right side at shoulder height
+        sticker = _pick_meme_sticker_image(variables.get("meme_choice", ""), target_w=370)
+        if sticker is not None:
+            base_rgba = base_img.convert("RGBA")
+            sx = w - sticker.width - 36
+            sy = int(h * 0.44)
+            base_rgba.paste(sticker, (sx, sy), sticker)
+            base_img = base_rgba.convert("RGB")
 
         draw = ImageDraw.Draw(base_img)
 
@@ -352,7 +472,20 @@ def generate_gemini_thumbnail(
                     if not last_error:
                         last_error = f"imagen-3.0: {str(exc)[:180]}"
 
-    # Styled 9:16 fallback using AI-extracted headline_top + headline_bottom on real video frame
+    # Tier 2: Pollinations.ai FLUX AI base scene + Pillow Vietnamese headlines & meme sticker
+    if fallback_card_fn is None or video_path or keys:
+        ai_base = _generate_pollinations_base_image(variables)
+        if ai_base and render_styled_fallback_thumbnail(out_jpg, variables, video_path=video_path, ai_base_bytes=ai_base):
+            return {
+                "ok": True,
+                "source": "pollinations_flux_composite",
+                "thumbnail_path": out_jpg,
+                "variables": variables,
+                "prompt": prompt,
+                "error": last_error,
+            }
+
+    # Tier 3: Styled 9:16 fallback using AI-extracted headline_top + headline_bottom + meme sticker on real video frame
     if video_path and os.path.exists(video_path) and render_styled_fallback_thumbnail(out_jpg, variables, video_path=video_path):
         return {
             "ok": True,

@@ -501,6 +501,39 @@ def get_realistic_avatar(username: str, size: int = AVATAR_SIZE, avatar_source: 
 
 # ─── Render Thẻ POST (Bài đăng chính) ─────────────────────────────────────────
 
+def _draw_threads_brand_mark(img: Image.Image, right_x: int, center_y: int, color=(17, 17, 17)):
+    """Draw vector Threads swirl '@' icon + bold italic 'threads' wordmark matching Screenshot 4."""
+    brand_font = _load_font("arialbi.ttf", 36)
+    word = "threads"
+    d_tmp = ImageDraw.Draw(img)
+    w_bbox = d_tmp.textbbox((0, 0), word, font=brand_font)
+    word_w = int(w_bbox[2] - w_bbox[0])
+    word_h = int(w_bbox[3] - w_bbox[1])
+
+    # Draw supersampled swirl '@' icon (34x34 target)
+    icon_sz = 34
+    ss = 4
+    S = icon_sz * ss
+    ic = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    idraw = ImageDraw.Draw(ic)
+    lw = int(3.0 * ss)
+    c_rgba = (*color[:3], 255)
+    # Outer C-like swirl arc
+    idraw.arc([int(0.10*S), int(0.08*S), int(0.90*S), int(0.92*S)], start=35, end=320, fill=c_rgba, width=lw)
+    # Inner 'a' loop
+    idraw.ellipse([int(0.30*S), int(0.32*S), int(0.68*S), int(0.70*S)], outline=c_rgba, width=lw)
+    # Right tail connecting inner loop to outer arc
+    idraw.arc([int(0.50*S), int(0.28*S), int(0.86*S), int(0.72*S)], start=270, end=75, fill=c_rgba, width=lw)
+    ic_small = ic.resize((icon_sz, icon_sz), Image.Resampling.LANCZOS)
+
+    gap = 10
+    total_w = icon_sz + gap + word_w
+    start_x = int(right_x - total_w)
+    img.paste(ic_small, (start_x, int(center_y - icon_sz // 2)), ic_small)
+    word_y = int(center_y - (w_bbox[1] + w_bbox[3]) / 2)
+    d_tmp.text((start_x + icon_sz + gap, word_y), word, font=brand_font, fill=color)
+
+
 def _render_threads_post_card(username: str, content: str, avatar_color: str = None,
                               is_verified: bool = False, likes: int = 0,
                               time_str: str = "12 giờ", theme: str = None,
@@ -514,15 +547,16 @@ def _render_threads_post_card(username: str, content: str, avatar_color: str = N
     dummy = Image.new("RGB", (1, 1))
     d_dummy = ImageDraw.Draw(dummy)
 
-    max_text_w = CARD_W - PAD * 2
+    pad = 36
+    av_sz = 56
+    rad = 20
+    max_text_w = CARD_W - pad * 2
 
-    # Nếu bật chế độ Progressive Reveal, kích thước thẻ luôn cố định theo toàn bộ bài để không bao giờ bị giật
     full_text = total_sentences_content if total_sentences_content else content
     full_lines = wrap_text(full_text, FONT_BODY, max_text_w, d_dummy, FONT_EMOJI_BODY)
-    line_h = 48
+    line_h = 46
     text_h = len(full_lines) * line_h
 
-    # Xử lý các dòng hiển thị cho bước hiện tại
     if visible_sentence_count is not None and total_sentences_content:
         raw_s = [s.strip() for s in re.split(r"(?<=[.!?\n])\s+", total_sentences_content.strip()) if s.strip()]
         partial_text = " ".join(raw_s[:visible_sentence_count])
@@ -530,7 +564,6 @@ def _render_threads_post_card(username: str, content: str, avatar_color: str = N
     else:
         display_lines = wrap_text(content, FONT_BODY, max_text_w, d_dummy, FONT_EMOJI_BODY)
 
-    # Xử lý ảnh minh họa đính kèm bên trong thẻ (nếu được bật)
     att_resized = None
     att_mask = None
     att_h = 0
@@ -545,97 +578,79 @@ def _render_threads_post_card(username: str, content: str, avatar_color: str = N
 
                 att_resized = att_raw.convert("RGBA").resize((target_w, target_h), Image.Resampling.LANCZOS)
                 att_mask = Image.new("L", (target_w, target_h), 0)
-                ImageDraw.Draw(att_mask).rounded_rectangle([0, 0, target_w - 1, target_h - 1], radius=18, fill=255)
+                ImageDraw.Draw(att_mask).rounded_rectangle([0, 0, target_w - 1, target_h - 1], radius=16, fill=255)
 
                 draw_border = ImageDraw.Draw(att_resized)
-                draw_border.rounded_rectangle([0, 0, target_w - 1, target_h - 1], radius=18, outline=t["card_outline"], width=1)
+                draw_border.rounded_rectangle([0, 0, target_w - 1, target_h - 1], radius=16, outline=t["card_outline"], width=1)
                 att_h = target_h + 16
         except Exception as e:
             print(f"  ⚠️ Lỗi xử lý ảnh minh họa đính kèm: {e}")
 
-    card_h = PAD + AVATAR_SIZE + 22 + text_h + att_h + 26 + ICON_SIZE + PAD
-    card_h = max(card_h, 240)
+    card_h = pad + av_sz + 20 + text_h + att_h + 24 + ICON_SIZE + pad
+    card_h = max(card_h, 220)
 
     img = Image.new("RGBA", (CARD_W, card_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    # 1. Đổ bóng (Drop Shadow 3D)
-    draw.rounded_rectangle([2, SHADOW_OFFSET, CARD_W - 3, card_h - 1], radius=RADIUS, fill=t["shadow"])
+    # Flat clean card matching Screenshot 4
+    draw.rounded_rectangle([0, 0, CARD_W - 1, card_h - 1], radius=rad,
+                           fill=(*t["card_bg"], 255), outline=t["card_outline"], width=1)
 
-    # 2. Mặt card chính
-    draw.rounded_rectangle([0, 0, CARD_W - 1, card_h - SHADOW_OFFSET - 1], radius=RADIUS,
-                           fill=(*t["card_bg"], 255), outline=t["card_outline"], width=2)
+    av_img = get_realistic_avatar(username, size=av_sz, avatar_source=avatar_source)
+    img.paste(av_img, (pad, pad), av_img)
 
-    # 3. Avatar tròn người thật chân thực
-    av_img = get_realistic_avatar(username, size=AVATAR_SIZE, avatar_source=avatar_source)
-    img.paste(av_img, (PAD, PAD), av_img)
-
-    # 4. Header: CĂN THẲNG TRỤC NGANG HOÀN TOÀN (Center Y = PAD + AVATAR_SIZE / 2)
-    header_center_y = PAD + AVATAR_SIZE // 2
-
-    user_x = PAD + AVATAR_SIZE + 16
+    header_center_y = pad + av_sz // 2
+    user_x = pad + av_sz + 14
     u_bbox = draw.textbbox((0, 0), username, font=FONT_USERNAME)
     u_y = int(header_center_y - (u_bbox[1] + u_bbox[3]) / 2)
     draw.text((user_x, u_y), username, font=FONT_USERNAME, fill=t["text_username"])
     user_w = draw.textlength(username, font=FONT_USERNAME)
 
-    curr_x = user_x + user_w
     if is_verified:
-        badge = get_verified_badge_img(size=22)
-        badge_y = int(header_center_y - 11)
-        img.paste(badge, (int(curr_x + 8), badge_y), badge)
-        curr_x += 34
+        badge = get_verified_badge_img(size=20)
+        badge_y = int(header_center_y - 10)
+        img.paste(badge, (int(user_x + user_w + 8), badge_y), badge)
 
-    t_bbox = draw.textbbox((0, 0), time_str, font=FONT_TIME)
-    t_y = int(header_center_y - (t_bbox[1] + t_bbox[3]) / 2)
-    draw.text((curr_x + 10, t_y), time_str, font=FONT_TIME, fill=t["text_meta"])
+    _draw_threads_brand_mark(img, CARD_W - pad, header_center_y, color=t["logo_color"])
 
-    # 5. Logo @threads căn thẳng hàng với header
-    l_bbox = draw.textbbox((0, 0), "@threads", font=FONT_LOGO)
-    logo_w = draw.textlength("@threads", font=FONT_LOGO)
-    logo_y = int(header_center_y - (l_bbox[1] + l_bbox[3]) / 2)
-    draw.text((int(CARD_W - PAD - logo_w), logo_y), "@threads", font=FONT_LOGO, fill=t["logo_color"])
-
-    # 6. Nội dung bài viết (Hỗ trợ Emoji màu sắc thực thụ 100%)
-    content_y = PAD + AVATAR_SIZE + 22
+    content_y = pad + av_sz + 20
     for i, line in enumerate(display_lines):
-        draw_text_with_emojis(draw, (PAD, content_y + i * line_h), line, FONT_BODY, FONT_EMOJI_BODY, t["text_primary"])
+        draw_text_with_emojis(draw, (pad, content_y + i * line_h), line, FONT_BODY, FONT_EMOJI_BODY, t["text_primary"])
 
-    # 6.1. Dán ảnh minh họa câu chuyện (nếu có)
     current_bottom_y = content_y + text_h
     if att_resized and att_mask:
         img_paste_y = current_bottom_y + 14
-        img.paste(att_resized, (PAD, img_paste_y), att_mask)
+        img.paste(att_resized, (pad, img_paste_y), att_mask)
         current_bottom_y = img_paste_y + att_resized.height
 
-    # 7. Action Bar: CĂN THẲNG TRỤC NGANG 100% GIỮA ICON VÀ SỐ LIỆU
     action_center_y = current_bottom_y + 20 + ICON_SIZE // 2
 
-    likes_val = likes if likes > 0 else random.randint(12000, 35000)
-    comments_cnt = max(18, likes_val // 55)
-    reposts_cnt  = max(9, likes_val // 22)
-    shares_cnt   = max(5, likes_val // 40)
+    likes_val = likes if likes > 0 else random.randint(2500, 15000)
+    comments_cnt = max(18, likes_val // 24)
+    reposts_cnt = max(9, likes_val // 32)
 
     actions = [
-        ("heart",   format_metric(likes_val)),
+        ("heart", format_metric(likes_val)),
         ("comment", format_metric(comments_cnt)),
-        ("repost",  format_metric(reposts_cnt)),
-        ("share",   format_metric(shares_cnt))
+        ("repost", format_metric(reposts_cnt)),
+        ("share", ""),
     ]
 
-    act_x = PAD
-    gap = 48
+    act_x = pad
+    gap = 42
     for kind, val in actions:
         icon = get_action_icon_img(kind, size=ICON_SIZE, color=t["action_icon"], bg_fill=t["card_bg"])
         icon_y = int(action_center_y - ICON_SIZE / 2)
         img.paste(icon, (act_x, icon_y), icon)
 
-        val_bbox = draw.textbbox((0, 0), val, font=FONT_ACTION)
-        val_y = int(action_center_y - (val_bbox[1] + val_bbox[3]) / 2)
-        draw.text((act_x + ICON_SIZE + 8, val_y), val, font=FONT_ACTION, fill=t["action_text"])
-
-        val_w = draw.textlength(val, font=FONT_ACTION)
-        act_x += ICON_SIZE + 8 + int(val_w) + gap
+        if val:
+            val_bbox = draw.textbbox((0, 0), val, font=FONT_ACTION)
+            val_y = int(action_center_y - (val_bbox[1] + val_bbox[3]) / 2)
+            draw.text((act_x + ICON_SIZE + 8, val_y), val, font=FONT_ACTION, fill=t["action_text"])
+            val_w = draw.textlength(val, font=FONT_ACTION)
+            act_x += ICON_SIZE + 8 + int(val_w) + gap
+        else:
+            act_x += ICON_SIZE + gap
 
     return img
 
@@ -1072,97 +1087,73 @@ def _render_threads_comment_card(username: str, content: str, avatar_color: str 
     dummy = Image.new("RGB", (1, 1))
     d_dummy = ImageDraw.Draw(dummy)
 
-    max_text_w = CARD_W - PAD * 2
+    pad = 36
+    av_sz = 56
+    rad = 20
+    max_text_w = CARD_W - pad * 2
     lines = wrap_text(content, FONT_BODY_CMT, max_text_w, d_dummy, FONT_EMOJI_CMT)
     line_h = 44
     text_h = len(lines) * line_h
 
-    if not time_str:
-        time_options = ["15 phút", "45 phút", "1 giờ", "2 giờ", "3 giờ", "5 giờ"]
-        time_str = time_options[(index - 1) % len(time_options)]
-
-    reply_h = 28 if reply_to else 0
-    card_h = PAD + AVATAR_SIZE + 18 + reply_h + text_h + 24 + ICON_SIZE + PAD
-    card_h = max(card_h, 220)
+    card_h = pad + av_sz + 18 + text_h + 22 + ICON_SIZE + pad
+    card_h = max(card_h, 210)
 
     img = Image.new("RGBA", (CARD_W, card_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    # 1. Đổ bóng (Drop Shadow 3D)
-    draw.rounded_rectangle([2, SHADOW_OFFSET, CARD_W - 3, card_h - 1], radius=RADIUS, fill=t["shadow"])
+    # Flat clean card matching Screenshot 4
+    draw.rounded_rectangle([0, 0, CARD_W - 1, card_h - 1], radius=rad,
+                           fill=(*t["card_bg"], 255), outline=t["card_outline"], width=1)
 
-    # 2. Mặt card chính
-    draw.rounded_rectangle([0, 0, CARD_W - 1, card_h - SHADOW_OFFSET - 1], radius=RADIUS,
-                           fill=(*t["card_bg"], 255), outline=t["card_outline"], width=2)
+    av_img = get_realistic_avatar(username, size=av_sz, avatar_source=avatar_source)
+    img.paste(av_img, (pad, pad), av_img)
 
-    # 3. Avatar người thật chân thực
-    av_img = get_realistic_avatar(username, size=AVATAR_SIZE, avatar_source=avatar_source)
-    img.paste(av_img, (PAD, PAD), av_img)
-
-    # 4. Header: CĂN THẲNG TRỤC NGANG HOÀN TOÀN
-    header_center_y = PAD + AVATAR_SIZE // 2
-
-    user_x = PAD + AVATAR_SIZE + 16
+    header_center_y = pad + av_sz // 2
+    user_x = pad + av_sz + 14
     u_bbox = draw.textbbox((0, 0), username, font=FONT_USERNAME)
     u_y = int(header_center_y - (u_bbox[1] + u_bbox[3]) / 2)
     draw.text((user_x, u_y), username, font=FONT_USERNAME, fill=t["text_username"])
     user_w = draw.textlength(username, font=FONT_USERNAME)
 
-    curr_x = user_x + user_w
     if is_verified:
-        badge = get_verified_badge_img(size=22)
-        badge_y = int(header_center_y - 11)
-        img.paste(badge, (int(curr_x + 8), badge_y), badge)
-        curr_x += 34
+        badge = get_verified_badge_img(size=20)
+        badge_y = int(header_center_y - 10)
+        img.paste(badge, (int(user_x + user_w + 8), badge_y), badge)
 
-    t_bbox = draw.textbbox((0, 0), time_str, font=FONT_TIME)
-    t_y = int(header_center_y - (t_bbox[1] + t_bbox[3]) / 2)
-    draw.text((curr_x + 10, t_y), time_str, font=FONT_TIME, fill=t["text_meta"])
+    _draw_threads_brand_mark(img, CARD_W - pad, header_center_y, color=t["logo_color"])
 
-    # 5. Logo @threads
-    l_bbox = draw.textbbox((0, 0), "@threads", font=FONT_LOGO)
-    logo_w = draw.textlength("@threads", font=FONT_LOGO)
-    logo_y = int(header_center_y - (l_bbox[1] + l_bbox[3]) / 2)
-    draw.text((int(CARD_W - PAD - logo_w), logo_y), "@threads", font=FONT_LOGO, fill=t["logo_color"])
-
-    # 6. Nhãn "Trả lời @tác_giả"
-    cur_y = PAD + AVATAR_SIZE + 16
-    if reply_to:
-        clean_reply = reply_to.lstrip("@")
-        draw.text((PAD, cur_y), f"Trả lời @{clean_reply}", font=FONT_REPLY, fill=t["text_reply"])
-        cur_y += reply_h
-
-    # 7. Nội dung bình luận
+    cur_y = pad + av_sz + 18
     for i, line in enumerate(lines):
-        draw_text_with_emojis(draw, (PAD, cur_y + i * line_h), line, FONT_BODY_CMT, FONT_EMOJI_CMT, t["text_primary"])
+        draw_text_with_emojis(draw, (pad, cur_y + i * line_h), line, FONT_BODY_CMT, FONT_EMOJI_CMT, t["text_primary"])
 
-    # 8. Action Bar: CĂN THẲNG TRỤC NGANG 100%
     action_center_y = cur_y + text_h + 18 + ICON_SIZE // 2
 
     cmt_likes = likes if likes > 0 else random.randint(350, 4800)
-    replies_cnt = max(1, cmt_likes // 45)
-    reposts_cnt = max(1, cmt_likes // 80)
+    replies_cnt = max(1, cmt_likes // 25)
+    reposts_cnt = max(1, cmt_likes // 40)
 
     actions = [
-        ("heart",   format_metric(cmt_likes)),
+        ("heart", format_metric(cmt_likes)),
         ("comment", format_metric(replies_cnt)),
-        ("repost",  format_metric(reposts_cnt)),
-        ("share",   "Chia sẻ")
+        ("repost", format_metric(reposts_cnt)),
+        ("share", ""),
     ]
 
-    act_x = PAD
-    gap = 48
+    act_x = pad
+    gap = 42
     for kind, val in actions:
         icon = get_action_icon_img(kind, size=ICON_SIZE, color=t["action_icon"], bg_fill=t["card_bg"])
         icon_y = int(action_center_y - ICON_SIZE / 2)
         img.paste(icon, (act_x, icon_y), icon)
 
-        val_bbox = draw.textbbox((0, 0), val, font=FONT_ACTION)
-        val_y = int(action_center_y - (val_bbox[1] + val_bbox[3]) / 2)
-        draw.text((act_x + ICON_SIZE + 8, val_y), val, font=FONT_ACTION, fill=t["action_text"])
-
-        val_w = draw.textlength(val, font=FONT_ACTION)
-        act_x += ICON_SIZE + 8 + int(val_w) + gap
+        if val:
+            val_bbox = draw.textbbox((0, 0), val, font=FONT_ACTION)
+            val_y = int(action_center_y - (val_bbox[1] + val_bbox[3]) / 2)
+            draw.text((act_x + ICON_SIZE + 8, val_y), val, font=FONT_ACTION, fill=t["action_text"])
+            val_w = draw.textlength(val, font=FONT_ACTION)
+            act_x += ICON_SIZE + 8 + int(val_w) + gap
+        else:
+            act_x += ICON_SIZE + gap
 
     return img
 

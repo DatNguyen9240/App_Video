@@ -14,10 +14,28 @@ import json
 import os
 import re
 import subprocess
+import threading
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+_SYNC_LOCK = threading.Lock()
+_SYNC_STATE: Dict[str, Any] = {
+    "running": False,
+    "stage": "idle",
+    "total": 0,
+    "downloaded": 0,
+    "skipped": 0,
+    "failed": 0,
+    "message": "",
+    "last_result": None,
+}
+
+
+def get_sync_status() -> Dict[str, Any]:
+    with _SYNC_LOCK:
+        return dict(_SYNC_STATE)
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 MEMES_DIR = BASE_DIR / "assets" / "memes"
@@ -116,7 +134,7 @@ def download_drive_file(file_id: str, dest_path: Path, timeout: int = 60) -> boo
 
 
 def probe_video_metadata(video_path: Path) -> Dict[str, Any]:
-    """Use ffprobe to inspect duration, resolution, and native audio presence."""
+    """Inspect duration, resolution, and native audio presence (ffprobe -> imageio_ffmpeg -> magic header)."""
     info: Dict[str, Any] = {
         "is_valid": False,
         "duration_sec": 0.0,
@@ -124,6 +142,10 @@ def probe_video_metadata(video_path: Path) -> Dict[str, Any]:
         "height": 0,
         "has_audio": False,
     }
+    if not video_path.is_file() or video_path.stat().st_size < 2048:
+        return info
+
+    # 1. Try ffprobe if installed
     try:
         cmd = [
             "ffprobe", "-v", "quiet",
@@ -132,25 +154,68 @@ def probe_video_metadata(video_path: Path) -> Dict[str, Any]:
             str(video_path),
         ]
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
-        if res.returncode != 0 or not res.stdout.strip():
-            return info
-        data = json.loads(res.stdout)
-        streams = data.get("streams") or []
-        fmt = data.get("format") or {}
-        has_video = False
-        for st in streams:
-            ctype = st.get("codec_type")
-            if ctype == "video":
-                has_video = True
-                info["width"] = int(st.get("width") or 0)
-                info["height"] = int(st.get("height") or 0)
-            elif ctype == "audio":
-                info["has_audio"] = True
-        info["duration_sec"] = round(float(fmt.get("duration") or 0.0), 2)
-        info["is_valid"] = has_video and info["duration_sec"] > 0.1
-        return info
+        if res.returncode == 0 and res.stdout.strip():
+            data = json.loads(res.stdout)
+            streams = data.get("streams") or []
+            fmt = data.get("format") or {}
+            has_video = False
+            for st in streams:
+                ctype = st.get("codec_type")
+                if ctype == "video":
+                    has_video = True
+                    info["width"] = int(st.get("width") or 0)
+                    info["height"] = int(st.get("height") or 0)
+                elif ctype == "audio":
+                    info["has_audio"] = True
+            info["duration_sec"] = round(float(fmt.get("duration") or 0.0), 2)
+            info["is_valid"] = has_video and info["duration_sec"] > 0.1
+            if info["is_valid"]:
+                return info
     except Exception:
-        return info
+        pass
+
+    # 2. Fallback: imageio_ffmpeg / ffmpeg -i stderr parsing
+    try:
+        ffmpeg_exe = "ffmpeg"
+        try:
+            import imageio_ffmpeg
+            ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception:
+            pass
+        res = subprocess.run(
+            [ffmpeg_exe, "-hide_banner", "-i", str(video_path)],
+            capture_output=True, text=True, errors="ignore", timeout=15,
+        )
+        stderr = res.stderr or ""
+        m_dur = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", stderr)
+        if m_dur:
+            dur = int(m_dur.group(1)) * 3600 + int(m_dur.group(2)) * 60 + float(m_dur.group(3))
+            info["duration_sec"] = round(dur, 2)
+        m_res = re.search(r"Video:.*?(\d{2,4})x(\d{2,4})", stderr)
+        if m_res:
+            info["width"] = int(m_res.group(1))
+            info["height"] = int(m_res.group(2))
+        if "Audio:" in stderr:
+            info["has_audio"] = True
+        if m_res and info["duration_sec"] > 0.1:
+            info["is_valid"] = True
+            return info
+    except Exception:
+        pass
+
+    # 3. Last-resort binary header check (prevents deleting valid MP4s when ffmpeg/ffprobe unavailable)
+    try:
+        head = video_path.read_bytes()[:64]
+        low_head = head.lstrip().lower()
+        if low_head.startswith((b"<html", b"<!doctype", b"{")):
+            return info
+        if b"ftyp" in head or head.startswith(b"\x1a\x45\xdf\xa3"):
+            info["is_valid"] = True
+            info["has_audio"] = True
+            return info
+    except Exception:
+        pass
+    return info
 
 
 def _heuristic_classify(original_name: str) -> Dict[str, Any]:
@@ -295,7 +360,7 @@ def sync_drive_memes(
     max_workers: int = 6,
     reclassify_existing: bool = False,
 ) -> Dict[str, Any]:
-    """Download Drive video memes, purge GIFs, classify via Gemini AI, and write catalog."""
+    """Download Drive video memes, purge GIFs, reuse catalog metadata when available, and write catalog."""
     MEMES_VIDEO_DIR.mkdir(parents=True, exist_ok=True)
     removed_gifs = purge_legacy_gif_memes()
 
@@ -309,8 +374,31 @@ def sync_drive_memes(
     by_drive_id = {x.get("drive_id"): x for x in existing_catalog if x.get("drive_id")}
     by_orig_name = {x.get("original_drive_name"): x for x in existing_catalog if x.get("original_drive_name")}
 
-    drive_files = list_drive_folder_files(folder_id)
-    pending_download: List[Dict[str, str]] = []
+    with _SYNC_LOCK:
+        _SYNC_STATE.update({
+            "running": True,
+            "stage": "listing",
+            "total": len(existing_catalog),
+            "downloaded": 0,
+            "skipped": 0,
+            "failed": 0,
+            "message": "Đang quét danh sách Video Meme trên Google Drive...",
+        })
+
+    try:
+        drive_files = list_drive_folder_files(folder_id)
+    except Exception:
+        drive_files = []
+
+    # Fallback: if Drive folder scraping fails on a restricted network, use known drive_ids from catalog
+    if not drive_files and existing_catalog:
+        drive_files = [
+            {"drive_id": x["drive_id"], "original_name": x.get("original_drive_name") or x["filename"]}
+            for x in existing_catalog
+            if x.get("drive_id")
+        ]
+
+    pending_download: List[Dict[str, Any]] = []
     ready_entries: List[Dict[str, Any]] = []
 
     for df in drive_files:
@@ -320,25 +408,44 @@ def sync_drive_memes(
         if prev and prev.get("filename") and (MEMES_VIDEO_DIR / prev["filename"]).is_file():
             ready_entries.append(prev)
         else:
-            pending_download.append(df)
+            pending_download.append({**df, "existing_entry": prev})
+
+    with _SYNC_LOCK:
+        _SYNC_STATE.update({
+            "stage": "downloading",
+            "total": len(pending_download) + len(ready_entries),
+            "skipped": len(ready_entries),
+            "downloaded": 0,
+            "failed": 0,
+            "message": f"Đang tải {len(pending_download)} video meme mới (đã có sẵn {len(ready_entries)})...",
+        })
 
     downloaded_ok: List[Dict[str, Any]] = []
     failed_downloads: List[str] = []
 
-    def _download_and_probe(df: Dict[str, str]) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-        tmp_name = f"_raw_{df['drive_id']}_{_slugify_stem(df['original_name'])}.mp4"
-        dest = MEMES_VIDEO_DIR / tmp_name
+    def _download_and_probe(df: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        prev = df.get("existing_entry")
+        target_name = prev["filename"] if (prev and prev.get("filename") and not reclassify_existing) else f"_raw_{df['drive_id']}_{_slugify_stem(df['original_name'])}.mp4"
+        dest = MEMES_VIDEO_DIR / target_name
         ok = download_drive_file(df["drive_id"], dest)
         if not ok:
+            with _SYNC_LOCK:
+                _SYNC_STATE["failed"] += 1
             return None, df["original_name"]
         meta = probe_video_metadata(dest)
         if not meta.get("is_valid"):
             dest.unlink(missing_ok=True)
+            with _SYNC_LOCK:
+                _SYNC_STATE["failed"] += 1
             return None, df["original_name"]
+        with _SYNC_LOCK:
+            _SYNC_STATE["downloaded"] += 1
+            _SYNC_STATE["message"] = f"Đã tải {_SYNC_STATE['downloaded']}/{len(pending_download)} video meme..."
         return {
             "drive_id": df["drive_id"],
             "original_name": df["original_name"],
             "temp_path": dest,
+            "existing_entry": prev,
             **meta,
         }, None
 
@@ -350,10 +457,25 @@ def sync_drive_memes(
                 elif err_name:
                     failed_downloads.append(err_name)
 
-    to_classify = list(downloaded_ok)
+    # Reuse catalog entries directly when already classified; only call Gemini for truly new files
+    reused_from_catalog: List[Dict[str, Any]] = []
+    need_ai_classify: List[Dict[str, Any]] = []
+    for dl in downloaded_ok:
+        prev = dl.get("existing_entry")
+        if prev and not reclassify_existing and prev.get("filename"):
+            reused_from_catalog.append({
+                **prev,
+                "duration_sec": dl["duration_sec"] or prev.get("duration_sec", 0.0),
+                "width": dl["width"] or prev.get("width", 0),
+                "height": dl["height"] or prev.get("height", 0),
+                "has_audio": dl["has_audio"],
+            })
+        else:
+            need_ai_classify.append(dl)
+
     if reclassify_existing:
         for prev in ready_entries:
-            to_classify.append({
+            need_ai_classify.append({
                 "drive_id": prev.get("drive_id"),
                 "original_name": prev.get("original_drive_name") or prev.get("filename"),
                 "duration_sec": prev.get("duration_sec", 0),
@@ -361,10 +483,14 @@ def sync_drive_memes(
                 "existing_entry": prev,
             })
 
-    ai_map = classify_memes_with_gemini(to_classify) if to_classify else {}
+    if need_ai_classify:
+        with _SYNC_LOCK:
+            _SYNC_STATE["stage"] = "classifying"
+            _SYNC_STATE["message"] = f"Đang phân tích & đặt tên AI cho {len(need_ai_classify)} meme mới..."
+    ai_map = classify_memes_with_gemini(need_ai_classify) if need_ai_classify else {}
 
-    used_ids = {e["id"] for e in ready_entries if not reclassify_existing and e.get("id")}
-    final_catalog: List[Dict[str, Any]] = [] if reclassify_existing else list(ready_entries)
+    final_catalog: List[Dict[str, Any]] = [] if reclassify_existing else (list(ready_entries) + reused_from_catalog)
+    used_ids = {e["id"] for e in final_catalog if e.get("id")}
 
     def _unique_id(base_id: str) -> str:
         cand = _slugify_stem(base_id)
@@ -400,12 +526,15 @@ def sync_drive_memes(
             })
 
     for dl in downloaded_ok:
+        if dl.get("existing_entry") and not reclassify_existing and dl["existing_entry"].get("filename"):
+            continue
         orig = dl["original_name"]
         cls = ai_map.get(orig) or _heuristic_classify(orig)
         new_id = _unique_id(cls["id"])
         new_filename = f"{new_id}.mp4"
         new_path = MEMES_VIDEO_DIR / new_filename
-        dl["temp_path"].replace(new_path)
+        if dl["temp_path"] != new_path:
+            dl["temp_path"].replace(new_path)
         final_catalog.append({
             "id": new_id,
             "filename": new_filename,
@@ -426,7 +555,7 @@ def sync_drive_memes(
     CATALOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     CATALOG_PATH.write_text(json.dumps(final_catalog, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    return {
+    summary = {
         "success": True,
         "drive_found": len(drive_files),
         "downloaded": len(downloaded_ok),
@@ -436,6 +565,47 @@ def sync_drive_memes(
         "removed_gifs": removed_gifs,
         "catalog_path": str(CATALOG_PATH),
     }
+    with _SYNC_LOCK:
+        _SYNC_STATE.update({
+            "running": False,
+            "stage": "done",
+            "message": f"Hoàn tất đồng bộ {len(final_catalog)} video meme!",
+            "last_result": summary,
+        })
+    return summary
+
+
+def start_sync_drive_memes_async(
+    folder_id: str = DEFAULT_MEME_DRIVE_FOLDER_ID,
+    reclassify_existing: bool = False,
+) -> Dict[str, Any]:
+    """Start Drive meme sync in a background thread so UI never times out."""
+    with _SYNC_LOCK:
+        if _SYNC_STATE.get("running"):
+            return {"started": False, "already_running": True, "status": dict(_SYNC_STATE)}
+        _SYNC_STATE.update({
+            "running": True,
+            "stage": "starting",
+            "downloaded": 0,
+            "failed": 0,
+            "message": "Đang khởi chạy đồng bộ Drive...",
+        })
+
+    def _runner():
+        try:
+            sync_drive_memes(folder_id=folder_id, reclassify_existing=reclassify_existing)
+        except Exception as exc:
+            with _SYNC_LOCK:
+                _SYNC_STATE.update({
+                    "running": False,
+                    "stage": "error",
+                    "message": f"Lỗi đồng bộ Drive: {exc}",
+                    "last_result": {"success": False, "error": str(exc)},
+                })
+
+    t = threading.Thread(target=_runner, daemon=True)
+    t.start()
+    return {"started": True, "status": get_sync_status()}
 
 
 if __name__ == "__main__":

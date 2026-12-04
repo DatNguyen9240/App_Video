@@ -76,7 +76,8 @@ def test_threads_split_meme_timeline_rotates_multi_memes(tmp_path):
         meme_clips = [t for t in timeline if t.get("type") == "threads_split_meme_clip"]
         assert len(meme_clips) >= 4
         assert total_dur >= 28.0
-        assert len(audio_seq) == 2
+        assert len(audio_seq) == 3
+        assert "_pre_silence_1.mp3" in audio_seq[1]
         assert len(overlay_sfx) >= 1
     finally:
         p05.CARDS_DIR = old_cards

@@ -43,7 +43,7 @@ DEFAULT_REUP_SETTINGS: Dict[str, Any] = {
     # 4. Chèn Meme tùy ý (kèm âm thanh)
     "enable_meme_inserts": False,
     "meme_mode": "auto",  # auto | manual
-    "meme_volume": 0.85,
+    "meme_volume": 0.30,
     "meme_position": "bottom_center",  # top_right | bottom_center | center
     "manual_memes": [],  # [{"time_sec": 5.0, "meme_file": "bruh.gif", "duration_sec": 2.0}]
     # 5. Khung hình, Anti-Reup & Branding

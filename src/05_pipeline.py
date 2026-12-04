@@ -53,16 +53,22 @@ tts_mod     = load_module("tts", "03_tts.py")
 bg_mod      = load_module("bg_audio", "04_bg_audio.py")
 
 
-def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950):
+def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950, cards_dir: str = None, audio_dir: str = None):
     """Build sample-style Threads layout: white Threads card on top + sound-enabled meme clip below."""
     import meme_sound_manager
+
+    c_dir = cards_dir or CARDS_DIR
+    a_dir = audio_dir or AUDIO_DIR
+    os.makedirs(a_dir, exist_ok=True)
+    cfg = config_mod.load_config()
+    pre_speech_pause = float(cfg.get("emotional_pacing", {}).get("pre_speech_pause_s", 1.0))
 
     timeline = []
     audio_sequence = []
     overlay_sfx = []
     used_memes = set()
 
-    post_img = os.path.join(CARDS_DIR, "post.png")
+    post_img = os.path.join(c_dir, "post.png")
     post_aud = timing["post"]["path"]
     post_dur = max(2.5, timing["post"]["duration_ms"] / 1000.0)
     post_x = (1080 - card_w) // 2
@@ -179,8 +185,18 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950):
     cur_t += post_dur
 
     for idx, cmt in enumerate(timing.get("comments", []), 1):
-        cmt_img = os.path.join(CARDS_DIR, f"comment_{idx}.png")
-        cmt_dur = max(1.8, cmt["duration_ms"] / 1000.0)
+        cmt_img = os.path.join(c_dir, f"comment_{idx}.png")
+        cmt_voice_dur = max(1.8, cmt["duration_ms"] / 1000.0)
+
+        # Kết thúc câu trước -> hiện ngay thẻ hình câu sau, dừng 1.0s rồi mới đọc giọng
+        if pre_speech_pause > 0.05:
+            pre_sil = os.path.join(a_dir, f"_pre_silence_{idx}.mp3")
+            tts_mod.generate_silence_mp3(pre_speech_pause, pre_sil)
+            audio_sequence.append(pre_sil)
+            cmt_total_dur = pre_speech_pause + cmt_voice_dur
+        else:
+            cmt_total_dur = cmt_voice_dur
+
         cmt_h = 340
         if os.path.exists(cmt_img):
             try:
@@ -193,7 +209,7 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950):
             timeline.append({
                 "image": cmt_img,
                 "start": cur_t,
-                "end": cur_t + cmt_dur,
+                "end": cur_t + cmt_total_dur,
                 "x": str(post_x),
                 "y": str(cmt_y),
                 "width": card_w,
@@ -207,26 +223,28 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950):
         explicit_meme = str(getattr(src_cmt, "meme_file", "") or cmt.get("meme_file") or "")
         _add_meme_for_segment(
             cur_t,
-            cur_t + cmt_dur,
+            cur_t + cmt_total_dur,
             emo,
             str(cmt.get("text") or ""),
             explicit_meme_file=explicit_meme,
             seg_key=f"cmt_{idx}",
         )
         audio_sequence.append(cmt["path"])
-        cur_t += cmt_dur
+        cur_t += cmt_total_dur
 
     return timeline, audio_sequence, overlay_sfx, cur_t, []
 
 
-def build_timeline_with_emotional_pacing(post, timing: dict, layout_preset: str = None, bg_mode: str = None) -> tuple[list[dict], list[str], float, list[dict]]:
+def build_timeline_with_emotional_pacing(post, timing: dict, layout_preset: str = None, bg_mode: str = None, cards_dir: str = None, audio_dir: str = None) -> tuple[list[dict], list[str], float, list[dict]]:
     """
     Tính mốc thời gian hiển thị từng thẻ, danh sách audio cần nối kèm khoảng lặng nhịp thở,
     SFX meme tại điểm rơi (ưu tiên video meme .mp4 trước PNG) và dữ liệu đồ thị cảm xúc cho Web UI.
     Hỗ trợ bố cục đa dạng: split_screen (TikTok Split), center (truyền thống), bottom_story.
     """
     if (layout_preset or "").lower() == "threads_split_meme":
-        return _build_threads_split_meme_timeline(post, timing)
+        return _build_threads_split_meme_timeline(post, timing, cards_dir=cards_dir, audio_dir=audio_dir)
+    _cards_dir = cards_dir or CARDS_DIR
+    _audio_dir = audio_dir or AUDIO_DIR
     cfg = config_mod.load_config()
     layout = cfg.get("visual_layout", {})
 
@@ -529,11 +547,11 @@ def build_timeline_with_emotional_pacing(post, timing: dict, layout_preset: str 
         cam_motion = getattr(c, "camera_motion", "none")
         sfx_info = config_mod.get_sfx_info(sfx_name)
 
-        # Khoảng lặng tự nhiên giữa các câu nói (nhịp thở nhanh gọn 60ms - 150ms)
-        pause_before = min(0.12, max(0.06, getattr(c, "pause_before_ms", 100) / 1000.0))
+        # Khoảng dừng 1.0s chuyển câu: hiện hình thẻ câu sau ngay khi câu trước dứt, 1s sau mới đọc
+        pause_before = float(cfg.get("emotional_pacing", {}).get("pre_speech_pause_s", 1.0))
         pause_after = min(0.18, max(0.08, getattr(c, "pause_after_ms", 120) / 1000.0))
 
-        # Khoảng lặng trước câu nói (nhịp thở tự nhiên)
+        # Khoảng lặng trước câu nói
         if pause_before > 0.05:
             silence_file = os.path.join(AUDIO_DIR, f"_silence_{silence_idx}.mp3")
             silence_idx += 1
@@ -591,8 +609,8 @@ def build_timeline_with_emotional_pacing(post, timing: dict, layout_preset: str 
             else:
                 cmt_transition = "slide_left"
 
-        # Card lead time: trượt trước 0.12s để thẻ cố định vị trí đúng khi giọng đọc bắt đầu phát âm
-        card_visual_start = max(0.0, c_start - 0.12) if (enable_slide and cmt_transition != "none") else c_start
+        # Card lead time: hiện thẻ ngay tại mốc chuyển câu (comment_cursor), sau 1s mới đọc giọng
+        card_visual_start = comment_cursor
 
         # Foley Pop giòn tan khi thẻ bình luận trượt lên
         if enable_foley and os.path.exists(pop_sfx):
@@ -1251,7 +1269,9 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
                  layout_preset: str = None, enable_attached_image: bool = None,
                  bgm_choice: str = None, bgm_volume: float = None,
                  meme_volume: float = None,
-                 platform: str = None) -> str:
+                 platform: str = None,
+                 work_dir: str = None,
+                 progress_cb=None) -> str:
     """
     Quy trình tự động hoàn chỉnh từ dữ liệu -> video thành phẩm chuẩn đồ thị cảm xúc.
     Đồng bộ và cập nhật liên tục sang tracker để giao diện Web UI hiển thị.
@@ -1261,6 +1281,19 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
     """
     cfg = config_mod.load_config()
     layout = cfg.get("visual_layout", {})
+    job_cards_dir = os.path.join(work_dir, "cards") if work_dir else CARDS_DIR
+    job_audio_dir = os.path.join(work_dir, "audio") if work_dir else AUDIO_DIR
+    os.makedirs(job_cards_dir, exist_ok=True)
+    os.makedirs(job_audio_dir, exist_ok=True)
+
+    def _p_log(msg: str, pct: int = None):
+        if progress_cb:
+            try:
+                progress_cb(msg, pct)
+            except Exception:
+                pass
+        if reset_tracker:
+            tracker.log(msg)
 
     if post is None:
         sample_path = os.path.join(OUT_DIR, "sample_post.json")
@@ -1315,7 +1348,7 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
                 if plat == "auto":
                     plat = "threads"
             tracker.start_step("cards", f"Đang render bộ thẻ {plat.upper()} chuẩn (Avatar người thật)...", 25)
-            os.makedirs(CARDS_DIR, exist_ok=True)
+            os.makedirs(job_cards_dir, exist_ok=True)
             post_avatar = getattr(post, "avatar_url", "") or getattr(post, "avatar_path", "")
             enable_illus = bool(getattr(post, "enable_illustration", True))
             post_illus = getattr(post, "illustration_path", "")
@@ -1341,7 +1374,7 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
                 attached_image_path=attached_img_arg,
                 platform=plat
             )
-            card_mod.save_card(post_img, os.path.join(CARDS_DIR, "post.png"))
+            card_mod.save_card(post_img, os.path.join(job_cards_dir, "post.png"))
 
             # Render các thẻ bước trung gian nếu bật chế độ bung câu từng dòng (Sentence Reveal)
             reveal_mode = getattr(post, "sentence_reveal_mode", "standard_full")
@@ -1391,11 +1424,11 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
                     index=i, reply_to=c_reply, theme=card_theme, avatar_source=c_avatar,
                     platform=plat
                 )
-                card_mod.save_card(c_img, os.path.join(CARDS_DIR, f"comment_{i}.png"))
+                card_mod.save_card(c_img, os.path.join(job_cards_dir, f"comment_{i}.png"))
 
             # Tạo thẻ Outro Call-To-Action nếu được bật
             if layout.get("enable_outro_cta", True):
-                outro_card_path = os.path.join(CARDS_DIR, "outro_cta.png")
+                outro_card_path = os.path.join(job_cards_dir, "outro_cta.png")
                 cta_q = getattr(post, "cta_question", "") or "Còn bạn thì sao? Đã từng gặp tình huống éo le tương tự chưa?"
                 card_mod.render_outro_cta_card(question_text=cta_q, output_path=outro_card_path, platform=plat)
                 tracker.log(f"  📢 Đã tạo thẻ Outro Call-To-Action ({plat}): {outro_card_path}")
@@ -1403,7 +1436,7 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
             tracker.finish_step("cards")
 
         # BƯỚC 3: DIỄN XUẤT GIỌNG ĐỌC ĐA VAI (TTS + VOCAL MASTERING)
-        post_audio_file = os.path.join(AUDIO_DIR, "post.mp3")
+        post_audio_file = os.path.join(job_audio_dir, "post.mp3")
         if skip_audio_generation and os.path.exists(post_audio_file):
             tracker.start_step("tts", "Sử dụng audio chất lượng cao đã tạo sẵn...", 45)
             timing = {
@@ -1436,10 +1469,10 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
         else:
             tracker.start_step("tts", "Đang tạo giọng đọc đa vai (Nam/Nữ) và xử lý Vocal Mastering (LUFS -14)...", 45)
             timing = tts_mod.generate_all_audio(
-                post, out_dir=AUDIO_DIR,
-                progress_cb=lambda msg, pct: tracker.update_progress(45 + int(pct * 0.2), msg)
+                post, out_dir=job_audio_dir,
+                progress_cb=lambda msg, pct: (_p_log(msg, 45 + int(pct * 0.2)) if progress_cb else tracker.update_progress(45 + int(pct * 0.2), msg))
             )
-            outro_path = os.path.join(AUDIO_DIR, "outro_cta.mp3")
+            outro_path = os.path.join(job_audio_dir, "outro_cta.mp3")
             if os.path.exists(outro_path):
                 timing["outro"] = {
                     "path": outro_path,
@@ -1451,10 +1484,13 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
 
         # BƯỚC 4: THIẾT KẾ ÂM THANH & NHỊP THỞ
         tracker.start_step("audio", "Đang đồng bộ timeline, chèn khoảng lặng kịch tính & mix nhạc nền...", 70)
-        timeline, audio_sequence, overlay_sfx, total_duration, emotional_arc_data = build_timeline_with_emotional_pacing(post, timing, layout_preset=layout_preset, bg_mode=bg_mode)
-        tracker.set_emotional_arc(emotional_arc_data)
+        timeline, audio_sequence, overlay_sfx, total_duration, emotional_arc_data = build_timeline_with_emotional_pacing(
+            post, timing, layout_preset=layout_preset, bg_mode=bg_mode, cards_dir=job_cards_dir, audio_dir=job_audio_dir
+        )
+        if reset_tracker:
+            tracker.set_emotional_arc(emotional_arc_data)
 
-        mixed_audio_out = os.path.join(AUDIO_DIR, "_audio_final.mp3")
+        mixed_audio_out = os.path.join(job_audio_dir, "_audio_final.mp3")
         # Tự động chọn nhạc nền theo cấu hình hoặc từ kho assets/bgm
         cfg = config_mod.load_config()
         pacing = cfg.get("emotional_pacing", {})
@@ -1491,9 +1527,9 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
         vol = bgm_volume if bgm_volume is not None else pacing.get("bgm_volume_normal", 0.25)
         if meme_volume is None:
             try:
-                meme_vol = float(os.environ.get("MEME_VOLUME", "85")) / 100.0
+                meme_vol = float(os.environ.get("MEME_VOLUME", "30")) / 100.0
             except Exception:
-                meme_vol = 0.85
+                meme_vol = 0.30
         else:
             meme_vol = float(meme_volume)
         meme_vol = max(0.0, min(1.5, meme_vol))
@@ -1528,7 +1564,7 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
                 if item.get("end", 0) > total_duration - 0.5:
                     item["end"] = total_duration
 
-        bg_video_out = os.path.join(FINAL_DIR, "_bg_temp.mp4")
+        bg_video_out = os.path.join(work_dir, "_bg_temp.mp4") if work_dir else os.path.join(FINAL_DIR, "_bg_temp.mp4")
         effective_bg_mode = bg_mode
         has_center_video = any(item.get("type") == "center_satisfying_video" for item in timeline)
         if has_center_video and (not bg_mode or bg_mode in ["split_gameplay", "split", "split_screen"]):

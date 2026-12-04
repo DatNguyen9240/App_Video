@@ -3051,23 +3051,30 @@ HTML_TEMPLATE = """
                   <i class="fa-solid fa-volume-high text-xs text-slate-400"></i>
                 </div>
                 <span class="text-[10px] text-slate-500 block">
-                  Kéo về 0% để tắt tiếng meme, hoặc 60% - 90% để âm thanh meme nổi rõ
+                  Mặc định 30% để tiếng meme vừa vui tai, không lấn át giọng đọc (kéo 0% để tắt)
                 </span>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- Big Render Action Button: Duyệt Kịch Bản & Render Ngay -->
-        <div>
-          <button @click="startRender" :disabled="isRenderingVideo"
-            class="w-full py-4 rounded-2xl bg-gradient-to-r from-brand-600 via-indigo-500 to-pink-500 hover:opacity-95 transition font-extrabold text-base shadow-xl shadow-indigo-600/30 flex items-center justify-center gap-3 disabled:opacity-50 text-white cursor-pointer">
-            <i v-if="isRenderingVideo" class="fa-solid fa-spinner fa-spin text-xl"></i>
-            <i v-else class="fa-solid fa-circle-check text-xl text-emerald-300"></i>
-            <span>{{ isRenderingVideo ? ('⏳ ' + pipelineState.message) : '🚀 DUYỆT KỊCH BẢN & BẮT ĐẦU DỰNG VIDEO (RENDER NGAY)' }}</span>
-          </button>
-          <p class="text-center text-xs text-slate-400 mt-2">
-            Hệ thống sẽ lấy chính xác kịch bản và phong cách dựng video bạn vừa duyệt để xuất file 60 FPS chuẩn Studio.
+        <!-- Big Render Action Button: Duyệt Kịch Bản & Render Ngay + Hàng đợi Đa Luồng -->
+        <div class="space-y-2.5">
+          <div class="grid grid-cols-1 md:grid-cols-12 gap-3">
+            <button @click="startRender" :disabled="isRenderingVideo"
+              class="md:col-span-8 py-4 rounded-2xl bg-gradient-to-r from-brand-600 via-indigo-500 to-pink-500 hover:opacity-95 transition font-extrabold text-base shadow-xl shadow-indigo-600/30 flex items-center justify-center gap-3 disabled:opacity-50 text-white cursor-pointer">
+              <i v-if="isRenderingVideo" class="fa-solid fa-spinner fa-spin text-xl"></i>
+              <i v-else class="fa-solid fa-circle-check text-xl text-emerald-300"></i>
+              <span>{{ isRenderingVideo ? ('⏳ ' + pipelineState.message) : '🚀 DUYỆT KỊCH BẢN & BẮT ĐẦU DỰNG VIDEO (RENDER NGAY)' }}</span>
+            </button>
+            <button type="button" @click="enqueueCurrentThreadToQueue()"
+              class="md:col-span-4 py-4 px-4 rounded-2xl border border-indigo-500/40 bg-indigo-500/15 hover:bg-indigo-500/25 transition font-bold text-sm flex items-center justify-center gap-2 cursor-pointer">
+              <i class="fa-solid fa-layer-group text-indigo-400"></i>
+              <span>➕ Thêm vào Hàng đợi Đa Luồng</span>
+            </button>
+          </div>
+          <p class="text-center text-xs text-slate-400">
+            Có thể Render ngay 1 video hoặc thêm nhiều bài vào Hàng đợi để render song song 2–3 video cùng lúc.
           </p>
         </div>
 
@@ -3314,6 +3321,52 @@ HTML_TEMPLATE = """
 
     <!-- TAB 2: GIÁM SÁT QUY TRÌNH (LIVE PIPELINE & EMOTION INSPECTOR) -->
     <main v-show="currentTab === 'pipeline'" class="flex-1 max-w-[1760px] w-full mx-auto px-4 sm:px-8 py-6 space-y-6">
+
+      <!-- HÀNG ĐỢI RENDER ĐA LUỒNG THREADS (PARALLEL BATCH QUEUE) -->
+      <div class="datta-card p-5 space-y-3 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-500/20 pb-3">
+          <div>
+            <h2 class="text-sm font-bold flex items-center gap-2">
+              <i class="fa-solid fa-layer-group text-indigo-500"></i>
+              <span>⚡ Hàng Đợi Render Đa Luồng Threads ({{ (threadsQueueJobs || []).length }} jobs)</span>
+            </h2>
+            <p class="opacity-70 mt-0.5">Mỗi job chạy trong thư mục cô lập riêng — hỗ trợ xuất song song 1–3 video cùng lúc.</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <label class="font-semibold">Số luồng:</label>
+            <select v-model.number="threadsMaxWorkers" class="glass-input rounded-lg px-2.5 py-1 text-xs">
+              <option :value="1">1 luồng</option>
+              <option :value="2">2 luồng (Khuyên dùng)</option>
+              <option :value="3">3 luồng</option>
+            </select>
+            <button type="button" @click="loadThreadsQueueJobs()" class="px-3 py-1 rounded-lg border font-semibold cursor-pointer">
+              <i class="fa-solid fa-rotate mr-1"></i>Làm mới
+            </button>
+          </div>
+        </div>
+        <div v-if="!(threadsQueueJobs || []).length" class="py-4 text-center opacity-70">
+          Chưa có job đa luồng nào. Bạn có thể chọn nhiều bài ở <strong>Market Intelligence</strong> hoặc bấm <strong>➕ Thêm vào Hàng đợi Đa Luồng</strong> ở tab Sản xuất Threads.
+        </div>
+        <div v-else class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          <div v-for="tj in threadsQueueJobs" :key="'tq-' + tj.job_id" class="p-3 rounded-xl border border-slate-500/25 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-bold truncate">{{ tj.title || tj.job_id }}</span>
+              <span :class="['px-2 py-0.5 rounded-full text-[10px] font-bold', tj.status === 'done' ? 'bg-emerald-500/15 text-emerald-500' : (tj.status === 'error' || tj.status === 'cancelled' ? 'bg-rose-500/15 text-rose-500' : 'bg-amber-500/15 text-amber-500')]">
+                {{ tj.status }} ({{ tj.progress || 0 }}%)
+              </span>
+            </div>
+            <div class="w-full h-1.5 bg-slate-700/40 rounded-full overflow-hidden">
+              <div class="h-full bg-indigo-500 transition-all" :style="{ width: (tj.progress || 0) + '%' }"></div>
+            </div>
+            <div class="text-[11px] opacity-75 truncate">{{ tj.message }}</div>
+            <div class="flex items-center justify-end gap-1.5">
+              <a v-if="tj.output_video" :href="'/api/video/' + encodeURI(tj.output_video)" target="_blank" class="px-2 py-0.5 rounded datta-btn-teal text-[11px]">Xem MP4</a>
+              <button v-if="tj.status === 'queued' || tj.status === 'running'" type="button" @click="cancelThreadsQueueJob(tj.job_id)" class="px-2 py-0.5 rounded bg-rose-600 text-white text-[11px] cursor-pointer">Hủy</button>
+              <button v-else type="button" @click="deleteThreadsQueueJob(tj.job_id)" class="px-2 py-0.5 rounded border text-[11px] cursor-pointer">Xóa</button>
+            </div>
+          </div>
+        </div>
+      </div>
       
       <!-- Top Hero Progress Bar -->
       <div class="glass-panel rounded-2xl p-6 shadow-xl space-y-4">
@@ -3700,7 +3753,7 @@ HTML_TEMPLATE = """
                 </select>
                 <button type="button" @click="syncDriveMemes()" :disabled="memeSyncing"
                   class="px-3 py-1 rounded-lg datta-btn-purple text-xs font-bold cursor-pointer disabled:opacity-50">
-                  {{ memeSyncing ? '⏳ Đang đồng bộ Drive & AI...' : '🔄 Đồng bộ Drive & Chuẩn hóa AI' }}
+                  {{ memeSyncing ? ('⏳ ' + (memeSyncMessage || 'Đang đồng bộ Drive...')) : '🔄 Đồng bộ Drive & Chuẩn hóa AI' }}
                 </button>
               </div>
             </div>
@@ -5421,6 +5474,17 @@ HTML_TEMPLATE = """
           <button @click="loadMarketItems(0)" class="md:col-span-1 py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer">Lọc</button>
         </div>
 
+        <!-- Batch Enqueue Toolbar for Multi-Thread Threads Render -->
+        <div v-if="marketSelectedThreadsIds.length" class="p-3 rounded-xl bg-indigo-500/15 border border-indigo-500/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span class="font-bold text-indigo-300">⚡ Đã chọn {{ marketSelectedThreadsIds.length }} bài Threads để render song song</span>
+          <div class="flex items-center gap-2">
+            <button type="button" @click="marketSelectedThreadsIds = []" class="px-2.5 py-1 rounded border cursor-pointer">Bỏ chọn</button>
+            <button type="button" @click="enqueueSelectedMarketThreads()" class="px-3.5 py-1.5 rounded-lg datta-btn-purple font-bold cursor-pointer">
+              🚀 Đẩy {{ marketSelectedThreadsIds.length }} bài vào Hàng đợi Đa Luồng
+            </button>
+          </div>
+        </div>
+
         <!-- Separated Tier Sections: Very Hot & Hot Only (Policy 3.3-hot-only-r2-20261128) -->
         <div class="space-y-4">
           <div v-for="sec in visibleThreadsTierSections" :key="'sec-'+sec.key"
@@ -5450,7 +5514,10 @@ HTML_TEMPLATE = """
                   </tr>
                   <tr v-for="item in sec.items" :key="item.id" class="hover:bg-slate-900/60">
                     <td class="px-3 py-3 align-top whitespace-nowrap space-y-1">
-                      <div class="font-bold text-indigo-200">{{ item.author_handle || '—' }}</div>
+                      <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input type="checkbox" :value="item.id" v-model="marketSelectedThreadsIds" class="accent-indigo-500">
+                        <span class="font-bold text-indigo-200">{{ item.author_handle || '—' }}</span>
+                      </label>
                       <div class="text-[10px] text-slate-400">
                         Loại: {{ item.extra_meta?.author_type || '—' }}
                         <span v-if="item.author_followers !== null && item.author_followers !== undefined" class="ml-1 text-cyan-300 font-mono font-semibold">
@@ -6510,6 +6577,10 @@ HTML_TEMPLATE = """
           memeSearchQuery: '',
           memeEmotionFilter: '',
           memeSyncing: false,
+          memeSyncMessage: '',
+          threadsQueueJobs: [],
+          threadsMaxWorkers: 2,
+          marketSelectedThreadsIds: [],
           manualMemeDraft: { meme_file: '', time_sec: 3.0, duration_sec: 2.2 },
           reupSettings: {
             voice: 'capcut:BV075_streaming',
@@ -6665,7 +6736,7 @@ HTML_TEMPLATE = """
             rate: '+16%',
             bgm_choice: 'gentle_piano_satie.mp3',
             bgm_volume: 25,
-            meme_volume: 85
+            meme_volume: 30
           },
           bgmList: [
             { id: 'gentle_piano_satie.mp3', name: '🎹 Erik Satie: Gymnopedie No.1 (Dịu êm, sâu lắng, chuẩn tâm sự)' },
@@ -7060,6 +7131,7 @@ HTML_TEMPLATE = """
         this.loadReupJobs();
         this.loadCreatorCrawlerState();
         this.initAutopubFromUrl();
+        this.loadThreadsQueueJobs();
         this.startStatusPolling();
         if (this.currentTab === 'market') {
           this.startCrawlCenterPolling();
@@ -7546,7 +7618,7 @@ HTML_TEMPLATE = """
             this.settings.rate = data.rate || '+0%';
             this.settings.bgm_choice = data.bgm_choice || 'gentle_piano_satie.mp3';
             this.settings.bgm_volume = data.bgm_volume !== undefined ? data.bgm_volume : 25;
-            this.settings.meme_volume = data.meme_volume !== undefined ? data.meme_volume : 85;
+            this.settings.meme_volume = data.meme_volume !== undefined ? data.meme_volume : 30;
           } catch(e) {}
         },
         notify(msg, type = 'success') {
@@ -9806,20 +9878,109 @@ HTML_TEMPLATE = """
         },
         async syncDriveMemes() {
           this.memeSyncing = true;
+          this.memeSyncMessage = 'Đang khởi chạy đồng bộ Drive...';
           try {
             const res = await fetch('/api/memes/sync-drive', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
             const d = await res.json();
-            if (d.success) {
-              this.notify(`✅ Đã đồng bộ ${d.total_catalog} video meme từ Drive (xóa ${d.removed_gifs || 0} GIF cũ)!`, 'success');
-              await this.loadReupSettings();
-            } else {
-              this.notify(d.error || 'Đồng bộ Drive thất bại.', 'error');
+            if (!d.started && !d.already_running) {
+              this.notify(d.error || 'Không khởi chạy được đồng bộ Drive.', 'error');
+              this.memeSyncing = false;
+              return;
             }
+            const pollSync = async () => {
+              const sRes = await fetch('/api/memes/sync-status');
+              const st = await sRes.json();
+              this.memeSyncMessage = st.message || 'Đang đồng bộ Drive...';
+              if (st.running) {
+                setTimeout(pollSync, 1200);
+              } else {
+                this.memeSyncing = false;
+                this.memeSyncMessage = '';
+                await this.loadReupSettings();
+                const lr = st.last_result || {};
+                if (lr.success) {
+                  this.notify(`✅ Đã đồng bộ ${lr.total_catalog || 0} video meme từ Drive (xóa ${lr.removed_gifs || 0} GIF cũ)!`, 'success');
+                } else {
+                  this.notify(st.message || lr.error || 'Đồng bộ Drive gặp lỗi.', 'error');
+                }
+              }
+            };
+            setTimeout(pollSync, 800);
           } catch (e) {
             this.notify('Lỗi đồng bộ Drive: ' + e, 'error');
-          } finally {
             this.memeSyncing = false;
           }
+        },
+        async loadThreadsQueueJobs() {
+          try {
+            const r = await fetch('/api/threads/queue/jobs');
+            const d = await r.json();
+            if (d.success) this.threadsQueueJobs = d.jobs || [];
+          } catch (e) {}
+        },
+        async enqueueCurrentThreadToQueue() {
+          try {
+            const r = await fetch('/api/threads/queue/enqueue', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                posts: [this.post],
+                settings: this.settings,
+                max_workers: this.threadsMaxWorkers || 2
+              })
+            });
+            const d = await r.json();
+            if (d.success) {
+              this.notify('⚡ Đã thêm bài Threads vào Hàng đợi Render Đa Luồng!', 'success');
+              await this.loadThreadsQueueJobs();
+            } else {
+              this.notify(d.error || 'Không thêm được vào hàng đợi.', 'error');
+            }
+          } catch (e) {
+            this.notify('Lỗi hàng đợi: ' + e, 'error');
+          }
+        },
+        async enqueueSelectedMarketThreads() {
+          const picked = (this.marketItems || []).filter(x => this.marketSelectedThreadsIds.includes(x.id));
+          if (!picked.length) return;
+          const posts = picked.map(it => ({
+            username: it.author_handle || 'threads_story',
+            content: it.text_content || it.summary_vi || '',
+            video_title: (it.extra_meta?.topic || it.text_content || '').slice(0, 60),
+            likes: Number(it.likes_count || 0),
+            avatar_url: it.extra_meta?.author_avatar_url || '',
+            comments: (it.extra_meta?.top_comments || []).slice(0, 6).map((c, idx) => ({
+              username: c.username || `user_${idx + 1}`,
+              content: c.content || c.text || '',
+              likes: Number(c.likes || 0),
+              avatar_url: c.avatar_url || '',
+              selected: true
+            }))
+          }));
+          try {
+            const r = await fetch('/api/threads/queue/enqueue', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ posts, settings: this.settings, max_workers: this.threadsMaxWorkers || 2 })
+            });
+            const d = await r.json();
+            if (d.success) {
+              this.notify(`🚀 Đã đẩy ${posts.length} bài Threads vào Hàng đợi Render Đa Luồng!`, 'success');
+              this.marketSelectedThreadsIds = [];
+              this.currentTab = 'pipeline';
+              await this.loadThreadsQueueJobs();
+            }
+          } catch (e) {
+            this.notify('Lỗi đẩy hàng đợi: ' + e, 'error');
+          }
+        },
+        async cancelThreadsQueueJob(jobId) {
+          await fetch('/api/threads/queue/jobs/' + encodeURIComponent(jobId) + '/cancel', { method: 'POST' });
+          await this.loadThreadsQueueJobs();
+        },
+        async deleteThreadsQueueJob(jobId) {
+          await fetch('/api/threads/queue/jobs/' + encodeURIComponent(jobId), { method: 'DELETE' });
+          await this.loadThreadsQueueJobs();
         },
         async loadReupJobs() {
           try {
@@ -10175,7 +10336,7 @@ def api_settings():
             "TTS_RATE": data.get("rate", "+0%"),
             "BGM_CHOICE": data.get("bgm_choice", "gentle_piano_satie.mp3"),
             "BGM_VOLUME": str(data.get("bgm_volume", 25)),
-            "MEME_VOLUME": str(data.get("meme_volume", 85)),
+            "MEME_VOLUME": str(data.get("meme_volume", 30)),
         })
         return jsonify({"success": True})
     else:
@@ -10185,9 +10346,9 @@ def api_settings():
         except ValueError:
             bgm_vol = 25
         try:
-            meme_vol = int(cfg_s.get("MEME_VOLUME", 85))
+            meme_vol = int(cfg_s.get("MEME_VOLUME", 30))
         except ValueError:
-            meme_vol = 85
+            meme_vol = 30
         return jsonify({
             "platform": cfg_s.get("PLATFORM", "threads"),
             "layout_preset": cfg_s.get("LAYOUT_PRESET", "center"),
@@ -10714,12 +10875,60 @@ def api_memes_sync_drive():
     try:
         sync_mod = load_mod("meme_drive_sync", "meme_drive_sync.py")
         body = request.get_json(silent=True) or {}
-        res = sync_mod.sync_drive_memes(
+        res = sync_mod.start_sync_drive_memes_async(
             reclassify_existing=bool(body.get("reclassify_existing", False)),
         )
         return jsonify(res)
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route("/api/memes/sync-status", methods=["GET"])
+def api_memes_sync_status():
+    try:
+        sync_mod = load_mod("meme_drive_sync", "meme_drive_sync.py")
+        return jsonify({"success": True, **sync_mod.get_sync_status()})
+    except Exception as e:
+        return jsonify({"success": False, "running": False, "error": str(e)}), 500
+
+
+@app.route("/api/threads/queue/jobs", methods=["GET"])
+def api_threads_queue_jobs():
+    try:
+        q_mod = load_mod("threads_job_queue", "threads_job_queue.py")
+        return jsonify({"success": True, "jobs": q_mod.list_jobs()})
+    except Exception as e:
+        return jsonify({"success": False, "jobs": [], "error": str(e)}), 500
+
+
+@app.route("/api/threads/queue/enqueue", methods=["POST"])
+def api_threads_queue_enqueue():
+    try:
+        q_mod = load_mod("threads_job_queue", "threads_job_queue.py")
+        body = request.get_json(silent=True) or {}
+        posts = body.get("posts") or []
+        if not isinstance(posts, list) or not posts:
+            return jsonify({"success": False, "error": "Danh sách bài Threads trống."}), 400
+        jobs = q_mod.enqueue_jobs(
+            posts,
+            settings=body.get("settings") or {},
+            max_workers=int(body.get("max_workers") or 2),
+        )
+        return jsonify({"success": True, "jobs": jobs})
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route("/api/threads/queue/jobs/<job_id>/cancel", methods=["POST"])
+def api_threads_queue_cancel(job_id):
+    q_mod = load_mod("threads_job_queue", "threads_job_queue.py")
+    return jsonify({"success": q_mod.cancel_job(job_id)})
+
+
+@app.route("/api/threads/queue/jobs/<job_id>", methods=["DELETE"])
+def api_threads_queue_delete(job_id):
+    q_mod = load_mod("threads_job_queue", "threads_job_queue.py")
+    return jsonify({"success": q_mod.delete_job(job_id)})
 
 
 @app.route("/api/illustration/<filename>")

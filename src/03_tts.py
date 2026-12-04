@@ -811,6 +811,70 @@ def get_mp3_duration_ms(filepath: str) -> float:
     return 3000.0
 
 
+def prepare_script_for_tts_ai(items: list[dict]) -> dict[str, str]:
+    """Use Gemini Flash to rewrite Gen Z slang, puns, and time/number abbreviations into natural spoken Vietnamese.
+
+    `items` is a list of `{"key": str, "text": str}`.
+    Returns a dict mapping `key -> tts_ready_text`. Never mutates the display text.
+    """
+    out: dict[str, str] = {str(it["key"]): clean_for_tts(str(it.get("text") or "")) for it in items if it.get("key")}
+    non_empty = [it for it in items if _has_speakable_text(str(it.get("text") or ""))]
+    if not non_empty:
+        return out
+
+    keys: list[str] = []
+    try:
+        import db_store
+        keys.extend([k for k in (db_store.get_active_gemini_keys() or []) if k])
+    except Exception:
+        pass
+    env_k = os.environ.get("GEMINI_API_KEY", "").strip()
+    if env_k and env_k not in keys:
+        keys.append(env_k)
+    if not keys:
+        return out
+
+    try:
+        from google import genai
+        from google.genai import types
+    except Exception:
+        return out
+
+    payload_lines = [f'- key="{it["key"]}": {str(it.get("text") or "").strip()}' for it in non_empty]
+    prompt = (
+        "Bạn là chuyên gia chuẩn hóa ngữ âm Tiếng Việt cho hệ thống đọc Text-To-Speech (TTS).\n"
+        "Hãy chuyển đổi từng đoạn văn sau thành văn nói tiếng Việt tự nhiên để AI đọc KHÔNG bị vấp, KHÔNG đọc sai nghĩa:\n"
+        "1. Hiểu chơi chữ / teencode / đồng âm Gen Z theo đúng ngữ cảnh câu:\n"
+        "   - Ví dụ: 'sự tích cây tre trump đốt' -> 'sự tích cây tre trăm đốt' (vì 'trump' chơi chữ của 'trăm')\n"
+        "   - 'ko/k' -> 'không', 'đc/dc' -> 'được', 't' -> 'tao' hoặc 'tui' (theo ngữ cảnh), 'm' -> 'mày', 'ổng' -> 'ổng', 'bả' -> 'bả', 'ngta' -> 'người ta', 'j' -> 'gì'\n"
+        "2. Đọc tự nhiên giờ giấc, số đo, tiền tệ, viết tắt:\n"
+        "   - '12h-1h' -> 'mười hai giờ đến một giờ', '6-700m' -> 'sáu trăm đến bảy trăm mét', '1km' -> 'một ki lô mét', '500k' -> 'năm trăm nghìn'\n"
+        "3. Giữ nguyên ý nghĩa và giọng điệu tự nhiên, bỏ emoji/link/ký tự rác, giữ dấu câu (, .) để tạo nhịp ngắt tự nhiên.\n"
+        'Trả về STRICT JSON object dạng {"<key>": "<văn bản chuẩn TTS>", ...}.\n\n'
+        "Danh sách đoạn văn:\n" + "\n".join(payload_lines)
+    )
+
+    for api_key in keys[:3]:
+        try:
+            client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
+            resp = client.models.generate_content(
+                model="gemini-2.5-flash",
+                contents=prompt,
+                config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.1),
+            )
+            parsed = json.loads((getattr(resp, "text", None) or "").strip())
+            if isinstance(parsed, dict):
+                for it in non_empty:
+                    k = str(it["key"])
+                    val = str(parsed.get(k) or "").strip()
+                    if val:
+                        out[k] = clean_for_tts(val)
+                return out
+        except Exception:
+            continue
+    return out
+
+
 def generate_all_audio(
     post,
     out_dir: str = OUT_DIR,
@@ -834,6 +898,14 @@ def generate_all_audio(
         "pauses": {}
     }
 
+    # Tiền xử lý ngữ âm Gen Z / chơi chữ bằng AI trước khi TTS (không làm thay đổi text hiển thị trên thẻ)
+    if progress_cb:
+        progress_cb("AI đang phân tích ngữ cảnh & chuẩn hóa ngữ âm Gen Z trước khi đọc...", 8)
+    tts_items = [{"key": "post", "text": getattr(post, "content", "")}]
+    for i, cmt in enumerate(post.comments, 1):
+        tts_items.append({"key": f"comment_{i}", "text": getattr(cmt, "content", "")})
+    tts_text_map = prepare_script_for_tts_ai(tts_items)
+
     # 1. Diễn xuất bài đăng tác giả
     post_voice = getattr(post, "voice_id", "") or default_voice
     post_rate = getattr(post, "rate_offset", "") or voice_cfg.get("roles", {}).get("author", {}).get("rate", "+0%")
@@ -845,7 +917,8 @@ def generate_all_audio(
 
     print(f"  🎙️ Đang tạo audio bài đăng ({post_voice}, rate={post_rate}, pitch={post_pitch})...")
     post_path = os.path.join(out_dir, "post.mp3")
-    text_to_speech(post.content, post_path, voice=post_voice, rate=post_rate, pitch=post_pitch, style=post_style)
+    post_tts_text = tts_text_map.get("post") or post.content
+    text_to_speech(post_tts_text, post_path, voice=post_voice, rate=post_rate, pitch=post_pitch, style=post_style)
     dur = get_mp3_duration_ms(post_path)
     result["post"] = {
         "path": post_path,
@@ -879,7 +952,8 @@ def generate_all_audio(
 
         print(f"  🎙️ Đang tạo audio comment {i} ({c_voice}, emotion={emotion}, rate={c_rate}, pitch={c_pitch}, style={c_style or 'none'})...")
         cmt_path = os.path.join(out_dir, f"comment_{i}.mp3")
-        text_to_speech(comment.content, cmt_path, voice=c_voice, rate=c_rate, pitch=c_pitch, style=c_style)
+        cmt_tts_text = tts_text_map.get(f"comment_{i}") or comment.content
+        text_to_speech(cmt_tts_text, cmt_path, voice=c_voice, rate=c_rate, pitch=c_pitch, style=c_style)
 
         # Tạo không gian âm thanh nổi 3D (Spatial Stereo Panning)
         layout_cfg = cfg.get("visual_layout", {})
