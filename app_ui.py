@@ -642,31 +642,33 @@ HTML_TEMPLATE = """
             Chưa có video thành phẩm nào trong <code>output/final/</code>.
           </div>
 
-          <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[520px] overflow-y-auto pr-1 text-xs">
+          <div v-else class="divide-y divide-slate-500/20 max-h-[520px] overflow-y-auto pr-1 text-xs">
             <div v-for="item in dashboardOverview.recent_outputs" :key="item.rel_video"
-              class="p-3 rounded-xl border border-slate-200/80 flex gap-3 items-start">
-              <div class="w-16 aspect-[9/16] rounded-lg overflow-hidden bg-slate-900 shrink-0 border border-slate-300/40">
-                <img v-if="item.rel_thumbnail" :src="'/api/video/' + encodeURI(item.rel_thumbnail) + '?t=' + (item.mtime || 1)"
-                  class="w-full h-full object-cover" alt="Thumbnail">
-                <div v-else class="w-full h-full flex items-center justify-center text-slate-500 text-[10px]">9:16</div>
+              class="py-2.5 px-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-500/5 transition rounded-lg">
+              <div class="flex items-center gap-3 min-w-0 flex-1">
+                <div class="w-10 aspect-[9/16] rounded-md overflow-hidden bg-slate-900 shrink-0 border border-slate-500/30">
+                  <img v-if="item.rel_thumbnail" :src="'/api/video/' + encodeURI(item.rel_thumbnail) + '?t=' + (item.mtime || 1)"
+                    class="w-full h-full object-cover" alt="Thumbnail">
+                  <div v-else class="w-full h-full flex items-center justify-center text-slate-500 text-[9px]">9:16</div>
+                </div>
+                <div class="min-w-0 flex-1 space-y-1">
+                  <div class="font-bold truncate" :title="item.title || item.folder || item.rel_video">{{ item.title || item.folder || item.rel_video }}</div>
+                  <div class="flex flex-wrap items-center gap-1.5 text-[10px]">
+                    <span class="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-500 font-semibold uppercase">{{ item.source || 'video' }}</span>
+                    <span v-if="item.duration_sec">{{ item.duration_sec }}s</span>
+                    <span v-if="item.thumbnail_source" class="opacity-70 truncate max-w-[160px]">{{ item.thumbnail_source }}</span>
+                  </div>
+                </div>
               </div>
-              <div class="min-w-0 flex-1 space-y-1.5">
-                <div class="font-bold line-clamp-2">{{ item.title || item.folder || item.rel_video }}</div>
-                <div class="flex flex-wrap items-center gap-1.5 text-[10px]">
-                  <span class="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-600 font-semibold uppercase">{{ item.source || 'video' }}</span>
-                  <span v-if="item.duration_sec">{{ item.duration_sec }}s</span>
-                  <span v-if="item.thumbnail_source" class="opacity-70">{{ item.thumbnail_source }}</span>
-                </div>
-                <div class="flex flex-wrap gap-1 pt-1">
-                  <a :href="'/api/video/' + encodeURI(item.rel_video)" target="_blank" class="px-2 py-1 rounded datta-btn-teal text-[10px]">Xem MP4</a>
-                  <button type="button" @click="openOutputFolder(item.folder || '')" class="px-2 py-1 rounded border text-[10px] cursor-pointer">📂 Folder</button>
-                  <button v-if="item.caption" type="button" @click="copyTextToClipboard(item.caption, '📋 Đã copy Caption!')" class="px-2 py-1 rounded border text-[10px] cursor-pointer">📋 Caption</button>
-                  <button v-if="item.folder" type="button" @click="regenerateVideoThumbnail(item.folder)" :disabled="regeneratingThumbFolder === item.folder"
-                    class="px-2 py-1 rounded border text-[10px] cursor-pointer disabled:opacity-50">
-                    {{ regeneratingThumbFolder === item.folder ? '⏳ Đang gen...' : '🎨 Gen Thumb AI' }}
-                  </button>
-                  <button type="button" @click="sendOutputToAutopub(item)" class="px-2 py-1 rounded datta-btn-purple text-[10px] cursor-pointer">🚀 Đăng</button>
-                </div>
+              <div class="flex flex-wrap items-center gap-1 shrink-0">
+                <a :href="'/api/video/' + encodeURI(item.rel_video)" target="_blank" class="px-2 py-1 rounded datta-btn-teal text-[10px]">Xem MP4</a>
+                <button type="button" @click="openOutputFolder(item.folder || '')" class="px-2 py-1 rounded border border-slate-500/30 text-[10px] cursor-pointer">📂 Folder</button>
+                <button v-if="item.caption" type="button" @click="copyTextToClipboard(item.caption, '📋 Đã copy Caption!')" class="px-2 py-1 rounded border border-slate-500/30 text-[10px] cursor-pointer">📋 Caption</button>
+                <button v-if="item.folder" type="button" @click="regenerateVideoThumbnail(item.folder)" :disabled="regeneratingThumbFolder === item.folder"
+                  class="px-2 py-1 rounded border border-slate-500/30 text-[10px] cursor-pointer disabled:opacity-50">
+                  {{ regeneratingThumbFolder === item.folder ? '⏳ Đang gen...' : '🎨 Gen Thumb AI' }}
+                </button>
+                <button type="button" @click="sendOutputToAutopub(item)" class="px-2 py-1 rounded datta-btn-purple text-[10px] cursor-pointer">🚀 Đăng</button>
               </div>
             </div>
           </div>
