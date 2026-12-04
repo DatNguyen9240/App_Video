@@ -6685,6 +6685,28 @@ HTML_TEMPLATE = """
             { id: "female_office_1.jpg", label: "Chị Trưởng Phòng", sub: "Nữ Công Sở #1", category: "cong_so", url: "/api/avatar_file/female_office_1.jpg" },
             { id: "female_office_2.jpg", label: "Nữ Văn Phòng", sub: "Nữ Công Sở #2", category: "cong_so", url: "/api/avatar_file/female_office_2.jpg" },
             { id: "female_office_3.jpg", label: "Nữ Chuyên Viên", sub: "Nữ Công Sở #3", category: "cong_so", url: "/api/avatar_file/female_office_3.jpg" },
+            { id: "male_office_1.jpg", label: "Anh Quản Lý", sub: "Nam Công Sở #1", category: "cong_so", url: "/api/avatar_file/male_office_1.jpg" },
+            { id: "male_office_2.jpg", label: "Nam Nhân Viên IT", sub: "Nam Công Sở #2", category: "cong_so", url: "/api/avatar_file/male_office_2.jpg" },
+            { id: "male_office_3.jpg", label: "Nam Chuyên Viên Dự Án", sub: "Nam Công Sở #3", category: "cong_so", url: "/api/avatar_file/male_office_3.jpg" },
+            { id: "female_student_1.jpg", label: "Bạn Nữ Gen Z", sub: "Sinh Viên #1", category: "sinh_vien", url: "/api/avatar_file/female_student_1.jpg" },
+            { id: "female_student_2.jpg", label: "Nữ Sinh Viên", sub: "Sinh Viên #2", category: "sinh_vien", url: "/api/avatar_file/female_student_2.jpg" },
+            { id: "female_student_3.jpg", label: "Nữ Gen Z Năng Động", sub: "Sinh Viên #3", category: "sinh_vien", url: "/api/avatar_file/female_student_3.jpg" },
+            { id: "male_student_1.jpg", label: "Bạn Nam Gen Z", sub: "Sinh Viên #1", category: "sinh_vien", url: "/api/avatar_file/male_student_1.jpg" },
+            { id: "male_student_2.jpg", label: "Nam Sinh Viên", sub: "Sinh Viên #2", category: "sinh_vien", url: "/api/avatar_file/male_student_2.jpg" },
+            { id: "male_student_3.jpg", label: "Nam Gen Z Trẻ Trung", sub: "Sinh Viên #3", category: "sinh_vien", url: "/api/avatar_file/male_student_3.jpg" }
+          ],
+          avatarTabFilter: 'all',
+          trendingTopicsInfo: {
+            date: '',
+            date_display: '',
+            updated_at: '',
+            is_cached: false
+          },
+          selectedDate: new Date().toISOString().split('T')[0],
+          topicModeTab: 'true_story',
+          isRefreshingTrends: false,
+          viralTopics: [],
+          post: {
             platform: 'threads',
             username: '',
             content: '',
