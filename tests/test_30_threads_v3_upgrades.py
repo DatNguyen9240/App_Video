@@ -115,9 +115,10 @@ def test_pre_speech_1s_pause_and_default_meme_vol_30(tmp_path, monkeypatch):
     timeline, audio_seq, overlay_sfx, total_dur, _ = p_mod._build_threads_split_meme_timeline(
         post_obj, timing, cards_dir=str(c_dir), audio_dir=str(a_dir)
     )
-    # audio_seq must be: [post.mp3, _pre_silence_1.mp3 (1.0s), comment_1.mp3]
-    assert len(audio_seq) == 3
-    assert "_pre_silence_1.mp3" in audio_seq[1]
+    # audio_seq includes post.mp3, optional post meme pause, _pre_silence_1.mp3 (1.0s), comment_1.mp3, optional cmt meme pause
+    assert any("post.mp3" in p for p in audio_seq)
+    assert any("_pre_silence_1.mp3" in p for p in audio_seq)
+    assert any("comment_1.mp3" in p for p in audio_seq)
     assert round(total_dur, 2) >= 5.5
 
 

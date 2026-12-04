@@ -65,7 +65,7 @@ def test_director_config_uses_capcut_casting_and_no_hardcoded_comment_voice():
     assert "applyVoiceCastingToComments" in html
 
 
-def test_one_meme_per_comment_loops_for_full_duration(tmp_path):
+def test_post_speech_meme_appears_after_tts_with_reaction_pause(tmp_path):
     p_mod = _load("pipeline_meme_loop_test", "src/05_pipeline.py")
     c_dir = tmp_path / "cards"
     a_dir = tmp_path / "audio"
@@ -75,7 +75,6 @@ def test_one_meme_per_comment_loops_for_full_duration(tmp_path):
     post_mp3 = str(a_dir / "post.mp3")
     cmt_mp3 = str(a_dir / "comment_1.mp3")
     p_mod.tts_mod.generate_silence_mp3(2.5, post_mp3)
-    # 12s long comment (> 6s) should still get ONLY 1 meme clip spanning the entire comment
     p_mod.tts_mod.generate_silence_mp3(12.0, cmt_mp3)
 
     post_obj = SimpleNamespace(
@@ -91,11 +90,16 @@ def test_one_meme_per_comment_loops_for_full_duration(tmp_path):
         post_obj, timing, cards_dir=str(c_dir), audio_dir=str(a_dir)
     )
     meme_clips = [t for t in timeline if t.get("type") == "threads_split_meme_clip"]
-    # Exactly 1 meme for post + 1 meme for comment_1 (no 6s slicing)
+    # Exactly 1 post-speech meme for post + 1 post-speech meme for comment_1
     assert len(meme_clips) == 2
-    cmt_meme = meme_clips[1]
-    assert round(cmt_meme["end"] - cmt_meme["start"], 1) >= 12.0
-    assert any(ov.get("loop") is True and ov.get("max_dur", 0) >= 11.5 for ov in overlay_sfx)
+    post_meme, cmt_meme = meme_clips[0], meme_clips[1]
+    assert round(post_meme["start"], 2) == 2.5
+    assert 1.5 <= round(post_meme["end"] - post_meme["start"], 2) <= 3.5
+    # Comment meme must start AFTER post_total + pre_silence + 12.0s comment speech
+    assert cmt_meme["start"] >= post_meme["end"] + 12.0
+    assert 1.5 <= round(cmt_meme["end"] - cmt_meme["start"], 2) <= 3.5
+    assert any("_meme_pause_cmt_1.mp3" in p for p in audio_seq)
+    assert all(ov.get("loop") is False for ov in overlay_sfx if ov.get("is_meme"))
 
 
 def test_bg_audio_loops_short_meme_audio_with_stream_loop(tmp_path):

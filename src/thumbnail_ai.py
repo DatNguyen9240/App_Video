@@ -44,16 +44,14 @@ THREADS_THUMBNAIL_TEMPLATE: Dict[str, Any] = {
         ],
     },
     "prompt_skeleton": (
-        "Create a vertical 9:16 video thumbnail in a PHOTOREALISTIC style — it must look like a real photo shot on a phone, "
-        "NOT a cartoon, NOT a 3D render, no plastic AI look, natural skin texture and realistic lighting. "
-        "Scene: {{scene}}. Main character: {{main_character}}, {{emotion_pose}}. Key prop: {{key_prop}}. "
-        "Bold Vietnamese text at the top: '{{headline_top}}' in huge yellow capital letters with thick black outline. "
-        "Bold Vietnamese text at the bottom: '{{headline_bottom}}' in huge white capital letters with thick red outline. "
-        "Add ONE meme sticker on the right side of the image at the main character's shoulder height, sized about one third of the image height: "
-        "{{meme_choice}}, rendered as a flat 2D cartoon sticker with a thick white border, clearly pasted on top of the photo. "
-        "The sticker must not cover the character's face, the key prop, or any text. "
-        "Keep the composition clean and uncluttered — one subject, one prop, one meme. "
-        "Both text lines must stay large and readable at small phone size. No other text, no watermark."
+        "PHOTOREALISTIC vertical 9:16 candid real-life photograph shot on a phone camera (35mm f/1.8 lens, street-level documentary realism, "
+        "natural skin texture, realistic practical lighting, shallow depth of field, NO cartoon, NO 3D render, NO plastic AI skin). "
+        "Scene: {{scene}}. "
+        "Main subject: {{main_character}}, {{emotion_pose}}. "
+        "Exaggerated storytelling prop: {{key_prop}}. "
+        "Framing & headroom: center the subject in the middle 55% of the vertical frame, leaving clean uncluttered negative space "
+        "in the top 22% and bottom 22% for overlay typography. "
+        "STRICTLY NO text, NO letters, NO words, NO subtitles, NO meme stickers, NO watermark anywhere in the image."
     ),
     "negative_prompt": [
         "cartoon base image", "3d render", "cgi", "plastic skin", "beauty filter",
@@ -130,14 +128,14 @@ def extract_thumbnail_variables(
         ensure_ascii=False,
     )
     sys_prompt = (
-        "Bạn là Art Director cho kênh Threads Storytelling 9:16. "
-        "Đọc bài đăng và điền ĐÚNG 7 biến JSON theo template threads_video_thumbnail_vertical_v1:\n"
-        "- scene: 1-2 câu tiếng Anh mô tả bối cảnh thật như chụp bằng điện thoại.\n"
-        "- main_character: 1 câu tiếng Anh mô tả nhân vật chính (tuổi, ngoại hình, trang phục nghề nghiệp nếu có).\n"
-        "- emotion_pose: 1 câu tiếng Anh mô tả MỘT cảm xúc mạnh duy nhất + tư thế cơ thể.\n"
-        "- key_prop: 1 câu tiếng Anh mô tả ĐÚNG 1 đạo cụ kể chuyện.\n"
-        "- headline_top: Tiếng Việt đủ dấu, <= 5 từ, VIẾT HOA, nêu chủ thể câu chuyện.\n"
-        "- headline_bottom: Tiếng Việt đủ dấu, <= 5 từ, VIẾT HOA, câu hook tò mò kết thúc bằng '?!' hoặc '...'.\n"
+        "Bạn là Art Director cho kênh Threads Storytelling 9:16 (phong cách ảnh chụp đời thực Việt Nam đậm chất điện ảnh như poster TikTok viral). "
+        "Đọc bài đăng và điền ĐÚNG 7 biến JSON:\n"
+        "- scene: 1-2 câu tiếng Anh mô tả bối cảnh đời thực Việt Nam cực chân thực (ánh sáng ban đêm/vỉa hè/cửa hàng/văn phòng/quán ăn, mặt đường phản chiếu đèn, ống kính 35mm).\n"
+        "- main_character: 1 câu tiếng Anh mô tả 1 nhân vật người Việt thật (tuổi, ngoại hình, trang phục/đồng phục sát chủ đề).\n"
+        "- emotion_pose: 1 câu tiếng Anh mô tả MỘT cảm xúc cực mạnh (ôm mặt kiệt sức, sốc há hốc, cạn lời ngồi bệt...) + tư thế cơ thể rõ nét.\n"
+        "- key_prop: 1 câu tiếng Anh mô tả ĐÚNG 1 đạo cụ kể chuyện được phóng đại nhẹ để gây chú ý thị giác (VD: cuộn hóa đơn dài lê thê đổ ra đất, xấp tiền lẻ, màn hình điện thoại sáng rực...).\n"
+        "- headline_top: Tiếng Việt đủ dấu 100%, <= 4 từ, VIẾT HOA, nêu chủ thể/bối cảnh câu chuyện (VD: 'NHÂN VIÊN WINMART+', 'SỰ TÍCH CÂY TRE').\n"
+        "- headline_bottom: Tiếng Việt đủ dấu 100%, <= 4 từ, VIẾT HOA, câu hook tò mò cực mạnh kết thúc bằng '?!' hoặc '...' (VD: 'ĐÃ TRẢI QUA GÌ?!', 'CHUYỆN GÌ ĐÂY?!').\n"
         f"- meme_choice: chọn 1 mô tả meme phù hợp nhất từ bảng: {emotion_table}.\n"
         "Trả về STRICT JSON gồm đúng 7 key trên."
     )
@@ -227,14 +225,95 @@ def _extract_video_frame_image(video_path: str, seek_sec: float = 1.5):
     return None
 
 
+def _strip_chroma_and_add_diecut_border(rgba_img, border_px: int = 12):
+    """Remove solid chroma-green/white background if opaque, add clean white die-cut outline + soft drop shadow."""
+    from PIL import Image, ImageFilter
+
+    img = rgba_img.convert("RGBA")
+    pixels = img.load()
+    w, h = img.size
+    # Check if image is largely opaque (e.g. chroma-green generated PNG)
+    corners = [pixels[0, 0], pixels[w - 1, 0], pixels[0, h - 1], pixels[w - 1, h - 1]]
+    if all(c[3] > 240 for c in corners):
+        # Detect chroma green background
+        if any(c[1] > 160 and c[0] < 110 and c[2] < 110 for c in corners):
+            for y in range(h):
+                for x in range(w):
+                    r, g, b, a = pixels[x, y]
+                    if g > 140 and g > r * 1.35 and g > b * 1.35:
+                        pixels[x, y] = (0, 0, 0, 0)
+
+    alpha = img.getchannel("A")
+    # Dilate alpha for crisp white die-cut sticker border
+    dilated = alpha.filter(ImageFilter.MaxFilter(border_px * 2 + 1))
+    canvas = Image.new("RGBA", (w + border_px * 4, h + border_px * 4), (0, 0, 0, 0))
+    # Soft drop shadow
+    shadow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    shadow_alpha = dilated.filter(ImageFilter.GaussianBlur(8))
+    shadow.paste((0, 0, 0, 150), (border_px * 2 + 6, border_px * 2 + 10), shadow_alpha)
+    canvas = Image.alpha_composite(canvas, shadow)
+    # White die-cut border
+    white_layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    white_layer.paste((255, 255, 255, 255), (border_px * 2, border_px * 2), dilated)
+    canvas = Image.alpha_composite(canvas, white_layer)
+    # Foreground sticker
+    canvas.paste(img, (border_px * 2, border_px * 2), img)
+    bbox = canvas.getbbox()
+    return canvas.crop(bbox) if bbox else canvas
+
+
 def _pick_meme_sticker_image(meme_choice: str = "", target_w: int = 380):
-    """Build a die-cut white-bordered meme sticker from local MP4 meme catalog or PNG stickers."""
+    """Build a die-cut white-bordered meme sticker from assets/stickers/, assets/memes/, or local MP4 meme catalog."""
     from PIL import Image, ImageDraw, ImageOps
 
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    sticker_raw = None
+    low_choice = (meme_choice or "").lower()
 
-    # 1. Try matching local video meme frame
+    # 1. Prefer true transparent/die-cut stickers in assets/stickers/
+    stickers_dir = os.path.join(base_dir, "assets", "stickers")
+    if os.path.isdir(stickers_dir):
+        sticker_files = [f for f in os.listdir(stickers_dir) if f.lower().endswith(".png")]
+        picked_file = None
+        for kw, fname in (
+            ("cheems", "cheems_cry.png"),
+            ("shiba", "cheems_cry.png"),
+            ("crying cat", "crying_cat.png"),
+            ("pikachu", "surprised_pikachu.png"),
+            ("fine", "this_is_fine.png"),
+            ("buff", "buff_doge.png"),
+        ):
+            if kw in low_choice and fname in sticker_files:
+                picked_file = os.path.join(stickers_dir, fname)
+                break
+        if not picked_file and sticker_files:
+            picked_file = os.path.join(stickers_dir, sticker_files[0])
+        if picked_file and os.path.exists(picked_file):
+            try:
+                with Image.open(picked_file) as im:
+                    die_cut = _strip_chroma_and_add_diecut_border(im, border_px=10)
+                    aspect = die_cut.height / max(1, die_cut.width)
+                    th = max(220, min(520, int(target_w * aspect)))
+                    return die_cut.resize((target_w, th), Image.Resampling.LANCZOS)
+            except Exception:
+                pass
+
+    # 2. Try transparent PNG stickers in assets/memes/
+    memes_dir = os.path.join(base_dir, "assets", "memes")
+    if os.path.isdir(memes_dir):
+        for fname in os.listdir(memes_dir):
+            if fname.lower().endswith(".png"):
+                try:
+                    with Image.open(os.path.join(memes_dir, fname)) as im:
+                        if im.mode in ("RGBA", "LA"):
+                            die_cut = _strip_chroma_and_add_diecut_border(im, border_px=10)
+                            aspect = die_cut.height / max(1, die_cut.width)
+                            th = max(220, min(480, int(target_w * aspect)))
+                            return die_cut.resize((target_w, th), Image.Resampling.LANCZOS)
+                except Exception:
+                    continue
+
+    # 3. Fallback to matching local video meme frame as rounded white-bordered sticker
+    sticker_raw = None
     try:
         import meme_sound_manager
         picked = meme_sound_manager.pick_meme_with_audio(keywords=meme_choice or "shock", require_audio=False)
@@ -242,19 +321,6 @@ def _pick_meme_sticker_image(meme_choice: str = "", target_w: int = 380):
             sticker_raw = _extract_video_frame_image(picked["visual_path"], seek_sec=0.8)
     except Exception:
         pass
-
-    # 2. Fallback to any PNG sticker in assets/memes/
-    if sticker_raw is None:
-        memes_dir = os.path.join(base_dir, "assets", "memes")
-        if os.path.isdir(memes_dir):
-            for fname in os.listdir(memes_dir):
-                if fname.lower().endswith(".png"):
-                    try:
-                        with Image.open(os.path.join(memes_dir, fname)) as im:
-                            sticker_raw = im.convert("RGB")
-                            break
-                    except Exception:
-                        continue
 
     if sticker_raw is None:
         return None
@@ -277,23 +343,20 @@ def _pick_meme_sticker_image(meme_choice: str = "", target_w: int = 380):
 
 
 def _generate_pollinations_base_image(variables: Dict[str, str]) -> Optional[bytes]:
-    """Generate a free AI photorealistic/chibi 9:16 base image via Pollinations FLUX when Gemini Image hits 429."""
+    """Generate a free AI photorealistic 9:16 base image via Pollinations FLUX (clean, no text)."""
     try:
         import urllib.parse
         import requests
 
-        scene_prompt = (
-            f"Photorealistic vertical 9:16 photo shot on phone, no text, no watermark, no words. "
-            f"Scene: {variables.get('scene', '')}. "
-            f"Main subject: {variables.get('main_character', '')}, {variables.get('emotion_pose', '')}. "
-            f"Key prop: {variables.get('key_prop', '')}. Natural lighting, realistic skin texture, clean centered subject."
-        )
-        encoded = urllib.parse.quote(scene_prompt[:700])
-        url = f"https://image.pollinations.ai/prompt/{encoded}?width=1080&height=1920&nologo=true&model=flux"
-        resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
-        ct = (resp.headers.get("Content-Type") or "").lower()
-        if resp.status_code == 200 and "image" in ct and len(resp.content) > 8000:
-            return resp.content
+        scene_prompt = build_thumbnail_prompt(variables)
+        encoded = urllib.parse.quote(scene_prompt[:850])
+        for attempt in range(2):
+            seed = 101 + attempt * 37
+            url = f"https://image.pollinations.ai/prompt/{encoded}?width=1080&height=1920&nologo=true&model=flux&seed={seed}"
+            resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=35)
+            ct = (resp.headers.get("Content-Type") or "").lower()
+            if resp.status_code == 200 and "image" in ct and len(resp.content) > 8000:
+                return resp.content
     except Exception:
         pass
     return None
@@ -305,7 +368,7 @@ def render_styled_fallback_thumbnail(
     video_path: Optional[str] = None,
     ai_base_bytes: Optional[bytes] = None,
 ) -> bool:
-    """Render a 9:16 (1080x1920) thumbnail with AI/video base + meme sticker + bold Vietnamese headlines."""
+    """Render a 9:16 (1080x1920) viral poster thumbnail with AI/video base + die-cut meme sticker + bold Vietnamese headlines."""
     try:
         from PIL import Image, ImageDraw, ImageFont, ImageOps
 
@@ -315,9 +378,8 @@ def render_styled_fallback_thumbnail(
             try:
                 with Image.open(io.BytesIO(ai_base_bytes)) as raw:
                     rgb = raw.convert("RGB")
-                    # Crop bottom 6% to remove any third-party corner watermark cleanly
                     if rgb.height > 200:
-                        rgb = rgb.crop((0, 0, rgb.width, int(rgb.height * 0.94)))
+                        rgb = rgb.crop((0, 0, rgb.width, int(rgb.height * 0.95)))
                     base_img = ImageOps.fit(rgb, (w, h), method=Image.Resampling.LANCZOS)
             except Exception:
                 base_img = None
@@ -330,58 +392,80 @@ def render_styled_fallback_thumbnail(
         if base_img is None:
             base_img = Image.new("RGB", (w, h), (22, 27, 42))
 
-        # Paste ONE die-cut meme sticker on the right side at shoulder height
-        sticker = _pick_meme_sticker_image(variables.get("meme_choice", ""), target_w=370)
-        if sticker is not None:
-            base_rgba = base_img.convert("RGBA")
-            sx = w - sticker.width - 36
-            sy = int(h * 0.44)
-            base_rgba.paste(sticker, (sx, sy), sticker)
-            base_img = base_rgba.convert("RGB")
+        # Top & Bottom gradient scrim so yellow/white headlines pop cleanly
+        base_rgba = base_img.convert("RGBA")
+        scrim = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        sdraw = ImageDraw.Draw(scrim)
+        top_h = int(h * 0.22)
+        for yy in range(top_h):
+            alpha = int(150 * (1.0 - yy / max(1, top_h)))
+            sdraw.line([(0, yy), (w, yy)], fill=(0, 0, 0, alpha))
+        bot_h = int(h * 0.24)
+        for yy in range(bot_h):
+            alpha = int(175 * (yy / max(1, bot_h)))
+            sdraw.line([(0, h - bot_h + yy), (w, h - bot_h + yy)], fill=(0, 0, 0, alpha))
+        base_rgba = Image.alpha_composite(base_rgba, scrim)
 
+        # Paste ONE die-cut meme sticker on the right side at shoulder height
+        sticker = _pick_meme_sticker_image(variables.get("meme_choice", ""), target_w=390)
+        if sticker is not None:
+            sx = w - sticker.width - 24
+            sy = int(h * 0.27)
+            base_rgba.paste(sticker, (sx, sy), sticker)
+
+        base_img = base_rgba.convert("RGB")
         draw = ImageDraw.Draw(base_img)
 
         def _load_font(size: int):
             for fp in (
+                "C:/Windows/Fonts/impact.ttf",
+                "C:/Windows/Fonts/ariblk.ttf",
                 "C:/Windows/Fonts/arialbd.ttf",
                 "C:/Windows/Fonts/segoeui.ttf",
                 "C:/Windows/Fonts/tahomabd.ttf",
             ):
                 if os.path.exists(fp):
-                    return ImageFont.truetype(fp, size)
+                    try:
+                        return ImageFont.truetype(fp, size)
+                    except Exception:
+                        continue
             return ImageFont.load_default()
 
-        def _draw_outlined_text(text: str, y_center: int, fill_color, stroke_color):
+        def _draw_outlined_text(text: str, y_center: int, fill_color, stroke_color, base_size: int = 104, stroke_w: int = 11):
             txt = (text or "").strip().upper()
             if not txt:
                 return
-            font = _load_font(86)
+            font = _load_font(base_size)
             words = txt.split()
             lines = []
             cur = ""
             for wd in words:
                 cand = f"{cur} {wd}".strip()
-                bbox = draw.textbbox((0, 0), cand, font=font, stroke_width=8)
-                if bbox[2] - bbox[0] <= w - 90 or not cur:
+                bbox = draw.textbbox((0, 0), cand, font=font, stroke_width=stroke_w)
+                if bbox[2] - bbox[0] <= w - 80 or not cur:
                     cur = cand
                 else:
                     lines.append(cur)
                     cur = wd
             if cur:
                 lines.append(cur)
-            line_h = 98
+            line_h = int(base_size * 1.12)
             y0 = y_center - (len(lines) * line_h) // 2
             for idx, ln in enumerate(lines[:2]):
-                bbox = draw.textbbox((0, 0), ln, font=font, stroke_width=8)
+                bbox = draw.textbbox((0, 0), ln, font=font, stroke_width=stroke_w)
                 tw = bbox[2] - bbox[0]
                 x = (w - tw) // 2
-                draw.text((x, y0 + idx * line_h), ln, font=font, fill=fill_color, stroke_width=8, stroke_fill=stroke_color)
+                y_line = y0 + idx * line_h
+                # Drop shadow
+                draw.text((x + 5, y_line + 7), ln, font=font, fill=(0, 0, 0), stroke_width=stroke_w, stroke_fill=(0, 0, 0))
+                # Main outlined text
+                draw.text((x, y_line), ln, font=font, fill=fill_color, stroke_width=stroke_w, stroke_fill=stroke_color)
 
-        _draw_outlined_text(variables.get("headline_top", ""), 160, (255, 224, 32), (0, 0, 0))
-        _draw_outlined_text(variables.get("headline_bottom", ""), h - 220, (255, 255, 255), (210, 20, 20))
+        _draw_outlined_text(variables.get("headline_top", ""), 165, (255, 225, 0), (0, 0, 0), base_size=102, stroke_w=10)
+        _draw_outlined_text(variables.get("headline_bottom", ""), h - 220, (255, 255, 255), (200, 16, 46), base_size=110, stroke_w=13)
 
         os.makedirs(os.path.dirname(os.path.abspath(out_jpg)), exist_ok=True)
-        base_img.save(out_jpg, format="JPEG", quality=92)
+        base_img.save(out_jpg, format="JPEG", quality=93)
         return os.path.exists(out_jpg) and os.path.getsize(out_jpg) > 2000
     except Exception:
         return False
@@ -435,10 +519,10 @@ def generate_gemini_thumbnail(
                             for part in getattr(getattr(cand, "content", None), "parts", None) or []:
                                 inline = getattr(part, "inline_data", None)
                                 if inline and getattr(inline, "data", None):
-                                    if _save_vertical_9x16_jpeg(inline.data, out_jpg):
+                                    if render_styled_fallback_thumbnail(out_jpg, variables, video_path=video_path, ai_base_bytes=inline.data):
                                         return {
                                             "ok": True,
-                                            "source": img_model,
+                                            "source": f"{img_model}_composite",
                                             "thumbnail_path": out_jpg,
                                             "variables": variables,
                                             "prompt": prompt,
@@ -460,10 +544,10 @@ def generate_gemini_thumbnail(
                     )
                     gen_list = getattr(img_res, "generated_images", None) or []
                     if gen_list and getattr(gen_list[0], "image", None) and getattr(gen_list[0].image, "image_bytes", None):
-                        if _save_vertical_9x16_jpeg(gen_list[0].image.image_bytes, out_jpg):
+                        if render_styled_fallback_thumbnail(out_jpg, variables, video_path=video_path, ai_base_bytes=gen_list[0].image.image_bytes):
                             return {
                                 "ok": True,
-                                "source": "gemini_imagen3",
+                                "source": "gemini_imagen3_composite",
                                 "thumbnail_path": out_jpg,
                                 "variables": variables,
                                 "prompt": prompt,

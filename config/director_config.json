@@ -36,7 +36,9 @@
     "enable_bgm_ducking": true,
     "selected_bgm_file": "gentle_piano_satie.mp3",
     "enable_camera_shake": true,
-    "enable_card_zoom": true
+    "enable_card_zoom": true,
+    "meme_reaction_min_s": 1.5,
+    "meme_reaction_max_s": 3.5
   },
   "voice_casting": {
     "default_author_voice": "nam_hai",

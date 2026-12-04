@@ -278,6 +278,12 @@ def cut_background_video(duration_sec: float, output_path: str, bg_video_path: s
 
         if all_videos:
             bg_video_path = random.choice(all_videos)
+        else:
+            try:
+                import bg_drive_sync
+                bg_video_path = bg_drive_sync.fetch_background_from_drive(category or "random")
+            except Exception:
+                bg_video_path = None
 
     if bg_video_path and os.path.exists(bg_video_path):
         cat_label = os.path.basename(os.path.dirname(bg_video_path))
@@ -394,16 +400,37 @@ def prepare_background(duration_sec: float, output_path: str, mode: str = "infin
         sand_path = os.path.join(BASE_DIR, "assets", "satisfying", "kinetic_sand", "kinetic_sand_satisfying_loop.mp4")
         if os.path.exists(sand_path):
             return cut_background_video(duration_sec, output_path, bg_video_path=sand_path)
+        try:
+            import bg_drive_sync
+            drv = bg_drive_sync.fetch_background_from_drive("kinetic_sand")
+            if drv and os.path.exists(drv):
+                return cut_background_video(duration_sec, output_path, bg_video_path=drv)
+        except Exception:
+            pass
         return cut_background_video(duration_sec, output_path, category="asmr")
     elif m in ["hypnotic", "spiral"]:
         hyp_path = os.path.join(BASE_DIR, "assets", "satisfying", "hypnotic", "sacred_spiral.mp4")
         if os.path.exists(hyp_path):
             return cut_background_video(duration_sec, output_path, bg_video_path=hyp_path)
+        try:
+            import bg_drive_sync
+            drv = bg_drive_sync.fetch_background_from_drive("hypnotic")
+            if drv and os.path.exists(drv):
+                return cut_background_video(duration_sec, output_path, bg_video_path=drv)
+        except Exception:
+            pass
         return generate_infinity_background(duration_sec, output_path, "neon")
     elif m in ["puzzle", "kaleidoscope"]:
         puz_path = os.path.join(BASE_DIR, "assets", "satisfying", "puzzle", "hypnotic_kaleidoscope.mp4")
         if os.path.exists(puz_path):
             return cut_background_video(duration_sec, output_path, bg_video_path=puz_path)
+        try:
+            import bg_drive_sync
+            drv = bg_drive_sync.fetch_background_from_drive("puzzle")
+            if drv and os.path.exists(drv):
+                return cut_background_video(duration_sec, output_path, bg_video_path=drv)
+        except Exception:
+            pass
         return generate_infinity_background(duration_sec, output_path, "neon")
     elif m in ["asmr", "satisfying"]:
         return cut_background_video(duration_sec, output_path, category="asmr")
@@ -621,6 +648,14 @@ def get_satisfying_video_path(category: str = "puzzle") -> str:
         files = [os.path.join(bg_cand, f) for f in os.listdir(bg_cand) if f.lower().endswith((".mp4", ".mov", ".mkv", ".webm"))]
         if files:
             return random.choice(files)
+
+    try:
+        import bg_drive_sync
+        drv = bg_drive_sync.fetch_background_from_drive(cat)
+        if drv and os.path.exists(drv):
+            return drv
+    except Exception:
+        pass
 
     return os.path.join(BG_DIR, "input.mp4")
 

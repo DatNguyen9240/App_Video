@@ -61,7 +61,10 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950, ca
     a_dir = audio_dir or AUDIO_DIR
     os.makedirs(a_dir, exist_ok=True)
     cfg = config_mod.load_config()
-    pre_speech_pause = float(cfg.get("emotional_pacing", {}).get("pre_speech_pause_s", 1.0))
+    pacing_cfg = cfg.get("emotional_pacing", {})
+    pre_speech_pause = float(pacing_cfg.get("pre_speech_pause_s", 1.0))
+    meme_min_s = float(pacing_cfg.get("meme_reaction_min_s", 1.5))
+    meme_max_s = float(pacing_cfg.get("meme_reaction_max_s", 3.5))
 
     timeline = []
     audio_sequence = []
@@ -82,7 +85,6 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950, ca
         except Exception:
             pass
     card_h = min(card_h, 760)
-    meme_h = 534
     meme_y = post_y + card_h
 
     ai_segments = [{"key": "post", "text": getattr(post, "content", ""), "emotion": "shock"}]
@@ -94,15 +96,14 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950, ca
         })
     ai_meme_map = meme_sound_manager.pick_memes_for_script_ai(ai_segments, require_audio=True)
 
-    def _add_meme_for_segment(
-        seg_start: float,
-        seg_end: float,
+    def _add_post_speech_meme(
+        speech_end: float,
         emotion: str,
         text_hint: str,
         explicit_meme_file: str = "",
-        seg_key: str = "",
-    ):
-        total_dur = max(0.5, seg_end - seg_start)
+        seg_key: str = "seg",
+    ) -> float:
+        """Schedule ONE meme reaction clip + sound AFTER TTS speech ends, with matching silence in audio_sequence."""
         meme = None
         if explicit_meme_file:
             meme = meme_sound_manager.resolve_meme_entry(explicit_meme_file)
@@ -120,12 +121,19 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950, ca
                 emotion, keywords=text_hint, used_ids=used_memes, require_audio=True
             )
         if not meme:
-            return
+            return 0.0
         used_memes.add(meme["id"])
+        raw_dur = float(meme.get("duration_sec") or 2.5)
+        meme_dur = round(min(meme_max_s, max(meme_min_s, raw_dur)), 2)
+
+        meme_sil = os.path.join(a_dir, f"_meme_pause_{seg_key}.mp3")
+        tts_mod.generate_silence_mp3(meme_dur, meme_sil)
+        audio_sequence.append(meme_sil)
+
         timeline.append({
             "image": meme["visual_path"],
-            "start": seg_start,
-            "end": seg_end,
+            "start": speech_end,
+            "end": speech_end + meme_dur,
             "x": "(W-w)/2",
             "y": str(meme_y),
             "width": card_w,
@@ -139,19 +147,30 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950, ca
         if meme.get("audio_path"):
             overlay_sfx.append({
                 "file": meme["audio_path"],
-                "time": round(seg_start + 0.15, 2),
+                "time": round(speech_end, 2),
                 "vol": 0.85,
-                "max_dur": round(max(0.5, total_dur - 0.15), 2),
-                "loop": True,
+                "max_dur": meme_dur,
+                "loop": False,
                 "is_meme": True,
             })
+        return meme_dur
 
     cur_t = 0.0
+    audio_sequence.append(post_aud)
+    post_speech_end = cur_t + post_dur
+    post_meme_dur = _add_post_speech_meme(
+        post_speech_end,
+        "shock",
+        getattr(post, "content", ""),
+        explicit_meme_file=str(getattr(post, "meme_file", "") or ""),
+        seg_key="post",
+    )
+    post_total_dur = post_dur + post_meme_dur
     if os.path.exists(post_img):
         timeline.append({
             "image": post_img,
             "start": cur_t,
-            "end": cur_t + post_dur,
+            "end": cur_t + post_total_dur,
             "x": str(post_x),
             "y": str(post_y),
             "width": card_w,
@@ -159,29 +178,23 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950, ca
             "transition": "slide_up",
             "enable_slide": True,
         })
-    _add_meme_for_segment(
-        cur_t,
-        cur_t + post_dur,
-        "shock",
-        getattr(post, "content", ""),
-        explicit_meme_file=str(getattr(post, "meme_file", "") or ""),
-        seg_key="post",
-    )
-    audio_sequence.append(post_aud)
-    cur_t += post_dur
+    cur_t += post_total_dur
 
     for idx, cmt in enumerate(timing.get("comments", []), 1):
         cmt_img = os.path.join(c_dir, f"comment_{idx}.png")
         cmt_voice_dur = max(1.8, cmt["duration_ms"] / 1000.0)
 
-        # Kết thúc câu trước -> hiện ngay thẻ hình câu sau, dừng 1.0s rồi mới đọc giọng
+        # Kết thúc nhịp trước -> hiện ngay thẻ hình câu sau, dừng pre_speech_pause rồi mới đọc giọng
         if pre_speech_pause > 0.05:
             pre_sil = os.path.join(a_dir, f"_pre_silence_{idx}.mp3")
             tts_mod.generate_silence_mp3(pre_speech_pause, pre_sil)
             audio_sequence.append(pre_sil)
-            cmt_total_dur = pre_speech_pause + cmt_voice_dur
+            speech_start = cur_t + pre_speech_pause
         else:
-            cmt_total_dur = cmt_voice_dur
+            speech_start = cur_t
+
+        audio_sequence.append(cmt["path"])
+        cmt_speech_end = speech_start + cmt_voice_dur
 
         cmt_h = 340
         if os.path.exists(cmt_img):
@@ -191,6 +204,18 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950, ca
             except Exception:
                 pass
         cmt_y = post_y
+        meme_y = cmt_y + min(cmt_h, 760)
+        emo = str(cmt.get("emotion") or "funny")
+        src_cmt = post.comments[idx - 1] if idx - 1 < len(getattr(post, "comments", []) or []) else None
+        explicit_meme = str(getattr(src_cmt, "meme_file", "") or cmt.get("meme_file") or "")
+        cmt_meme_dur = _add_post_speech_meme(
+            cmt_speech_end,
+            emo,
+            str(cmt.get("text") or ""),
+            explicit_meme_file=explicit_meme,
+            seg_key=f"cmt_{idx}",
+        )
+        cmt_total_dur = (cmt_speech_end - cur_t) + cmt_meme_dur
         if os.path.exists(cmt_img):
             timeline.append({
                 "image": cmt_img,
@@ -203,19 +228,6 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950, ca
                 "transition": "slide_up",
                 "enable_slide": True,
             })
-        meme_y = cmt_y + min(cmt_h, 760)
-        emo = str(cmt.get("emotion") or "funny")
-        src_cmt = post.comments[idx - 1] if idx - 1 < len(getattr(post, "comments", []) or []) else None
-        explicit_meme = str(getattr(src_cmt, "meme_file", "") or cmt.get("meme_file") or "")
-        _add_meme_for_segment(
-            cur_t,
-            cur_t + cmt_total_dur,
-            emo,
-            str(cmt.get("text") or ""),
-            explicit_meme_file=explicit_meme,
-            seg_key=f"cmt_{idx}",
-        )
-        audio_sequence.append(cmt["path"])
         cur_t += cmt_total_dur
 
     return timeline, audio_sequence, overlay_sfx, cur_t, []
