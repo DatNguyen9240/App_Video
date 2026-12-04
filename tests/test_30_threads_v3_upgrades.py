@@ -149,3 +149,11 @@ def test_threads_parallel_batch_queue_isolated(tmp_path):
     assert seen_work_dirs[0] != seen_work_dirs[1]
     for j in jobs:
         threads_job_queue.delete_job(j["job_id"])
+
+
+def test_load_mod_preserves_stateful_module_identity():
+    import app_ui
+    m1 = app_ui.load_mod("meme_drive_sync", "meme_drive_sync.py")
+    m2 = app_ui.load_mod("meme_drive_sync", "meme_drive_sync.py")
+    assert m1 is m2
+    assert m1._SYNC_STATE is m2._SYNC_STATE
