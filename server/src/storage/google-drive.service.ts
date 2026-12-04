@@ -208,18 +208,57 @@ export class GoogleDriveService {
     };
   }
 
+  static extractFolderId(raw: string): string {
+    const val = String(raw || '').trim();
+    if (!val) {
+      throw new BadRequestException('Google Drive folderId or URL is required.');
+    }
+    const urlMatch = val.match(/\/folders\/([A-Za-z0-9_-]{10,})/);
+    const extracted = (urlMatch ? urlMatch[1] : val).split(/[?#]/)[0].trim();
+    if (/^\d{15,}$/.test(extracted)) {
+      throw new BadRequestException(
+        'Giá trị này là dãy số Account ID, không phải Google Drive Folder ID (lấy chuỗi sau /folders/ trên URL Drive).',
+      );
+    }
+    if (!/^[A-Za-z0-9_-]{10,128}$/.test(extracted)) {
+      throw new BadRequestException('Google Drive Folder ID không hợp lệ.');
+    }
+    return extracted;
+  }
+
+  async setTargetFolder(userId: string, folderIdOrUrl: string, folderName?: string) {
+    const folderId = GoogleDriveService.extractFolderId(folderIdOrUrl);
+    const cleanName = folderName?.trim() || undefined;
+    await this.prisma.googleDriveCredential.upsert({
+      where: { userId },
+      create: {
+        userId,
+        accessTokenEncrypted: '',
+        folderId,
+        ...(cleanName ? { folderName: cleanName } : {}),
+      },
+      update: {
+        folderId,
+        ...(cleanName ? { folderName: cleanName } : {}),
+      },
+    });
+    return this.getStatus(userId);
+  }
+
   async getStatus(userId: string) {
     const cred = await this.prisma.googleDriveCredential.findUnique({
       where: { userId },
     });
     const envRefresh = this.configService.get<string>('GOOGLE_DRIVE_REFRESH_TOKEN', '').trim();
+    const envFolder = this.configService.get<string>('GOOGLE_DRIVE_FOLDER_ID', '').trim() || null;
+    const hasOAuthToken = Boolean(cred?.accessTokenEncrypted || cred?.refreshTokenEncrypted);
 
-    if (!cred && !envRefresh) {
+    if (!hasOAuthToken && !envRefresh) {
       return {
         connected: false,
         email: null,
-        folderId: this.configService.get<string>('GOOGLE_DRIVE_FOLDER_ID', '').trim() || null,
-        folderName: this.defaultFolderName,
+        folderId: cred?.folderId || envFolder,
+        folderName: cred?.folderName || this.defaultFolderName,
         hasRefreshToken: false,
         source: null,
       };
@@ -228,14 +267,11 @@ export class GoogleDriveService {
     return {
       connected: true,
       email: cred?.email || 'Env Refresh Token',
-      folderId:
-        this.configService.get<string>('GOOGLE_DRIVE_FOLDER_ID', '').trim() ||
-        cred?.folderId ||
-        null,
+      folderId: cred?.folderId || envFolder,
       folderName: cred?.folderName || this.defaultFolderName,
       tokenExpiresAt: cred?.tokenExpiresAt || null,
       hasRefreshToken: Boolean(cred?.refreshTokenEncrypted || envRefresh),
-      source: cred ? 'DATABASE' : 'ENV',
+      source: hasOAuthToken ? 'DATABASE' : 'ENV',
     };
   }
 
@@ -256,7 +292,8 @@ export class GoogleDriveService {
       : await this.prisma.googleDriveCredential.findFirst({ orderBy: { updatedAt: 'desc' } });
 
     const envRefresh = this.configService.get<string>('GOOGLE_DRIVE_REFRESH_TOKEN', '').trim();
-    if (!cred && !envRefresh) {
+    const hasCredToken = Boolean(cred && (cred.accessTokenEncrypted || cred.refreshTokenEncrypted));
+    if (!hasCredToken && !envRefresh) {
       throw new UnauthorizedException(
         'Google Drive chưa được kết nối. Vui lòng kết nối Google Drive trong AutoPub.',
       );
@@ -336,30 +373,36 @@ export class GoogleDriveService {
     userId: string,
     accessTokenOverride?: string,
   ): Promise<{ folderId: string; folderName: string }> {
-    const envFolder = this.configService.get<string>('GOOGLE_DRIVE_FOLDER_ID', '').trim();
-    if (envFolder) {
-      return { folderId: envFolder, folderName: this.defaultFolderName };
-    }
-
     const tokenInfo = accessTokenOverride
       ? { accessToken: accessTokenOverride }
       : await this.getValidAccessToken(userId);
 
     const cred = await this.prisma.googleDriveCredential.findUnique({ where: { userId } });
-    if (cred?.folderId) {
+    const envFolder = this.configService.get<string>('GOOGLE_DRIVE_FOLDER_ID', '').trim();
+    const preferredFolderId = cred?.folderId || envFolder;
+
+    if (preferredFolderId) {
       try {
         const check = await axios.get(
-          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(cred.folderId)}?fields=id,name,trashed&supportsAllDrives=true`,
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(preferredFolderId)}?fields=id,name,trashed&supportsAllDrives=true`,
           { headers: { Authorization: `Bearer ${tokenInfo.accessToken}` }, timeout: 10000 },
         );
         if (check.data?.id && !check.data?.trashed) {
           return {
             folderId: check.data.id,
-            folderName: check.data.name || cred.folderName || this.defaultFolderName,
+            folderName: check.data.name || cred?.folderName || this.defaultFolderName,
           };
         }
       } catch {
-        // Folder missing or inaccessible; recreate/find below
+        // Fall through only if preferredFolderId wasn't explicitly pinned, otherwise surface clearer error
+        if (cred?.folderId) {
+          throw new BadRequestException(
+            `Không truy cập được thư mục Google Drive '${cred.folderId}'. Kiểm tra lại Folder ID và quyền Editor.`,
+          );
+        }
+      }
+      if (envFolder && !cred?.folderId) {
+        return { folderId: envFolder, folderName: this.defaultFolderName };
       }
     }
 

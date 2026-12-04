@@ -17,6 +17,18 @@ describe('GoogleDriveService & StorageService Drive integration', () => {
     });
   });
 
+  it('extracts folderId from Drive URLs and rejects numeric account IDs', () => {
+    expect(
+      GoogleDriveService.extractFolderId(
+        'https://drive.google.com/drive/folders/1F5m2t3uPxSlicE8PQW70xjf7FSC6345g?usp=sharing',
+      ),
+    ).toBe('1F5m2t3uPxSlicE8PQW70xjf7FSC6345g');
+    expect(GoogleDriveService.extractFolderId('1F5m2t3uPxSlicE8PQW70xjf7FSC6345g')).toBe(
+      '1F5m2t3uPxSlicE8PQW70xjf7FSC6345g',
+    );
+    expect(() => GoogleDriveService.extractFolderId('111095822767707137894')).toThrow();
+  });
+
   it('signs and verifies public media proxy URLs for gdrive keys', async () => {
     const mockConfig = {
       get: (key: string, def?: any) => {

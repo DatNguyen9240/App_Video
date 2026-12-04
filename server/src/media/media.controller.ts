@@ -2,6 +2,7 @@ import {
   Controller,
   Post,
   Get,
+  Put,
   Delete,
   Param,
   Query,
@@ -91,6 +92,19 @@ export class MediaController {
       throw new BadRequestException('GoogleDriveService is unavailable.');
     }
     return this.googleDriveService.generateAuthUrl(userId, redirectOverride);
+  }
+
+  @Put('gdrive/config')
+  @ApiOperation({ summary: 'Update target Google Drive Folder ID or URL for current workspace' })
+  async updateGdriveConfig(
+    @Body() body: { folderId: string; folderName?: string },
+    @Headers('x-user-id') userIdHeader?: string,
+  ) {
+    const userId = userIdHeader || DEFAULT_USER_ID;
+    if (!this.googleDriveService) {
+      throw new BadRequestException('GoogleDriveService is unavailable.');
+    }
+    return this.googleDriveService.setTargetFolder(userId, body?.folderId, body?.folderName);
   }
 
   @Delete('gdrive/disconnect')

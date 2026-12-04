@@ -364,7 +364,7 @@ def _render_all_cards_helper(post, theme="light", enable_attached_image=None, pl
 
 app = Flask(__name__)
 app.config["FINAL_DIR"] = FINAL_DIR
-from autopub_proxy import autopub_bp, autopub_api_base as _autopub_api_base, DEFAULT_USER_ID as _AUTOPUB_DEFAULT_USER_ID
+from autopub_proxy import autopub_bp, autopub_api_base as _autopub_api_base, DEFAULT_USER_ID as _AUTOPUB_DEFAULT_USER_ID, get_excel_watcher as _get_excel_watcher
 app.register_blueprint(autopub_bp)
 
 
@@ -1649,6 +1649,64 @@ HTML_TEMPLATE = """
       </section>
 
       <section v-if="autopub.subtab === 'settings'" class="space-y-4 text-xs">
+        <div class="datta-card p-5 space-y-3 border border-emerald-500/30">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-500/20 pb-3">
+            <div>
+              <h3 class="text-sm font-bold">📊 Đồng Bộ Cấu Hình Từ Excel (.xlsx) → Railway Server</h3>
+              <p class="opacity-70">Chỉnh sửa OAuth App (Meta, Google, Threads, TikTok) và Google Drive Folder ID trong Excel rồi bấm <code>Ctrl+S</code> — hệ thống tự động đẩy lên server.</p>
+            </div>
+            <span :class="['px-2.5 py-1 rounded-full text-[11px] font-bold', autopub.excelSync?.watch_enabled ? 'bg-emerald-500/15 text-emerald-500' : 'bg-slate-500/15 text-slate-400']">
+              {{ autopub.excelSync?.watch_enabled ? '⚡ Auto-Trigger ON' : 'Auto-Trigger OFF' }}
+            </span>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+            <div class="md:col-span-7">
+              <label class="block font-semibold mb-1">Đường dẫn file Excel (.xlsx)</label>
+              <input v-model="autopub.excelSync.excel_path" @blur="apSaveExcelPrefs()" type="text"
+                placeholder="config/autopub_config.xlsx"
+                class="w-full glass-input rounded-lg px-3 py-1.5 text-xs font-mono">
+            </div>
+            <div class="md:col-span-5 flex flex-wrap items-center gap-2">
+              <label class="flex items-center gap-1.5 cursor-pointer font-semibold">
+                <input type="checkbox" v-model="autopub.excelSync.watch_enabled" @change="apSaveExcelPrefs()">
+                <span>Tự đẩy khi lưu Excel (Ctrl+S)</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap gap-2">
+            <button type="button" @click="apExportExcelTemplate()" :disabled="autopub.excelSync.busy"
+              class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">
+              📄 {{ autopub.excelSync.excel_exists ? 'Cập nhật file Excel mẫu' : 'Tạo file Excel mẫu' }}
+            </button>
+            <button type="button" @click="apSyncExcelNow()" :disabled="autopub.excelSync.busy || !autopub.excelSync.excel_exists"
+              class="px-3 py-1.5 rounded-lg datta-btn-purple font-bold cursor-pointer">
+              {{ autopub.excelSync.busy ? '⏳ Đang đồng bộ...' : '🔄 Đồng bộ ngay lên Server' }}
+            </button>
+            <button type="button" @click="apOpenExcelFolder()"
+              class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">
+              📂 Mở thư mục chứa file
+            </button>
+          </div>
+
+          <div v-if="autopub.excelSync?.last_sync" class="p-2.5 rounded-lg bg-slate-500/10 text-[11px] space-y-1">
+            <div>
+              Lần đồng bộ gần nhất (<code>{{ autopub.excelSync.last_sync.trigger }}</code> · {{ apFormatDate(autopub.excelSync.last_sync.synced_at) }}):
+              <strong :class="autopub.excelSync.last_sync.ok ? 'text-emerald-500' : 'text-rose-500'">
+                {{ autopub.excelSync.last_sync.ok ? '✅ Thành công' : '⚠️ Có lỗi' }}
+              </strong>
+            </div>
+            <div v-if="(autopub.excelSync.last_sync.synced_platforms || []).length">
+              Platforms: <code>{{ autopub.excelSync.last_sync.synced_platforms.join(', ') }}</code>
+              <span v-if="autopub.excelSync.last_sync.synced_drive_folder"> • Drive Folder: <code>{{ autopub.excelSync.last_sync.synced_drive_folder }}</code></span>
+            </div>
+            <div v-if="(autopub.excelSync.last_sync.errors || []).length" class="text-rose-500">
+              {{ autopub.excelSync.last_sync.errors.join(' | ') }}
+            </div>
+          </div>
+        </div>
+
         <div class="datta-card p-5 space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-500/20 pb-3">
             <div>
@@ -6595,114 +6653,6 @@ HTML_TEMPLATE = """
           storyModeInput: 'auto',
           reup: {
             crawlPlatform: 'auto',
-            browserCookies: '',
-            customCookiesText: '',
-            showCookieInput: false,
-            isSavingCookies: false,
-            isLoadingCookies: false,
-            cookieStatus: { has_cookies: false, cookie_count: 0, domains: [], source: null },
-            crawlQuery: '',
-            crawlLimit: 12,
-            isCrawling: false,
-            crawlError: '',
-            crawledItems: [],
-            urlsText: '',
-            voice: 'capcut:BV075_streaming',
-            translationMode: 'viral',
-            frameMode: 'blur_bg',
-            originalVolume: 0.0,
-            bgmChoice: 'random',
-            maskOldSub: true,
-            antiReup: false,
-            mirrorVideo: false,
-            customPrompt: '',
-            lastResults: []
-          },
-          showReupSettings: false,
-          reupMemesCatalog: [],
-          memeSearchQuery: '',
-          memeEmotionFilter: '',
-          memeSyncing: false,
-          memeSyncMessage: '',
-          threadsQueueJobs: [],
-          threadsMaxWorkers: 2,
-          marketSelectedThreadsIds: [],
-          manualMemeDraft: { meme_file: '', time_sec: 3.0, duration_sec: 2.2 },
-          reupSettings: {
-            voice: 'capcut:BV075_streaming',
-            rate: '+15%',
-            translation_mode: 'review_phim',
-            auto_fit_speed: true,
-            original_volume: 0.0,
-            tts_volume: 1.0,
-            bgm_volume: 0.30,
-            auto_detect_sub_box: true,
-            subtitle_cover_mode: 'blur_band',
-            mask_y_percent: 0.72,
-            mask_height_percent: 0.14,
-            mask_bg_opacity: 0.75,
-            subtitles_enabled: true,
-            subtitle_y_percent: 0.76,
-            subtitle_font_size: 58,
-            enable_meme_inserts: false,
-            meme_mode: 'auto',
-            meme_volume: 0.85,
-            meme_position: 'bottom_center',
-            manual_memes: [],
-            zoom_percent: 102,
-            enable_voice_cta: false
-          },
-          creatorCrawler: {
-            summary: {
-              total_videos: 0,
-              passed_count: 0,
-              needs_verification_count: 0,
-              filtered_out_count: 0,
-              approved_rights_count: 0,
-              duplicate_count: 0,
-              pending_requests: 0,
-              last_sync_at: null,
-              last_sync_status: 'idle'
-            },
-            form: {
-              platform: 'auto',
-              profileUrl: '',
-              requestedCount: 20,
-              driveFolderId: '',
-              cookiesText: ''
-            },
-            isRunningCookieCrawl: false,
-            filters: {
-              douyin: { min_likes: 5000, old_video_exception_min_likes: 50000 },
-              bilibili: { min_views: 50000, min_likes: 5000, old_video_exception_min_views: 1000000, old_video_exception_min_likes: 50000 },
-              common: { max_duration_seconds: 300, max_age_days: 365 }
-            },
-            query: {
-              platform: 'all',
-              crawlId: 'all',
-              creatorId: '',
-              filterStatus: 'all',
-              rightsStatus: 'all',
-              sortBy: 'likes_desc',
-              search: '',
-              page: 1,
-              pageSize: 24
-            },
-            facets: { crawl_runs: [], creators: [] },
-            pagination: { total: 0, page: 1, total_pages: 1 },
-            showFiltersConfig: false,
-            showManualImport: false,
-            isCreatingRequest: false,
-            isSyncing: false,
-            isImporting: false,
-            activePrompt: null,
-            museWebUrl: 'https://muse.ai/',
-            manualJsonText: '',
-            manualFileName: 'manual_import.json',
-            manualImportRequestId: '',
-            requests: [],
-            profiles: [],
-            videos: [],
             driveSyncBlocker: 'Endpoint Market (/api/app/market/files) chỉ đọc 01_Market_Data; file Creator ngoài 01_Market_Data vui lòng dùng Import JSON thủ công.',
             jobs: [],
             selectedKeys: [],
@@ -12936,6 +12886,7 @@ def start_studio(port=5000, auto_open=True):
         rt["remote_poller"].start()
         creator_rt = get_creator_reup_runtime()
         creator_rt["sync_service"].start(sync_on_startup=False)
+        _get_excel_watcher().start()
     if auto_open:
         threading.Timer(1.2, lambda: webbrowser.open(f"http://localhost:{port}")).start()
     bind_host = os.environ.get("APP_VIDEO_HOST", "127.0.0.1").strip() or "127.0.0.1"

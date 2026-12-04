@@ -60,6 +60,10 @@ output/*
 # Local Market Intelligence runtime data (SQLite + downloaded Drive raw JSONs)
 data/
 
+# Local Excel configuration workbooks (may contain OAuth secrets)
+*.xlsx
+~$*.xlsx
+
 
 # Node / Frontend dependencies & build outputs
 node_modules/

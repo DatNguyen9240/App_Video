@@ -120,6 +120,14 @@
           configDrafts: {}, // { FACEBOOK: { appId, appSecret, redirectUri }, ... }
           savingConfigPlatform: '',
           savedConfigPlatform: '',
+          excelSync: {
+            excel_path: 'config/autopub_config.xlsx',
+            resolved_path: '',
+            excel_exists: false,
+            watch_enabled: true,
+            last_sync: null,
+            busy: false
+          },
 
           // Backward-compat quick form (kept harmless if anything references it)
           publishForm: { relVideo: '', title: '', caption: '', scheduledAt: '', accountIds: [] }
@@ -982,7 +990,10 @@
 
       // --- Settings ---
       async loadAutopubSettings() {
-        const list = await this.apFetch('/settings/platform-configs');
+        const [list] = await Promise.all([
+          this.apFetch('/settings/platform-configs'),
+          this.apLoadExcelStatus()
+        ]);
         const arr = Array.isArray(list) ? list : [];
         this.autopub.platformConfigs = arr;
         const drafts = {};
@@ -994,6 +1005,91 @@
           };
         }
         this.autopub.configDrafts = drafts;
+      },
+
+      async apLoadExcelStatus() {
+        try {
+          const headers = { 'x-user-id': DEMO_USER_ID };
+          if (this.autopub.token) headers['Authorization'] = `Bearer ${this.autopub.token}`;
+          const r = await fetch('/api/autopub/excel-config/status', { headers });
+          if (r.ok) {
+            const d = await r.json();
+            this.autopub.excelSync = Object.assign({}, this.autopub.excelSync, d);
+          }
+        } catch (e) {}
+      },
+
+      async apSaveExcelPrefs() {
+        try {
+          const r = await fetch('/api/autopub/excel-config/prefs', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              excel_path: this.autopub.excelSync.excel_path,
+              watch_enabled: Boolean(this.autopub.excelSync.watch_enabled)
+            })
+          });
+          if (r.ok) {
+            const d = await r.json();
+            this.autopub.excelSync = Object.assign({}, this.autopub.excelSync, d);
+          }
+        } catch (e) {}
+      },
+
+      async apExportExcelTemplate() {
+        this.autopub.excelSync.busy = true;
+        try {
+          await this.apSaveExcelPrefs();
+          const headers = { 'Content-Type': 'application/json', 'x-user-id': DEMO_USER_ID };
+          if (this.autopub.token) headers['Authorization'] = `Bearer ${this.autopub.token}`;
+          const r = await fetch('/api/autopub/excel-config/export', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ excel_path: this.autopub.excelSync.excel_path })
+          });
+          const d = await r.json();
+          if (!r.ok) throw new Error(d.message || `HTTP ${r.status}`);
+          this.notify(`Đã tạo file Excel mẫu: ${d.excel_path}`, 'success');
+          await this.apLoadExcelStatus();
+        } catch (e) {
+          this.notify('Lỗi tạo file Excel: ' + e.message, 'error');
+        } finally {
+          this.autopub.excelSync.busy = false;
+        }
+      },
+
+      async apSyncExcelNow() {
+        this.autopub.excelSync.busy = true;
+        try {
+          await this.apSaveExcelPrefs();
+          const headers = { 'Content-Type': 'application/json', 'x-user-id': DEMO_USER_ID };
+          if (this.autopub.token) headers['Authorization'] = `Bearer ${this.autopub.token}`;
+          const r = await fetch('/api/autopub/excel-config/sync', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ excel_path: this.autopub.excelSync.excel_path })
+          });
+          const d = await r.json();
+          if (!r.ok || d.ok === false) {
+            const errTxt = (d.errors && d.errors.join('; ')) || d.message || `HTTP ${r.status}`;
+            throw new Error(errTxt);
+          }
+          const plats = (d.synced_platforms || []).join(', ') || 'Không có dòng nào';
+          const drv = d.synced_drive_folder ? ` • Drive Folder: ${d.synced_drive_folder}` : '';
+          this.notify(`Đã đồng bộ từ Excel (${plats}${drv})!`, 'success');
+          await Promise.all([this.loadAutopubSettings(), this.apLoadGdriveStatus()]);
+        } catch (e) {
+          this.notify('Lỗi đồng bộ Excel: ' + e.message, 'error');
+          await this.apLoadExcelStatus();
+        } finally {
+          this.autopub.excelSync.busy = false;
+        }
+      },
+
+      async apOpenExcelFolder() {
+        try {
+          await fetch('/api/autopub/excel-config/open-folder', { method: 'POST' });
+        } catch (e) {}
       },
 
       async apSavePlatformConfig(platform) {
