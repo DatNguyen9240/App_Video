@@ -953,7 +953,7 @@ HTML_TEMPLATE = """
             <p class="opacity-75 mt-0.5">
               Engine: <code>{{ autopub.apiUrl }}</code> •
               <strong :class="autopub.online && autopub.dbReady ? 'text-emerald-500' : (autopub.online ? 'text-amber-500' : 'text-rose-500')">
-                {{ autopub.online && autopub.dbReady ? '✅ Online & DB Sẵn sàng' : (autopub.online ? '⚠️ Server Online · DB Chưa Migrate' : '⛔ Chưa bật NestJS Server (cổng 3000)') }}
+                {{ autopub.online && autopub.dbReady ? '✅ Online & DB Sẵn sàng' : (autopub.online ? '⚠️ Server Online · DB Chưa Migrate' : '⛔ Chưa kết nối được AutoPub Server') }}
               </strong>
               • Workspace:
               <strong>{{ autopub.user ? (autopub.user.name || autopub.user.email) : 'Demo Workspace' }}</strong>
@@ -963,7 +963,7 @@ HTML_TEMPLATE = """
             <button type="button" @click="loadAutopubAll()" class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">
               <i class="fa-solid fa-rotate mr-1" :class="autopub.loading ? 'fa-spin' : ''"></i>Làm mới
             </button>
-            <a href="http://localhost:3000/api/docs" target="_blank" rel="noreferrer" class="px-3 py-1.5 rounded-lg border font-semibold">
+            <a :href="(autopub.apiUrl || 'http://127.0.0.1:3000/api') + '/docs'" target="_blank" rel="noreferrer" class="px-3 py-1.5 rounded-lg border font-semibold">
               <i class="fa-solid fa-book mr-1"></i>Swagger API ↗
             </a>
             <button v-if="!autopub.user" type="button" @click="openAutopubAuthModal('login')" class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">
@@ -1005,8 +1005,8 @@ HTML_TEMPLATE = """
 
       <div v-if="!autopub.online || !autopub.dbReady" class="datta-card p-4 border-amber-500/40 bg-amber-500/10 text-xs">
         <template v-if="!autopub.online">
-          <strong>Chưa kết nối được NestJS AutoPub Server (cổng 3000):</strong>
-          Hãy đảm bảo Docker (<code>docker compose up -d</code>) và Server (<code>cd server; npm run start:dev</code>) đang chạy.
+          <strong>Chưa kết nối được NestJS AutoPub Server (<code>{{ autopub.apiUrl }}</code>):</strong>
+          Kiểm tra biến <code>AUTOPUB_API_URL</code> trong <code>.env</code> hoặc khởi động lại <code>python app_ui.py</code> sau khi cập nhật cấu hình.
         </template>
         <template v-else>
           <strong>NestJS đang chạy nhưng Database chưa sẵn sàng:</strong>
@@ -12144,9 +12144,16 @@ def api_dashboard_overview():
     autopub_accounts = 0
     try:
         import requests as _req
+        api_base = _autopub_api_base()
+        rh = _req.get(f"{api_base}/health", timeout=2.0)
+        if rh.status_code == 200:
+            autopub_online = True
+        fwd_headers = {"x-user-id": _AUTOPUB_DEFAULT_USER_ID}
+        if request.headers.get("Authorization"):
+            fwd_headers["Authorization"] = request.headers["Authorization"]
         r = _req.get(
-            f"{_autopub_api_base()}/social-accounts",
-            headers={"x-user-id": _AUTOPUB_DEFAULT_USER_ID},
+            f"{api_base}/social-accounts",
+            headers=fwd_headers,
             timeout=1.5,
         )
         if r.status_code < 400:

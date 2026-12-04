@@ -15,8 +15,27 @@ DEFAULT_USER_ID = "demo-user-id-00000000-0000-0000"
 _BASE_DIR = Path(__file__).resolve().parents[1]
 
 
+def _read_env_var(env_path: Path, key: str) -> str:
+    if not env_path.exists():
+        return ""
+    try:
+        for raw_line in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, _, v = line.partition("=")
+            if k.strip() == key:
+                return v.strip().strip('"').strip("'")
+    except OSError:
+        return ""
+    return ""
+
+
 def autopub_api_base() -> str:
-    return (os.environ.get("AUTOPUB_API_URL", "").strip() or "http://127.0.0.1:3000/api").rstrip("/")
+    val = os.environ.get("AUTOPUB_API_URL", "").strip()
+    if not val:
+        val = _read_env_var(_BASE_DIR / ".env", "AUTOPUB_API_URL")
+    return (val or "http://127.0.0.1:3000/api").rstrip("/")
 
 
 def autopub_origin() -> str:
