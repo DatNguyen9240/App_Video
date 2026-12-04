@@ -40,6 +40,48 @@ VIENEU_REF_ALIASES: Dict[str, str] = {
     "thanh_nien_tu_tin": "thanh_nien_tu_tin_ref.wav",
 }
 
+VIENEU_VOICES: List[Dict[str, str]] = [
+    {"id": "vieneu:default", "name": "🧠 [VieNeu] Mặc định tiếng Việt"},
+    {"id": "vieneu:thanh_nien", "name": "🧠 [VieNeu] Clone Thanh Niên Tự Tin"},
+    {"id": "vieneu:hoat_ngon", "name": "🧠 [VieNeu] Clone Cô Gái Hoạt Ngôn"},
+]
+
+FALLBACK_VOICES: List[Dict[str, str]] = [
+    {"id": "edge:vi-VN-HoaiMyNeural", "name": "🌸 [Edge-TTS] Hoài My (Nữ miền Nam)"},
+    {"id": "edge:vi-VN-NamMinhNeural", "name": "🎙️ [Edge-TTS] Nam Minh (Nam miền Bắc)"},
+    {"id": "gtts", "name": "🤖 Chị Google (Meme robot)"},
+]
+
+
+def get_all_tts_voices() -> List[Dict[str, str]]:
+    """Return unified list of all CapCut, VieNeu (including custom WAV refs), and fallback voices."""
+    voices: List[Dict[str, str]] = []
+    seen = set()
+    for v in CAPCUT_VI_VOICES:
+        if v["id"] not in seen:
+            voices.append({**v, "engine": "capcut"})
+            seen.add(v["id"])
+    for v in VIENEU_VOICES:
+        if v["id"] not in seen:
+            voices.append({**v, "engine": "vieneu"})
+            seen.add(v["id"])
+    # Auto-discover any extra .wav reference voices in assets/voices/
+    if VOICES_REF_DIR.is_dir():
+        known_files = set(VIENEU_REF_ALIASES.values())
+        for wav in sorted(VOICES_REF_DIR.glob("*.wav")):
+            if wav.name in known_files:
+                continue
+            vid = f"vieneu:{wav.stem}"
+            if vid not in seen:
+                pretty = wav.stem.replace("_ref", "").replace("_", " ").title()
+                voices.append({"id": vid, "name": f"🧠 [VieNeu] Clone {pretty}", "engine": "vieneu"})
+                seen.add(vid)
+    for v in FALLBACK_VOICES:
+        if v["id"] not in seen:
+            voices.append({**v, "engine": "fallback"})
+            seen.add(v["id"])
+    return voices
+
 LEGACY_TO_CAPCUT_MAP: Dict[str, str] = {
     "nam_hai": "capcut:BV075_streaming",
     "nam_minh": "capcut:BV075_streaming",

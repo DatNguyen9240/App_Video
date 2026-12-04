@@ -501,7 +501,10 @@ def build_mixed_audio_with_sfx(audio_sequence: list[str], output_path: str, bg_m
             foley_cmd = [exe, "-y", "-i", voice_sfx_merged]
             foley_filters = []
             for j, item in enumerate(valid_overlays):
-                foley_cmd.extend(["-i", item["file"]])
+                if item.get("loop"):
+                    foley_cmd.extend(["-stream_loop", "-1", "-i", item["file"]])
+                else:
+                    foley_cmd.extend(["-i", item["file"]])
                 delay_ms = max(0, int(item.get("time", 0.0) * 1000))
                 vol = item.get("vol", 0.35)
                 max_dur = item.get("max_dur")

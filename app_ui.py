@@ -823,13 +823,7 @@ HTML_TEMPLATE = """
               <div class="col-span-2">
                 <label class="block opacity-70 mb-1">Giọng mặc định</label>
                 <select v-model="reup.voice" class="w-full glass-input rounded-lg px-2.5 py-2">
-                  <option value="capcut:BV075_streaming">🎙️ [CapCut] Thanh Niên Tự Tin</option>
-                  <option value="capcut:BV074_streaming">🎙️ [CapCut] Cô Gái Hoạt Ngôn</option>
-                  <option value="capcut:multi_female_richgirl_uranus_bigtts">🎙️ [CapCut] Nữ Review Phim Hot</option>
-                  <option value="capcut:multi_male_felipe_uranus_bigtts">🎙️ [CapCut] Giọng Nam Trầm</option>
-                  <option value="vieneu:default">🧠 [VieNeu] Mặc định tiếng Việt</option>
-                  <option value="vieneu:thanh_nien">🧠 [VieNeu] Clone Thanh Niên</option>
-                  <option value="vieneu:hoat_ngon">🧠 [VieNeu] Clone Hoạt Ngôn</option>
+                  <option v-for="v in ttsVoices" :key="'reup_' + v.id" :value="v.id">{{ v.name }}</option>
                 </select>
               </div>
               <div>
@@ -2067,13 +2061,7 @@ HTML_TEMPLATE = """
               <div class="flex items-center gap-2 min-w-0">
                 <span class="text-xs font-bold text-slate-300 shrink-0"><i class="fa-solid fa-microphone-lines text-pink-400 mr-1"></i>Giọng chính:</span>
                 <select v-model="authorVoiceInput" @change="settings.voice = authorVoiceInput; post.voice_id = authorVoiceInput" class="glass-input rounded-lg px-2.5 py-1.5 text-xs bg-slate-800 text-slate-200 max-w-xs">
-                  <option value="capcut:BV075_streaming">🎙️ [CapCut] Thanh Niên Tự Tin</option>
-                  <option value="capcut:BV074_streaming">🎙️ [CapCut] Cô Gái Hoạt Ngôn</option>
-                  <option value="capcut:multi_female_richgirl_uranus_bigtts">🎙️ [CapCut] Nữ Review Hot</option>
-                  <option value="capcut:multi_male_felipe_uranus_bigtts">🎙️ [CapCut] Giọng Nam Trầm</option>
-                  <option value="vieneu:default">🧠 [VieNeu] Mặc định tiếng Việt</option>
-                  <option value="nam_hai">🎙️ OmniVoice Nam Kể Chuyện</option>
-                  <option value="hoai_my">🌸 OmniVoice Nữ Truyền Cảm</option>
+                  <option v-for="v in ttsVoices" :key="'quick_' + v.id" :value="v.id">{{ v.name }}</option>
                 </select>
                 <button type="button" @click="previewVoice(authorVoiceInput, settings.rate, 'author')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-xs text-slate-200 cursor-pointer">Thử</button>
               </div>
@@ -2237,12 +2225,7 @@ HTML_TEMPLATE = """
                 </label>
                 <div class="flex items-center gap-2 min-w-0">
                   <select v-model="authorVoiceInput" @change="settings.voice = authorVoiceInput" class="flex-1 min-w-0 w-full glass-input rounded-xl px-3 py-2 text-xs bg-slate-800 text-slate-200">
-                    <option value="nam_hai">🎙️ OmniVoice Nam Kể Chuyện (Ấm áp, rõ nét - Khuyên dùng)</option>
-                    <option value="nam_tram_hai">🎬 OmniVoice Nam Trầm Điện Ảnh (Hồ sơ, Phóng sự)</option>
-                    <option value="hoai_my">🌸 OmniVoice Nữ Truyền Cảm (Tự nhiên, cuốn hút)</option>
-                    <option value="nu_cakhia">🔥 OmniVoice Nữ Sắc Bén (Threads, Cà khịa nhanh)</option>
-                    <option value="nu_nhinhanh">✨ OmniVoice Nữ Năng Động (Vui tươi, Gen Z)</option>
-                    <option value="gtts">🤖 Chị Google (Chỉ dùng cho meme robot)</option>
+                    <option v-for="v in ttsVoices" :key="'leg_' + v.id" :value="v.id">{{ v.name }}</option>
                   </select>
                   <button type="button" @click="previewVoice(authorVoiceInput, settings.rate, 'author')"
                     title="Nghe thử giọng đọc này"
@@ -2351,17 +2334,7 @@ HTML_TEMPLATE = """
                 </label>
                 <div class="flex items-center gap-1.5">
                   <select v-model="post.voice_id" class="flex-1 glass-input rounded-xl px-3 py-2 text-xs bg-slate-800 text-slate-200 font-medium">
-                    <option value="capcut:BV075_streaming">🎙️ [CapCut] Thanh Niên Tự Tin</option>
-                    <option value="capcut:BV074_streaming">🎙️ [CapCut] Cô Gái Hoạt Ngôn</option>
-                    <option value="capcut:multi_female_richgirl_uranus_bigtts">🎙️ [CapCut] Nữ Review Hot</option>
-                    <option value="capcut:multi_male_felipe_uranus_bigtts">🎙️ [CapCut] Giọng Nam Trầm</option>
-                    <option value="vieneu:default">🧠 [VieNeu] Mặc định tiếng Việt</option>
-                    <option value="nam_hai">🎙️ OmniVoice Nam Kể Chuyện</option>
-                    <option value="nam_tram_hai">🎬 OmniVoice Nam Trầm Điện Ảnh</option>
-                    <option value="hoai_my">🌸 OmniVoice Nữ Truyền Cảm</option>
-                    <option value="nu_cakhia">🔥 OmniVoice Nữ Sắc Bén</option>
-                    <option value="nu_nhinhanh">✨ OmniVoice Nữ Năng Động</option>
-                    <option value="gtts">🤖 Chị Google (Meme robot)</option>
+                    <option v-for="v in ttsVoices" :key="'post_' + v.id" :value="v.id">{{ v.name }}</option>
                   </select>
                   <button type="button" @click="previewVoice(post.voice_id, settings.rate, 'post')"
                     title="Nghe thử giọng bài chính"
@@ -2388,6 +2361,14 @@ HTML_TEMPLATE = """
               <textarea v-model="post.content" rows="4"
                 class="w-full glass-input rounded-xl p-3.5 text-sm focus:outline-none placeholder-slate-500 font-normal leading-relaxed text-slate-100"
                 placeholder="Nội dung bài đăng chính..."></textarea>
+              <div v-if="post.tts_text" class="pt-1 space-y-1">
+                <label class="text-[11px] text-emerald-400 font-semibold flex items-center gap-1.5">
+                  <span>🗣️ Lời đọc TTS (đã bỏ viết tắt — giữ nguyên thẻ gốc):</span>
+                </label>
+                <input v-model="post.tts_text" type="text"
+                  class="w-full glass-input rounded-xl px-3 py-1.5 text-xs text-emerald-200 border-emerald-500/40"
+                  placeholder="Văn bản tiếng Việt nói cho TTS...">
+              </div>
             </div>
             
             <!-- Avatar & Meme Picker Row for Author -->
@@ -2519,11 +2500,23 @@ HTML_TEMPLATE = """
                 <i class="fa-solid fa-comments"></i>
                 <span>Các Bình Luận Tương Tác & Bẻ Lái ({{ post.comments ? post.comments.length : 0 }} bình luận)</span>
               </span>
-              <button @click="addComment"
-                class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-2 transition shadow-md shadow-emerald-600/30 cursor-pointer">
-                <i class="fa-solid fa-plus"></i>
-                <span>➕ Thêm Bình Luận Mới</span>
-              </button>
+              <div class="flex items-center gap-2 flex-wrap">
+                <button type="button" @click="normalizeTtsScript()" :disabled="isNormalizingTts"
+                  title="AI đọc qua bài viết + bình luận để dịch viết tắt/teencode Gen Z thành tiếng Việt nói tự nhiên trước khi đọc TTS"
+                  class="px-3 py-2 rounded-xl bg-amber-600/85 hover:bg-amber-500 text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50">
+                  <span>{{ isNormalizingTts ? '⏳ Đang chuẩn hóa...' : '🧠 AI Chuẩn hóa lời đọc TTS' }}</span>
+                </button>
+                <button type="button" @click="applyVoiceCastingToComments()"
+                  title="Đồng bộ lại giọng tất cả bình luận theo Bảng Phân Vai trong Cài đặt"
+                  class="px-3 py-2 rounded-xl bg-indigo-600/80 hover:bg-indigo-500 text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer">
+                  <span>🎭 Áp dụng Bảng Phân Vai</span>
+                </button>
+                <button @click="addComment"
+                  class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-2 transition shadow-md shadow-emerald-600/30 cursor-pointer">
+                  <i class="fa-solid fa-plus"></i>
+                  <span>➕ Thêm Bình Luận Mới</span>
+                </button>
+              </div>
             </div>
             
             <div v-for="(cmt, idx) in post.comments" :key="idx"
@@ -2582,19 +2575,9 @@ HTML_TEMPLATE = """
                   <label class="text-xs font-semibold text-slate-400 block mb-1">Giọng đọc:</label>
                   <div class="flex items-center gap-1.5">
                     <select v-model="cmt.voice_id" class="flex-1 glass-input rounded-xl px-3 py-1.5 text-xs bg-slate-800 text-slate-200 font-medium">
-                      <option value="capcut:BV074_streaming">🎙️ [CapCut] Cô Gái Hoạt Ngôn</option>
-                      <option value="capcut:BV075_streaming">🎙️ [CapCut] Thanh Niên Tự Tin</option>
-                      <option value="capcut:multi_female_richgirl_uranus_bigtts">🎙️ [CapCut] Nữ Review Hot</option>
-                      <option value="capcut:multi_male_felipe_uranus_bigtts">🎙️ [CapCut] Giọng Nam Trầm</option>
-                      <option value="vieneu:default">🧠 [VieNeu] Mặc định tiếng Việt</option>
-                      <option value="nu_cakhia">🔥 OmniVoice Nữ Sắc Bén</option>
-                      <option value="nam_hai">🎙️ OmniVoice Nam Kể Chuyện</option>
-                      <option value="nam_tram_hai">🎬 OmniVoice Nam Trầm Điện Ảnh</option>
-                      <option value="hoai_my">🌸 OmniVoice Nữ Truyền Cảm</option>
-                      <option value="nu_nhinhanh">✨ OmniVoice Nữ Năng Động</option>
-                      <option value="gtts">🤖 Chị Google (Robot meme)</option>
+                      <option v-for="v in ttsVoices" :key="'cmt_' + idx + '_' + v.id" :value="v.id">{{ v.name }}</option>
                     </select>
-                    <button type="button" @click="previewVoice(cmt.voice_id, settings.rate, 'cmt_' + idx)"
+                    <button type="button" @click="previewVoice(cmt.voice_id, settings.rate, 'cmt_' + idx, cmt.tts_text || '')"
                       title="Nghe thử giọng comment"
                       class="px-2 py-1.5 rounded-xl bg-slate-800 hover:bg-pink-600/80 border border-slate-700 text-xs text-slate-200 transition shrink-0 cursor-pointer">
                       <i :class="previewingVoiceKey === 'cmt_' + idx ? 'fa-solid fa-spinner fa-spin text-pink-400' : 'fa-solid fa-volume-high text-pink-400'"></i>
@@ -2642,6 +2625,14 @@ HTML_TEMPLATE = """
               <textarea v-model="cmt.content" rows="3"
                 class="w-full glass-input rounded-xl p-3.5 text-sm focus:outline-none placeholder-slate-500 leading-relaxed text-slate-100"
                 :placeholder="'Bình luận ' + (idx+1) + '...'"></textarea>
+              <div v-if="cmt.tts_text" class="space-y-1">
+                <label class="text-[11px] text-emerald-400 font-semibold flex items-center gap-1.5">
+                  <span>🗣️ Lời đọc TTS (đã bỏ viết tắt — giữ nguyên thẻ gốc):</span>
+                </label>
+                <input v-model="cmt.tts_text" type="text"
+                  class="w-full glass-input rounded-xl px-3 py-1.5 text-xs text-emerald-200 border-emerald-500/40"
+                  placeholder="Văn bản tiếng Việt nói cho TTS...">
+              </div>
 
               <!-- Row 4: Avatar, Meme & Include Checkbox for Commenter -->
               <div class="flex items-center gap-2.5 pt-0.5 text-xs text-slate-400 flex-wrap">
@@ -2903,11 +2894,11 @@ HTML_TEMPLATE = """
                 <span class="text-xs text-slate-500 block">Vị trí đặt thẻ chữ trên tỷ lệ dọc 9:16</span>
               </div>
 
-              <!-- Tùy chọn Video ở giữa (Sandwich Center Video) -->
-              <div class="space-y-1.5 p-3 rounded-xl bg-slate-950/50 border border-slate-800/80">
+              <!-- Tùy chọn Video ở giữa (chỉ hiện khi chọn bố cục Sandwich Viral) -->
+              <div v-if="settings.layout_preset === 'sandwich'" class="space-y-1.5 p-3 rounded-xl bg-slate-950/50 border border-slate-800/80">
                 <div class="flex items-center justify-between">
                   <label class="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
-                    <i class="fa-solid fa-layer-group text-teal-400"></i> Video Kẹp Ở Giữa:
+                    <i class="fa-solid fa-layer-group text-teal-400"></i> Video Kẹp Ở Giữa (Sandwich):
                   </label>
                   <label class="flex items-center gap-1.5 text-[11px] text-teal-300 cursor-pointer">
                     <input type="checkbox" v-model="directorConfig.visual_layout.enable_center_satisfying_video" class="rounded bg-slate-800 border-slate-700 text-teal-500">
@@ -2932,16 +2923,14 @@ HTML_TEMPLATE = """
                 <span class="text-[10px] text-slate-500 block">Kẹp video cuốn hút ở giữa màn hình bo góc 26px mềm mại</span>
               </div>
 
-              <!-- Chế độ nền video -->
+              <!-- Chế độ nền video (Full 9:16 chạy phía sau thẻ) -->
               <div class="space-y-1">
                 <label class="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
-                  <i class="fa-solid fa-photo-film text-pink-400"></i> Chế độ nền video:
+                  <i class="fa-solid fa-photo-film text-pink-400"></i> Chế độ nền video (Full 9:16):
                 </label>
                 <select v-model="settings.bg_mode" class="w-full glass-input rounded-xl px-3 py-2 text-xs bg-slate-800 text-slate-200">
-                  <option value="auto">🤖 Tự Động Khớp Chủ Đề (AI Smart Satisfying Matching)</option>
-                  <option value="sandwich_puzzle">🧩 Sandwich: Ghép Hình Puzzle Thỏa Mãn Ở Giữa (Khuyên Dùng)</option>
-                  <option value="sandwich_food">🍰 Sandwich: Ăn Uống Mukbang / Bánh Ngọt Ở Giữa</option>
-                  <option value="sandwich_asmr">🧼 Sandwich: Cắt Xà Phòng ASMR Ở Giữa</option>
+                  <option value="auto">🤖 Tự Động Khớp Chủ Đề (AI Smart Matching)</option>
+                  <option value="wireframe_grid">🌐 Lưới 3D Wireframe (Chuẩn Mẫu Threads)</option>
                   <option value="minecraft">🎮 Minecraft Parkour Full 9:16</option>
                   <option value="gta5">🚗 GTA 5 Mega Ramp Stunt 9:16</option>
                   <option value="subway">🏃 Subway Surfers High Speed 9:16</option>
@@ -2986,13 +2975,8 @@ HTML_TEMPLATE = """
                     <i class="fa-solid fa-microphone text-emerald-400"></i> Giọng đọc chính:
                   </label>
                   <div class="flex items-center gap-1.5 min-w-0">
-                    <select v-model="settings.voice" @change="authorVoiceInput = settings.voice" class="flex-1 min-w-0 w-full glass-input rounded-xl px-2.5 py-2 text-xs bg-slate-800 text-slate-200">
-                      <option value="nam_hai">🎙️ OmniVoice Nam Kể Chuyện (Khuyên dùng)</option>
-                      <option value="nam_tram_hai">🎬 OmniVoice Nam Trầm Điện Ảnh</option>
-                      <option value="hoai_my">🌸 OmniVoice Nữ Truyền Cảm</option>
-                      <option value="nu_cakhia">🔥 OmniVoice Nữ Sắc Bén</option>
-                      <option value="nu_nhinhanh">✨ OmniVoice Nữ Năng Động</option>
-                      <option value="gtts">🤖 Chị Google (Meme robot)</option>
+                    <select v-model="settings.voice" @change="authorVoiceInput = settings.voice; post.voice_id = settings.voice" class="flex-1 min-w-0 w-full glass-input rounded-xl px-2.5 py-2 text-xs bg-slate-800 text-slate-200">
+                      <option v-for="v in ttsVoices" :key="'main_' + v.id" :value="v.id">{{ v.name }}</option>
                     </select>
                     <button type="button" @click="previewVoice(settings.voice, settings.rate, 'settings')"
                       title="Nghe thử giọng chính"
@@ -3726,12 +3710,7 @@ HTML_TEMPLATE = """
                 </div>
                 <div class="grid grid-cols-4 gap-2">
                   <select v-model="r.voice" class="col-span-2 glass-input rounded-lg p-1.5 text-xs bg-slate-800 text-slate-200">
-                    <option value="nam_hai">🎙️ OmniVoice Nam Kể Chuyện</option>
-                    <option value="nam_tram_hai">🎬 OmniVoice Nam Trầm</option>
-                    <option value="hoai_my">🌸 OmniVoice Nữ Truyền Cảm</option>
-                    <option value="nu_cakhia">🔥 OmniVoice Nữ Sắc Bén</option>
-                    <option value="nu_nhinhanh">✨ OmniVoice Nữ Năng Động</option>
-                    <option value="gtts">🤖 Chị Google (Meme)</option>
+                    <option v-for="v in ttsVoices" :key="'cast_' + rkey + '_' + v.id" :value="v.id">{{ v.name }}</option>
                   </select>
                   <input v-model="r.rate" type="text" placeholder="+10%" class="glass-input rounded-lg p-1.5 text-xs font-mono text-center">
                   <button type="button" @click="previewVoice(r.voice, r.rate || '+15%', 'role_' + rkey)"
@@ -6675,7 +6654,26 @@ HTML_TEMPLATE = """
           },
           commentCountInput: 'auto',
           authorVoiceInput: 'capcut:BV075_streaming',
+          ttsVoices: [
+            { id: 'capcut:BV075_streaming', name: '🎙️ [CapCut] Thanh Niên Tự Tin (Review Phim)', engine: 'capcut' },
+            { id: 'capcut:BV074_streaming', name: '🎙️ [CapCut] Cô Gái Hoạt Ngôn (Thịnh hành)', engine: 'capcut' },
+            { id: 'capcut:multi_female_richgirl_uranus_bigtts', name: '🎙️ [CapCut] Nữ Review Phim Hot', engine: 'capcut' },
+            { id: 'capcut:multi_male_felipe_uranus_bigtts', name: '🎙️ [CapCut] Giọng Nam Trầm', engine: 'capcut' },
+            { id: 'capcut:BV421_vivn_streaming', name: '🎙️ [CapCut] Nhỏ Ngọt Ngào', engine: 'capcut' },
+            { id: 'capcut:multi_female_yangguangnv_uranus_bigtts', name: '🎙️ [CapCut] Nữ Ban Mai', engine: 'capcut' },
+            { id: 'capcut:BV074_streaming_dsp', name: '🎙️ [CapCut] Giọng Bé Đáng Yêu', engine: 'capcut' },
+            { id: 'capcut:BV562_streaming', name: '🎙️ [CapCut] Nữ Mai Trầm Ấm', engine: 'capcut' },
+            { id: 'capcut:multi_female_quanweinv_uranus_bigtts', name: '🎙️ [CapCut] Nữ Bản Tin 1', engine: 'capcut' },
+            { id: 'capcut:BV075_streaming_demon_dsp', name: '🎙️ [CapCut] Kenny Đại Đế (Biến giọng)', engine: 'capcut' },
+            { id: 'vieneu:default', name: '🧠 [VieNeu] Mặc định tiếng Việt', engine: 'vieneu' },
+            { id: 'vieneu:thanh_nien', name: '🧠 [VieNeu] Clone Thanh Niên Tự Tin', engine: 'vieneu' },
+            { id: 'vieneu:hoat_ngon', name: '🧠 [VieNeu] Clone Cô Gái Hoạt Ngôn', engine: 'vieneu' },
+            { id: 'edge:vi-VN-HoaiMyNeural', name: '🌸 [Edge-TTS] Hoài My (Nữ miền Nam)', engine: 'fallback' },
+            { id: 'edge:vi-VN-NamMinhNeural', name: '🎙️ [Edge-TTS] Nam Minh (Nam miền Bắc)', engine: 'fallback' },
+            { id: 'gtts', name: '🤖 Chị Google (Meme robot)', engine: 'fallback' }
+          ],
           previewingVoiceKey: '',
+          isNormalizingTts: false,
           voicePreviewAudio: null,
           isGeneratingScript: false,
           isCrawlingTrending: false,
@@ -6687,28 +6685,6 @@ HTML_TEMPLATE = """
             { id: "female_office_1.jpg", label: "Chị Trưởng Phòng", sub: "Nữ Công Sở #1", category: "cong_so", url: "/api/avatar_file/female_office_1.jpg" },
             { id: "female_office_2.jpg", label: "Nữ Văn Phòng", sub: "Nữ Công Sở #2", category: "cong_so", url: "/api/avatar_file/female_office_2.jpg" },
             { id: "female_office_3.jpg", label: "Nữ Chuyên Viên", sub: "Nữ Công Sở #3", category: "cong_so", url: "/api/avatar_file/female_office_3.jpg" },
-            { id: "male_office_1.jpg", label: "Anh Quản Lý", sub: "Nam Công Sở #1", category: "cong_so", url: "/api/avatar_file/male_office_1.jpg" },
-            { id: "male_office_2.jpg", label: "Nam Nhân Viên IT", sub: "Nam Công Sở #2", category: "cong_so", url: "/api/avatar_file/male_office_2.jpg" },
-            { id: "male_office_3.jpg", label: "Nam Chuyên Viên Dự Án", sub: "Nam Công Sở #3", category: "cong_so", url: "/api/avatar_file/male_office_3.jpg" },
-            { id: "female_student_1.jpg", label: "Bạn Nữ Gen Z", sub: "Sinh Viên #1", category: "sinh_vien", url: "/api/avatar_file/female_student_1.jpg" },
-            { id: "female_student_2.jpg", label: "Nữ Sinh Viên", sub: "Sinh Viên #2", category: "sinh_vien", url: "/api/avatar_file/female_student_2.jpg" },
-            { id: "female_student_3.jpg", label: "Nữ Gen Z Năng Động", sub: "Sinh Viên #3", category: "sinh_vien", url: "/api/avatar_file/female_student_3.jpg" },
-            { id: "male_student_1.jpg", label: "Bạn Nam Gen Z", sub: "Sinh Viên #1", category: "sinh_vien", url: "/api/avatar_file/male_student_1.jpg" },
-            { id: "male_student_2.jpg", label: "Nam Sinh Viên", sub: "Sinh Viên #2", category: "sinh_vien", url: "/api/avatar_file/male_student_2.jpg" },
-            { id: "male_student_3.jpg", label: "Nam Gen Z Trẻ Trung", sub: "Sinh Viên #3", category: "sinh_vien", url: "/api/avatar_file/male_student_3.jpg" }
-          ],
-          avatarTabFilter: 'all',
-          trendingTopicsInfo: {
-            date: '',
-            date_display: '',
-            updated_at: '',
-            is_cached: false
-          },
-          selectedDate: new Date().toISOString().split('T')[0],
-          topicModeTab: 'true_story',
-          isRefreshingTrends: false,
-          viralTopics: [],
-          post: {
             platform: 'threads',
             username: '',
             content: '',
@@ -6743,7 +6719,7 @@ HTML_TEMPLATE = """
             layout_preset: 'center',
             bg_mode: 'auto',
             card_theme: 'auto',
-            voice: 'adam',
+            voice: 'capcut:BV075_streaming',
             rate: '+16%',
             bgm_choice: 'gentle_piano_satie.mp3',
             bgm_volume: 25,
@@ -7127,6 +7103,7 @@ HTML_TEMPLATE = """
       mounted() {
         this.applyBodyTheme();
         this.loadSettings();
+        this.loadTtsVoices();
         this.loadBgmList();
         this.loadCurrentScript();
         this.loadLatestVideo();
@@ -7542,9 +7519,48 @@ HTML_TEMPLATE = """
           this.showAvatarModal = false;
           this.refreshCardPreview();
         },
+        async loadTtsVoices() {
+          try {
+            const res = await fetch('/api/tts/voices');
+            const d = await res.json();
+            if (d && d.success && Array.isArray(d.voices) && d.voices.length) {
+              this.ttsVoices = d.voices;
+            }
+          } catch (e) {}
+        },
+        normalizeVoiceId(v) {
+          const s = String(v || '').trim();
+          const legacyMap = {
+            nam_hai: 'capcut:BV075_streaming',
+            nam_minh: 'capcut:BV075_streaming',
+            adam: 'capcut:BV075_streaming',
+            nam_tram_hai: 'capcut:multi_male_felipe_uranus_bigtts',
+            nu_cakhia: 'capcut:BV074_streaming',
+            nu_nhinhanh: 'capcut:BV421_vivn_streaming',
+            hoai_my: 'capcut:BV421_vivn_streaming',
+            chi_google: 'capcut:multi_female_richgirl_uranus_bigtts'
+          };
+          return legacyMap[s] || s || 'capcut:BV075_streaming';
+        },
+        resolveCastingVoice(roleKey, fallback = 'capcut:BV074_streaming') {
+          const roles = this.directorConfig?.voice_casting?.roles || {};
+          const raw = roles[roleKey]?.voice;
+          return raw ? this.normalizeVoiceId(raw) : this.normalizeVoiceId(fallback);
+        },
+        applyVoiceCastingToComments(silent = false) {
+          if (!this.post || !Array.isArray(this.post.comments)) return;
+          this.post.voice_id = this.resolveCastingVoice('author', this.authorVoiceInput || 'capcut:BV075_streaming');
+          this.post.comments.forEach((c, idx) => {
+            c.voice_id = this.resolveCastingVoice(`commenter_${(idx % 8) + 1}`, 'capcut:BV074_streaming');
+          });
+          if (!silent) {
+            this.notify('🎭 Đã áp dụng giọng đọc từ Bảng Phân Vai cho toàn bộ bài viết & bình luận!', 'success');
+          }
+        },
         addComment() {
           if (!this.post.comments) this.post.comments = [];
           const idx = this.post.comments.length + 1;
+          const roleKey = `commenter_${((idx - 1) % 8) + 1}`;
           this.post.comments.push({
             username: `user_${Math.floor(1000 + Math.random() * 9000)}`,
             reply_to: this.post.username || '',
@@ -7552,6 +7568,7 @@ HTML_TEMPLATE = """
             likes: 1200 + idx * 350,
             avatar_path: '',
             avatar_url: '',
+            voice_id: this.resolveCastingVoice(roleKey, 'capcut:BV074_streaming'),
             sfx: 'none',
             emotion: 'funny'
           });
@@ -7624,7 +7641,7 @@ HTML_TEMPLATE = """
             this.settings.layout_preset = data.layout_preset || 'center';
             this.settings.bg_mode = data.bg_mode || 'split_gameplay';
             this.settings.card_theme = data.card_theme || 'light';
-            this.settings.voice = data.voice || 'nam_hai';
+            this.settings.voice = this.normalizeVoiceId(data.voice || 'capcut:BV075_streaming');
             this.authorVoiceInput = this.settings.voice;
             this.settings.rate = data.rate || '+0%';
             this.settings.bgm_choice = data.bgm_choice || 'gentle_piano_satie.mp3';
@@ -7767,7 +7784,16 @@ HTML_TEMPLATE = """
         async loadDirectorConfig() {
           try {
             const res = await fetch('/api/director_config');
-            this.directorConfig = await res.json();
+            const cfg = await res.json();
+            const roles = cfg?.voice_casting?.roles;
+            if (roles && typeof roles === 'object') {
+              Object.keys(roles).forEach((k) => {
+                if (roles[k] && roles[k].voice) {
+                  roles[k].voice = this.normalizeVoiceId(roles[k].voice);
+                }
+              });
+            }
+            this.directorConfig = cfg;
           } catch(e) {}
         },
         async saveDirectorConfig() {
@@ -7828,6 +7854,14 @@ HTML_TEMPLATE = """
             const data = await res.json();
             if (data.success) {
               this.post = data.post;
+              if (this.post && Array.isArray(this.post.comments)) {
+                this.post.voice_id = this.normalizeVoiceId(this.post.voice_id || this.resolveCastingVoice('author', this.authorVoiceInput));
+                this.post.comments.forEach((c, idx) => {
+                  c.voice_id = c.voice_id
+                    ? this.normalizeVoiceId(c.voice_id)
+                    : this.resolveCastingVoice(`commenter_${(idx % 8) + 1}`, 'capcut:BV074_streaming');
+                });
+              }
               if (this.marketStudioSource) this.marketStudioSource.script_generated = true;
               this.cardTimestamp = Date.now();
               this.previewMode = 'cards';
@@ -8995,8 +9029,7 @@ HTML_TEMPLATE = """
           const rawComments = (item.platform === 'threads' && meta.comments_crawl?.status !== 'failed')
             ? (meta.comments_top || [])
             : [];
-          const voicePost = this.authorVoiceInput || 'capcut:BV075_streaming';
-          const voiceCmt = 'capcut:BV074_streaming';
+          const voicePost = this.resolveCastingVoice('author', this.authorVoiceInput || 'capcut:BV075_streaming');
 
           this.post = {
             ...(this.post || {}),
@@ -9022,7 +9055,7 @@ HTML_TEMPLATE = """
               likes: Number(c.likes_count || 0),
               emotion: this._detectCommentEmotionAndMeme(c.text).emotion,
               sfx: this._detectCommentEmotionAndMeme(c.text).sfx,
-              voice_id: voiceCmt,
+              voice_id: this.resolveCastingVoice(`commenter_${(idx % 8) + 1}`, 'capcut:BV074_streaming'),
               meme_file: this._detectCommentEmotionAndMeme(c.text).meme_file,
               selected: idx < 6
             })).filter(c => c.content)
@@ -9247,7 +9280,41 @@ HTML_TEMPLATE = """
               }
             } catch (e) {}
           },
-        async previewVoice(voiceId, rate = '+15%', key = '') {
+        async normalizeTtsScript() {
+          if (!this.post) return;
+          this.isNormalizingTts = true;
+          try {
+            const cmts = Array.isArray(this.post.comments) ? this.post.comments : [];
+            const res = await fetch('/api/tts/prepare_script', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                post_content: this.post.content || '',
+                comments: cmts.map(c => ({ text: c.content || '' }))
+              })
+            });
+            const d = await res.json();
+            if (d && d.success) {
+              this.post.tts_text = d.post_tts_text || '';
+              if (Array.isArray(d.comment_tts_texts)) {
+                cmts.forEach((c, i) => {
+                  if (d.comment_tts_texts[i] !== undefined) {
+                    c.tts_text = d.comment_tts_texts[i];
+                  }
+                });
+              }
+              const engineLabel = d.engine === 'gemini_ai' ? `AI (${d.model || 'Gemini'})` : 'Bộ lọc Gen Z offline';
+              this.notify(`🧠 Đã chuẩn hóa lời đọc TTS qua ${engineLabel}!`, d.engine === 'gemini_ai' ? 'success' : 'warning');
+            } else {
+              this.notify(d?.error || 'Không chuẩn hóa được lời đọc TTS.', 'error');
+            }
+          } catch (e) {
+            this.notify('Lỗi chuẩn hóa lời đọc TTS: ' + e, 'error');
+          } finally {
+            this.isNormalizingTts = false;
+          }
+        },
+        async previewVoice(voiceId, rate = '+15%', key = '', customText = '') {
           try {
             if (this.voicePreviewAudio) {
               this.voicePreviewAudio.pause();
@@ -9258,7 +9325,10 @@ HTML_TEMPLATE = """
               return;
             }
             this.previewingVoiceKey = key || voiceId || 'preview';
-            const url = `/api/voice_preview?voice=${encodeURIComponent(voiceId || 'nam_hai')}&rate=${encodeURIComponent(rate || '+15%')}&t=${Date.now()}`;
+            let url = `/api/voice_preview?voice=${encodeURIComponent(voiceId || 'capcut:BV075_streaming')}&rate=${encodeURIComponent(rate || '+15%')}&t=${Date.now()}`;
+            if (customText && String(customText).trim()) {
+              url += `&text=${encodeURIComponent(String(customText).trim().slice(0, 260))}`;
+            }
             const audio = new Audio(url);
             this.voicePreviewAudio = audio;
             audio.onended = () => {
@@ -10873,6 +10943,13 @@ def get_meme_image(filename):
     return send_from_directory(MEMES_DIR, filename)
 
 
+@app.route("/api/tts/voices", methods=["GET"])
+def api_tts_voices():
+    """Trả về danh sách đầy đủ giọng đọc CapCut, VieNeu-TTS và dự phòng cho cả Threads & Reup."""
+    tp_mod = load_mod("tts_providers", "tts_providers.py")
+    return jsonify({"success": True, "voices": tp_mod.get_all_tts_voices()})
+
+
 @app.route("/api/memes", methods=["GET"])
 @app.route("/api/reup/memes", methods=["GET"])
 def api_reup_memes():
@@ -11139,7 +11216,7 @@ def api_render_video():
         for idx, c in enumerate(p_data.get("comments", []), 1):
             if c.get("selected") is False:
                 continue
-            r_info = roles.get(f"commenter_{idx}", {})
+            r_info = roles.get(f"commenter_{idx}") or roles.get(f"commenter_{((idx - 1) % 8) + 1}", {})
             cmt_rate = chosen_rate if chosen_rate else r_info.get("rate", "+20%")
             cmt_voice = c.get("voice_id") or r_info.get("voice", "capcut:BV074_streaming")
             cmt_obj = content_mod.Comment(
@@ -11159,6 +11236,7 @@ def api_render_video():
                 pause_after_ms=int(c.get("pause_after_ms", 350))
             )
             cmt_obj.meme_file = str(c.get("meme_file") or "")
+            cmt_obj.tts_text = str(c.get("tts_text") or "")
             comments.append(cmt_obj)
 
         platform = sets.get("platform") or p_data.get("platform") or "threads"
@@ -11194,6 +11272,7 @@ def api_render_video():
             comments=comments
         )
         post_obj.meme_file = str(p_data.get("meme_file") or "")
+        post_obj.tts_text = str(p_data.get("tts_text") or "")
         post_obj.documentary_scenes = p_data.get("documentary_scenes", [])
         post_obj.story_badge = p_data.get("story_badge", "")
         post_obj.video_title = p_data.get("video_title", "")
@@ -12022,16 +12101,46 @@ def api_remote_crawl_schedule():
         return jsonify({"ok": False, "error": str(e)}), 502
 
 
+@app.route("/api/tts/prepare_script", methods=["POST"])
+def api_tts_prepare_script():
+    """Chuẩn hóa toàn bộ bài viết + bình luận sang văn nói tiếng Việt không viết tắt trước khi TTS."""
+    try:
+        body = request.get_json(silent=True) or {}
+        post_text = str(body.get("post_content") or "")
+        raw_cmts = body.get("comments") or []
+        items = [{"key": "post", "text": post_text}]
+        for idx, c in enumerate(raw_cmts, 1):
+            txt = c.get("text") if isinstance(c, dict) else str(c or "")
+            items.append({"key": f"comment_{idx}", "text": str(txt or "")})
+        tts_map, meta = tts_mod.prepare_script_for_tts_ai(items, return_meta=True)
+        return jsonify({
+            "success": True,
+            "post_tts_text": tts_map.get("post", ""),
+            "comment_tts_texts": [tts_map.get(f"comment_{i}", "") for i in range(1, len(raw_cmts) + 1)],
+            "engine": meta.get("engine", "rule_fallback"),
+            "model": meta.get("model", ""),
+            "warning": meta.get("error", ""),
+        })
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
 @app.route("/api/voice_preview", methods=["GET"])
 def api_voice_preview():
-    """Tổng hợp (có cache) và trả về file MP3 ngắn để nghe thử từng giọng OmniVoice/gTTS."""
-    voice = (request.args.get("voice") or "nam_hai").strip()
+    """Tổng hợp (có cache) và trả về file MP3 ngắn để nghe thử từng giọng CapCut/VieNeu/gTTS."""
+    voice = (request.args.get("voice") or "capcut:BV075_streaming").strip()
     rate = (request.args.get("rate") or "+15%").strip()
+    custom_text = (request.args.get("text") or "").strip()
     safe_voice = re.sub(r"[^a-zA-Z0-9_-]", "_", voice) or "capcut_BV075_streaming"
     safe_rate = re.sub(r"[^a-zA-Z0-9_+-]", "", rate) or "p15"
     preview_dir = os.path.join(AUDIO_DIR, "voice_previews")
     os.makedirs(preview_dir, exist_ok=True)
-    cache_name = f"preview_{safe_voice}_{safe_rate}.mp3"
+    if custom_text:
+        import hashlib
+        th = hashlib.md5(custom_text.encode("utf-8")).hexdigest()[:10]
+        cache_name = f"preview_{safe_voice}_{safe_rate}_{th}.mp3"
+    else:
+        cache_name = f"preview_{safe_voice}_{safe_rate}.mp3"
     cache_path = os.path.join(preview_dir, cache_name)
 
     if not os.path.exists(cache_path) or os.path.getsize(cache_path) < 1000:
@@ -12044,7 +12153,7 @@ def api_voice_preview():
             "nam_minh": "Xin chào, đây là giọng nam chuẩn nghiêm túc và rõ nét.",
             "gtts": "Xin chào, đây là giọng chị Google huyền thoại.",
         }
-        sample = sample_texts.get(voice, "Xin chào, đây là mẫu giọng đọc thử nghiệm của Studio.")
+        sample = tts_mod.clean_for_tts(custom_text) if custom_text else sample_texts.get(voice, "Xin chào, đây là mẫu giọng đọc thử nghiệm của Studio.")
         tts_mod.text_to_speech(text=sample, output_path=cache_path, voice=voice, rate=rate)
 
     return send_from_directory(preview_dir, cache_name, mimetype="audio/mpeg")

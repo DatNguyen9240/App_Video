@@ -100,65 +100,51 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950, ca
         emotion: str,
         text_hint: str,
         explicit_meme_file: str = "",
-        beat_sec: float = 6.0,
         seg_key: str = "",
     ):
         total_dur = max(0.5, seg_end - seg_start)
-        slices: list[tuple[float, float]] = []
-        if total_dur <= beat_sec + 1.5:
-            slices.append((seg_start, seg_end))
-        else:
-            t = seg_start
-            while t < seg_end - 0.1:
-                nxt = min(seg_end, t + beat_sec)
-                if seg_end - nxt < 2.5:
-                    nxt = seg_end
-                slices.append((t, nxt))
-                t = nxt
-
-        for s_idx, (sl_start, sl_end) in enumerate(slices):
-            meme = None
-            if s_idx == 0 and explicit_meme_file:
-                meme = meme_sound_manager.resolve_meme_entry(explicit_meme_file)
-            if not meme and s_idx == 0 and seg_key and seg_key in ai_meme_map:
-                cand = ai_meme_map[seg_key]
-                if cand["id"] not in used_memes:
-                    meme = cand
-            if not meme:
-                meme = meme_sound_manager.pick_meme_with_audio(
-                    emotion, keywords=text_hint, used_ids=used_memes, require_audio=True
-                )
-            if not meme and used_memes:
-                used_memes.clear()
-                meme = meme_sound_manager.pick_meme_with_audio(
-                    emotion, keywords=text_hint, used_ids=used_memes, require_audio=True
-                )
-            if not meme:
-                continue
-            used_memes.add(meme["id"])
-            slice_dur = max(0.5, sl_end - sl_start)
-            timeline.append({
-                "image": meme["visual_path"],
-                "start": sl_start,
-                "end": sl_end,
-                "x": "(W-w)/2",
-                "y": str(meme_y),
-                "width": card_w,
-                "max_height": max(360, 1840 - int(meme_y)),
-                "is_video": True,
-                "is_gif": False,
-                "type": "threads_split_meme_clip",
-                "transition": "none",
-                "enable_slide": False,
+        meme = None
+        if explicit_meme_file:
+            meme = meme_sound_manager.resolve_meme_entry(explicit_meme_file)
+        if not meme and seg_key and seg_key in ai_meme_map:
+            cand = ai_meme_map[seg_key]
+            if cand["id"] not in used_memes:
+                meme = cand
+        if not meme:
+            meme = meme_sound_manager.pick_meme_with_audio(
+                emotion, keywords=text_hint, used_ids=used_memes, require_audio=True
+            )
+        if not meme and used_memes:
+            used_memes.clear()
+            meme = meme_sound_manager.pick_meme_with_audio(
+                emotion, keywords=text_hint, used_ids=used_memes, require_audio=True
+            )
+        if not meme:
+            return
+        used_memes.add(meme["id"])
+        timeline.append({
+            "image": meme["visual_path"],
+            "start": seg_start,
+            "end": seg_end,
+            "x": "(W-w)/2",
+            "y": str(meme_y),
+            "width": card_w,
+            "max_height": max(360, 1840 - int(meme_y)),
+            "is_video": True,
+            "is_gif": False,
+            "type": "threads_split_meme_clip",
+            "transition": "none",
+            "enable_slide": False,
+        })
+        if meme.get("audio_path"):
+            overlay_sfx.append({
+                "file": meme["audio_path"],
+                "time": round(seg_start + 0.15, 2),
+                "vol": 0.85,
+                "max_dur": round(max(0.5, total_dur - 0.15), 2),
+                "loop": True,
+                "is_meme": True,
             })
-            if meme.get("audio_path"):
-                overlay_sfx.append({
-                    "file": meme["audio_path"],
-                    "time": round(sl_start + 0.15, 2),
-                    "vol": 0.85,
-                    "max_dur": round(max(0.5, slice_dur - 0.15), 2),
-                    "is_meme": True,
-                })
 
     cur_t = 0.0
     if os.path.exists(post_img):
@@ -1173,8 +1159,9 @@ def compose_video(bg_video: str, audio_path: str, timeline: list[dict],
             )
         elif item.get("max_height"):
             max_h = int(item["max_height"])
+            pts_prefix = f"setpts=PTS-STARTPTS+{start_t}/TB," if itype == "threads_split_meme_clip" else ""
             filter_chains.append(
-                f"[{img_idx}:v]scale={w}:{max_h}:force_original_aspect_ratio=decrease,"
+                f"[{img_idx}:v]{pts_prefix}scale={w}:{max_h}:force_original_aspect_ratio=decrease,"
                 f"scale=trunc(iw/2)*2:trunc(ih/2)*2{layer_label}"
             )
         elif h_val:
