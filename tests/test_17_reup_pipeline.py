@@ -507,6 +507,274 @@ class TestReupPipeline(unittest.TestCase):
             self.assertEqual(res["segments"][0]["vi_text"], "Xin chào")
             self.assertGreaterEqual(seen_models.count("gemini-3.5-flash"), 2)
 
+    def test_douyin_playwright_ssr_and_network_cdn_fallback(self):
+        import types
+        from creator_reup import playwright_media_downloader as pmd
+
+        class _FakeResp:
+            def __init__(self, payload: bytes):
+                self._payload = payload
+                self.headers = {"Content-Length": str(len(payload))}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def raise_for_status(self):
+                pass
+
+            def iter_content(self, chunk_size=65536):
+                yield self._payload
+
+        def _make_factory(eval_fn, responses=None):
+            class _FakePage:
+                def __init__(self):
+                    self._handlers = {}
+
+                def set_default_timeout(self, ms):
+                    pass
+
+                def on(self, ev, fn):
+                    self._handlers[ev] = fn
+
+                def goto(self, url, **kw):
+                    for r in (responses or []):
+                        if "response" in self._handlers:
+                            self._handlers["response"](r)
+
+                def reload(self, **kw):
+                    pass
+
+                def evaluate(self, script):
+                    return eval_fn(script)
+
+                def wait_for_timeout(self, ms):
+                    pass
+
+                def title(self):
+                    return "SSR Douyin - 抖音"
+
+                def close(self):
+                    pass
+
+            class _FakeCtx:
+                def add_cookies(self, c):
+                    pass
+
+                def new_page(self):
+                    return _FakePage()
+
+                def cookies(self):
+                    return []
+
+                def clear_cookies(self):
+                    pass
+
+                def close(self):
+                    pass
+
+            class _FakeBrowser:
+                def new_context(self, **kw):
+                    return _FakeCtx()
+
+                def close(self):
+                    pass
+
+            class _FakeCM:
+                def __enter__(self):
+                    return types.SimpleNamespace(chromium=types.SimpleNamespace(launch=lambda **kw: _FakeBrowser()))
+
+                def __exit__(self, *a):
+                    return False
+
+            return lambda: _FakeCM()
+
+        seen = []
+
+        def fake_http_get(url, **kw):
+            seen.append(url)
+            return _FakeResp(b"mp4data" * 10000)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) SSR _ROUTER_DATA payload
+            ssr_payload = {
+                "kind": "router",
+                "data": {
+                    "loaderData": {
+                        "video_page": {
+                            "aweme_detail": {
+                                "desc": "SSR Clip",
+                                "video": {
+                                    "duration": 9000,
+                                    "play_addr": {"url_list": ["https://v26-web.douyinvod.com/ssr/play/video.mp4"]},
+                                },
+                            }
+                        }
+                    }
+                },
+            }
+            with patch.object(pmd.shutil, "which", return_value=None), \
+                 patch.object(pmd, "_resolve_ffprobe_exe", return_value="nonexistent_ffprobe"):
+                res = pmd.download_douyin_with_playwright(
+                    "https://www.douyin.com/video/7713045223508610338",
+                    os.path.join(tmp, "ssr"),
+                    playwright_factory=_make_factory(lambda s: ssr_payload if "_ROUTER_DATA" in s else None),
+                    http_get=fake_http_get,
+                )
+            self.assertEqual(res["title"], "SSR Clip")
+            self.assertEqual(seen[0], "https://v26-web.douyinvod.com/ssr/play/video.mp4")
+
+            # 2) MSE blob DOM + network CDN response fallback (filters uuu_265.mp4)
+            seen.clear()
+            net_resps = [
+                types.SimpleNamespace(url="https://lf-douyin-pc-web.douyinstatic.com/obj/douyin-pc-web/uuu_265.mp4", status=200),
+                types.SimpleNamespace(url="https://v5-dy-ov-experiment.zjcdn.com/abc/video/tos/cn/tos-cn-ve-15/xyz/?__vid=7713045223508610338", status=206),
+            ]
+            with patch.object(pmd.shutil, "which", return_value=None), \
+                 patch.object(pmd, "_resolve_ffprobe_exe", return_value="nonexistent_ffprobe"):
+                res2 = pmd.download_douyin_with_playwright(
+                    "https://www.douyin.com/video/7713045223508610338",
+                    os.path.join(tmp, "mse"),
+                    playwright_factory=_make_factory(lambda s: None, responses=net_resps),
+                    http_get=fake_http_get,
+                )
+            self.assertTrue(seen[0].startswith("https://v5-dy-ov-experiment.zjcdn.com/"))
+            self.assertTrue(os.path.exists(res2["video_path"]))
+
+            # 3) Missing cookies + no stream gives explicit missing-cookie guidance
+            with patch.object(pmd, "load_platform_cookies_for_playwright", return_value=[]):
+                with self.assertRaises(RuntimeError) as ctx:
+                    pmd.download_douyin_with_playwright(
+                        "https://www.douyin.com/video/7713045223508610338",
+                        os.path.join(tmp, "empty"),
+                        timeout_sec=0.1,
+                        playwright_factory=_make_factory(lambda s: None),
+                    )
+                self.assertIn("Chưa có cookie Douyin hợp lệ", str(ctx.exception))
+
+    def test_app_ui_cookie_status_sync_helpers_present(self):
+        with open(os.path.join(BASE_DIR, "app_ui.py"), "r", encoding="utf-8") as f:
+            html = f.read()
+        self.assertIn("const { createApp } = Vue;", html)
+        self.assertIn("}).mount('#app');", html)
+        self.assertIn("this.sharedReupCookiesText = '';", html)
+        self.assertIn("await this.loadReupCookieStatus(false);", html)
+        self.assertIn("platforms: (data.platforms && typeof data.platforms === 'object') ? data.platforms : {}", html)
+        self.assertIn("startBrowserCookieLogin('douyin')", html)
+        self.assertIn("/api/reup/cookies/browser_login", html)
+
+    def test_capture_and_save_platform_cookies_and_endpoint(self):
+        import time
+        import types
+        from creator_reup import playwright_media_downloader as pmd
+
+        secret_val = "SECRET_SESSIONID_12345"
+
+        def _make_login_factory(cookies_list):
+            class _FakePage:
+                def set_default_timeout(self, ms):
+                    pass
+
+                def goto(self, url, **kw):
+                    pass
+
+                def is_closed(self):
+                    return False
+
+                def close(self):
+                    pass
+
+            class _FakeCtx:
+                def add_cookies(self, c):
+                    pass
+
+                def new_page(self):
+                    return _FakePage()
+
+                def cookies(self):
+                    return cookies_list
+
+                def clear_cookies(self):
+                    pass
+
+                def close(self):
+                    pass
+
+            class _FakeBrowser:
+                def new_context(self, **kw):
+                    return _FakeCtx()
+
+                def close(self):
+                    pass
+
+            class _FakeCM:
+                def __enter__(self):
+                    return types.SimpleNamespace(chromium=types.SimpleNamespace(launch=lambda **kw: _FakeBrowser()))
+
+                def __exit__(self, *a):
+                    return False
+
+            return lambda: _FakeCM()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cookie_file = os.path.join(tmp, "reup_cookies.txt")
+            fake_cookies = [
+                {"name": "ttwid", "value": "ttw_val", "domain": ".douyin.com", "path": "/", "secure": True},
+                {"name": "sessionid", "value": secret_val, "domain": ".douyin.com", "path": "/", "secure": True},
+            ]
+            with patch("time.sleep"):
+                res = reup_mod.capture_and_save_platform_cookies(
+                    platform="douyin",
+                    timeout_sec=15.0,
+                    cookies_path=cookie_file,
+                    playwright_factory=_make_login_factory(fake_cookies),
+                )
+            self.assertTrue(res["has_cookies"])
+            self.assertTrue(res["has_login_cookie"])
+            self.assertEqual(res["cookie_count"], 2)
+            self.assertNotIn(secret_val, json.dumps(res))
+            self.assertTrue(os.path.exists(cookie_file))
+
+            # Reject if no auth/guest cookies captured
+            with self.assertRaises(RuntimeError):
+                pmd.capture_platform_cookies_via_browser(
+                    platform="douyin",
+                    timeout_sec=0.2,
+                    poll_interval=0.1,
+                    playwright_factory=_make_login_factory([]),
+                )
+
+            # Flask endpoint validation + async start
+            os.environ["APP_VIDEO_DISABLE_BG_WORKERS"] = "1"
+            import app_ui
+            client = app_ui.app.test_client()
+
+            bad_resp = client.post("/api/reup/cookies/browser_login", json={"platform": "youtube"})
+            self.assertEqual(bad_resp.status_code, 400)
+
+            with app_ui._browser_cookie_login_lock:
+                app_ui._browser_cookie_login_state.update({
+                    "status": "idle",
+                    "platform": "",
+                    "message": "",
+                    "cookie_status": None,
+                })
+
+            with patch.object(reup_mod, "capture_and_save_platform_cookies", return_value=res), \
+                 patch.object(app_ui, "load_mod", return_value=reup_mod):
+                ok_resp = client.post("/api/reup/cookies/browser_login", json={"platform": "douyin", "timeout_sec": 30})
+                self.assertEqual(ok_resp.status_code, 200)
+                self.assertTrue(ok_resp.get_json()["success"])
+                for _ in range(20):
+                    st = client.get("/api/reup/cookies/browser_login").get_json()
+                    if st["status"] == "completed":
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(st["status"], "completed")
+                self.assertNotIn(secret_val, json.dumps(st))
+
 
 if __name__ == "__main__":
     unittest.main()

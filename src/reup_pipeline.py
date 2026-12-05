@@ -571,6 +571,36 @@ def clear_manual_cookies(cookies_path: Optional[str] = None) -> Dict:
     return get_manual_cookies_status(cookies_path=target_path)
 
 
+def capture_and_save_platform_cookies(
+    platform: str = "douyin",
+    *,
+    timeout_sec: float = 180.0,
+    cookies_path: Optional[str] = None,
+    playwright_factory: Optional[Any] = None,
+) -> Dict:
+    """Open visible isolated Chrome for manual platform login/verification and persist captured cookies."""
+    from creator_reup.playwright_media_downloader import capture_platform_cookies_via_browser
+
+    plat = (platform or "douyin").strip().lower()
+    res = capture_platform_cookies_via_browser(
+        platform=plat,
+        timeout_sec=timeout_sec,
+        playwright_factory=playwright_factory,
+    )
+    target_url = f"https://www.{plat}.com/" if plat in ("douyin", "bilibili") else ""
+    saved = save_manual_cookies(
+        json.dumps({"cookies": res["cookies"]}, ensure_ascii=False),
+        target_url=target_url,
+        platform_source=plat,
+        cookies_path=cookies_path,
+    )
+    return {
+        **saved,
+        "platform": plat,
+        "has_login_cookie": bool(res.get("has_login_cookie")),
+    }
+
+
 def _build_ytdlp_auth_and_net_args(
     url: str = "",
     browser_cookies: str = "",

@@ -222,6 +222,7 @@ export class SocialAccountService {
       }
 
       const connectedAccounts = [];
+      await this.prisma.ensureUserExists?.(oauthState.userId);
 
       for (const page of pages) {
         // Page access tokens derived from long-lived user tokens do not expire
@@ -381,6 +382,8 @@ export class SocialAccountService {
         });
         existingRefreshToken = existing?.refreshTokenEncrypted || null;
       }
+
+      await this.prisma.ensureUserExists?.(oauthState.userId);
 
       const account = await this.prisma.socialAccount.upsert({
         where: {
@@ -543,6 +546,7 @@ export class SocialAccountService {
       }
 
       const accessTokenEncrypted = this.encryptionService.encrypt(longLivedToken);
+      await this.prisma.ensureUserExists?.(oauthState.userId);
 
       const account = await this.prisma.socialAccount.upsert({
         where: {
@@ -699,6 +703,7 @@ export class SocialAccountService {
 
       const accessTokenEncrypted = this.encryptionService.encrypt(accessToken);
       const refreshTokenEncrypted = refreshToken ? this.encryptionService.encrypt(refreshToken) : null;
+      await this.prisma.ensureUserExists?.(oauthState.userId);
 
       const account = await this.prisma.socialAccount.upsert({
         where: {
@@ -772,6 +777,7 @@ export class SocialAccountService {
       const accountName = userData?.display_name || `TikTok (${openId.slice(-6)})`;
       const avatarUrl = userData?.avatar_url || null;
       const accessTokenEncrypted = this.encryptionService.encrypt(cleanToken);
+      await this.prisma.ensureUserExists?.(userId);
 
       const account = await this.prisma.socialAccount.upsert({
         where: {
@@ -858,6 +864,7 @@ export class SocialAccountService {
       const username = profile.username || profile.name || `threads_${threadsUserId}`;
       const avatarUrl = profile.threads_profile_picture_url || null;
       const accessTokenEncrypted = this.encryptionService.encrypt(longLivedToken);
+      await this.prisma.ensureUserExists?.(userId);
 
       const account = await this.prisma.socialAccount.upsert({
         where: {
@@ -976,6 +983,7 @@ export class SocialAccountService {
       }
 
       const connectedAccounts = [];
+      await this.prisma.ensureUserExists?.(userId);
       for (const page of pages) {
         const pageId = String(page.id);
         const pageName = page.name || 'Facebook Page';

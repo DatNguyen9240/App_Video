@@ -7,6 +7,7 @@ import { DEFAULT_USER_ID } from '../common/constants';
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(PrismaService.name);
+  private readonly verifiedUsers = new Set<string>();
 
   private ensureSqliteDirectory() {
     const dbUrl = process.env.DATABASE_URL || '';
@@ -39,17 +40,73 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     }
   }
 
-  private async ensureDemoUser() {
+  async ensureUserExists(
+    userId: string,
+    hints?: { email?: string; name?: string | null },
+  ): Promise<string> {
+    const cleanId = (userId || '').trim() || DEFAULT_USER_ID;
+    if (this.verifiedUsers.has(cleanId)) {
+      return cleanId;
+    }
+
+    const existing = await this.user.findUnique({
+      where: { id: cleanId },
+      select: { id: true },
+    });
+    if (existing) {
+      this.verifiedUsers.add(cleanId);
+      return cleanId;
+    }
+
+    const preferredEmail =
+      hints?.email?.trim().toLowerCase() ||
+      (cleanId === DEFAULT_USER_ID ? 'demo@autopub.local' : `${cleanId}@autopub.local`);
+    const emailOwner = await this.user.findUnique({
+      where: { email: preferredEmail },
+      select: { id: true },
+    });
+    const safeEmail = emailOwner ? `user-${cleanId}@autopub.local` : preferredEmail;
+
     try {
       await this.user.upsert({
-        where: { id: DEFAULT_USER_ID },
+        where: { id: cleanId },
         update: {},
         create: {
-          id: DEFAULT_USER_ID,
-          email: 'demo@autopub.local',
+          id: cleanId,
+          email: safeEmail,
           passwordHash: 'demo-workspace-no-login',
-          name: 'Demo Workspace',
+          name: hints?.name ?? (cleanId === DEFAULT_USER_ID ? 'Demo Workspace' : 'Workspace User'),
         },
+      });
+    } catch (err: any) {
+      // Handle rare concurrent email collision by falling back to a guaranteed-unique email
+      const checkAgain = await this.user.findUnique({
+        where: { id: cleanId },
+        select: { id: true },
+      });
+      if (!checkAgain) {
+        await this.user.upsert({
+          where: { id: cleanId },
+          update: {},
+          create: {
+            id: cleanId,
+            email: `${cleanId}.${Date.now()}@autopub.local`,
+            passwordHash: 'demo-workspace-no-login',
+            name: hints?.name ?? 'Workspace User',
+          },
+        });
+      }
+    }
+
+    this.verifiedUsers.add(cleanId);
+    return cleanId;
+  }
+
+  private async ensureDemoUser() {
+    try {
+      await this.ensureUserExists(DEFAULT_USER_ID, {
+        email: 'demo@autopub.local',
+        name: 'Demo Workspace',
       });
     } catch (error: any) {
       this.logger.warn(`Demo user seed skipped: ${error.message}`);

@@ -239,6 +239,68 @@ def _is_real_douyin_stream_url(url: str) -> bool:
     )
 
 
+def _find_aweme_dict(obj: Any, depth: int = 0) -> Optional[Dict[str, Any]]:
+    """Recursively locate an aweme_detail dict containing video play_addr inside SSR JSON."""
+    if depth > 6:
+        return None
+    if isinstance(obj, dict):
+        if isinstance(obj.get("aweme_detail"), dict) and isinstance(obj["aweme_detail"].get("video"), dict):
+            return obj["aweme_detail"]
+        if isinstance(obj.get("video"), dict) and isinstance(obj["video"].get("play_addr"), dict):
+            return obj
+        for val in obj.values():
+            found = _find_aweme_dict(val, depth + 1)
+            if found is not None:
+                return found
+    elif isinstance(obj, list):
+        for item in obj[:10]:
+            found = _find_aweme_dict(item, depth + 1)
+            if found is not None:
+                return found
+    return None
+
+
+def _extract_douyin_ssr_aweme(page: Any) -> Optional[Dict[str, Any]]:
+    """Extract aweme_detail from Douyin SSR hydration globals (window._ROUTER_DATA / #RENDER_DATA)."""
+    try:
+        raw_payload = page.evaluate(
+            """() => {
+                try {
+                    if (window._ROUTER_DATA) return { kind: 'router', data: window._ROUTER_DATA };
+                } catch (e) {}
+                try {
+                    const el = document.getElementById('RENDER_DATA');
+                    if (el && el.textContent) return { kind: 'render', text: el.textContent };
+                } catch (e) {}
+                return null;
+            }"""
+        )
+        if not isinstance(raw_payload, dict):
+            return None
+        data_obj: Any = None
+        if raw_payload.get("kind") == "router":
+            data_obj = raw_payload.get("data")
+        elif raw_payload.get("kind") == "render" and isinstance(raw_payload.get("text"), str):
+            decoded = urllib.parse.unquote(raw_payload["text"])
+            data_obj = json.loads(decoded)
+        if data_obj is not None:
+            return _find_aweme_dict(data_obj)
+    except Exception:
+        return None
+    return None
+
+
+def _clean_douyin_stream_candidates(raw_urls: List[str], target_vid: str = "") -> List[str]:
+    clean_urls = [str(u).replace("playwm", "play").strip() for u in raw_urls if u]
+    if target_vid:
+        vid_matched = [u for u in clean_urls if target_vid in u]
+        if vid_matched:
+            clean_urls = vid_matched
+    direct_cdn = [u for u in clean_urls if "douyin.com/aweme/v1/play" not in u]
+    redirect_urls = [u for u in clean_urls if "douyin.com/aweme/v1/play" in u]
+    return _dedupe_urls(direct_cdn + redirect_urls)
+
+
 def _extract_douyin_dom_streams(page: Any, target_vid: str = "") -> Tuple[List[str], str]:
     """Extract watermark-free Douyin CDN URLs directly from DOM <video>/<source> tags when SSR skips XHR."""
     raw_urls: List[str] = []
@@ -266,14 +328,7 @@ def _extract_douyin_dom_streams(page: Any, target_vid: str = "") -> Tuple[List[s
     except Exception:
         title = ""
 
-    clean_urls = [str(u).replace("playwm", "play").strip() for u in raw_urls if u]
-    if target_vid:
-        vid_matched = [u for u in clean_urls if target_vid in u]
-        if vid_matched:
-            clean_urls = vid_matched
-    direct_cdn = [u for u in clean_urls if "douyin.com/aweme/v1/play" not in u]
-    redirect_urls = [u for u in clean_urls if "douyin.com/aweme/v1/play" in u]
-    return _dedupe_urls(direct_cdn + redirect_urls), title
+    return _clean_douyin_stream_candidates(raw_urls, target_vid=target_vid), title
 
 
 def _stream_download_file(
@@ -547,6 +602,7 @@ def download_douyin_with_playwright(
 
     aweme_detail: Optional[Dict[str, Any]] = None
     dom_cdn_urls: List[str] = []
+    network_cdn_urls: List[str] = []
     dom_title: str = ""
     ctx_cookies: List[Dict[str, Any]] = []
 
@@ -560,37 +616,49 @@ def download_douyin_with_playwright(
 
         def _on_response(response: Any) -> None:
             nonlocal aweme_detail
-            if aweme_detail is not None:
-                return
             r_url = str(getattr(response, "url", "") or "")
-            if ("aweme/v1/web/aweme/detail" in r_url or "aweme/detail/" in r_url or "aweme/iteminfo/" in r_url) and int(getattr(response, "status", 0) or 0) == 200:
+            status = int(getattr(response, "status", 0) or 0)
+            if aweme_detail is None and (
+                "aweme/v1/web/aweme/detail" in r_url or "aweme/detail/" in r_url or "aweme/iteminfo/" in r_url
+            ) and status == 200:
                 try:
                     data = response.json()
                     if isinstance(data, dict) and isinstance(data.get("aweme_detail"), dict):
                         aweme_detail = data["aweme_detail"]
+                        return
                 except Exception:
                     pass
+            if status in (200, 206) and _is_real_douyin_stream_url(r_url):
+                network_cdn_urls.append(r_url)
 
         page.on("response", _on_response)
         page.goto(clean_url, wait_until="domcontentloaded", timeout=int(timeout_sec * 1000))
 
         first_phase = time.monotonic() + min(12.0, float(timeout_sec) * 0.45)
         while time.monotonic() < first_phase and aweme_detail is None:
+            aweme_detail = _extract_douyin_ssr_aweme(page)
+            if aweme_detail is not None:
+                break
             dom_cdn_urls, dom_title = _extract_douyin_dom_streams(page, target_vid=target_vid)
-            if dom_cdn_urls:
+            if dom_cdn_urls or network_cdn_urls:
                 break
             page.wait_for_timeout(1200)
 
-        if aweme_detail is None and not dom_cdn_urls:
-            dom_cdn_urls, dom_title = _extract_douyin_dom_streams(page, target_vid=target_vid)
+        if aweme_detail is None and not dom_cdn_urls and not network_cdn_urls:
+            aweme_detail = _extract_douyin_ssr_aweme(page)
+            if aweme_detail is None:
+                dom_cdn_urls, dom_title = _extract_douyin_dom_streams(page, target_vid=target_vid)
 
-        if aweme_detail is None and not dom_cdn_urls and hasattr(page, "reload"):
+        if aweme_detail is None and not dom_cdn_urls and not network_cdn_urls and hasattr(page, "reload"):
             try:
                 page.reload(wait_until="domcontentloaded", timeout=int(timeout_sec * 1000))
                 second_phase = time.monotonic() + min(15.0, float(timeout_sec) * 0.5)
                 while time.monotonic() < second_phase and aweme_detail is None:
+                    aweme_detail = _extract_douyin_ssr_aweme(page)
+                    if aweme_detail is not None:
+                        break
                     dom_cdn_urls, dom_title = _extract_douyin_dom_streams(page, target_vid=target_vid)
-                    if dom_cdn_urls:
+                    if dom_cdn_urls or network_cdn_urls:
                         break
                     page.wait_for_timeout(1200)
             except Exception:
@@ -601,8 +669,17 @@ def download_douyin_with_playwright(
         except Exception:
             ctx_cookies = list(cookies)
 
-    cdn_urls = _extract_douyin_cdn_urls(aweme_detail) if aweme_detail else dom_cdn_urls
+    cdn_urls = (
+        _extract_douyin_cdn_urls(aweme_detail)
+        if aweme_detail
+        else _clean_douyin_stream_candidates(dom_cdn_urls + network_cdn_urls, target_vid=target_vid)
+    )
     if not aweme_detail and not cdn_urls:
+        if not cookies:
+            raise RuntimeError(
+                "Chưa có cookie Douyin hợp lệ (Playwright Chrome không có cookie nên bị Douyin chặn xác minh). "
+                "Vui lòng dán cookie Douyin và bấm 'Lưu và sử dụng'."
+            )
         raise RuntimeError(
             "Không lấy được dữ liệu video Douyin từ Playwright Chrome (có thể cookie hết hạn hoặc bị chặn xác minh)."
         )
@@ -637,4 +714,111 @@ def download_douyin_with_playwright(
         "height": media_info["height"],
         "has_audio": media_info["has_audio"],
         "downloader": "playwright",
+    }
+
+
+_BROWSER_LOGIN_URLS = {
+    "douyin": "https://www.douyin.com/",
+    "bilibili": "https://www.bilibili.com/",
+}
+
+_BROWSER_LOGIN_SESSION_KEYS = {
+    "douyin": ("sessionid", "sessionid_ss", "sid_tt", "uid_tt", "odin_tt"),
+    "bilibili": ("SESSDATA", "DedeUserID"),
+}
+
+_BROWSER_GUEST_AUTH_KEYS = {
+    "douyin": ("ttwid", "s_v_web_id"),
+    "bilibili": ("buvid3", "bili_jct"),
+}
+
+
+def capture_platform_cookies_via_browser(
+    platform: str = "douyin",
+    *,
+    timeout_sec: float = 180.0,
+    poll_interval: float = 1.0,
+    playwright_factory: Optional[Callable[[], Any]] = None,
+) -> Dict[str, Any]:
+    """Open an isolated visible Chromium window for the user to log in / verify, then capture platform cookies."""
+    plat = (platform or "douyin").strip().lower()
+    if plat not in _BROWSER_LOGIN_URLS:
+        raise ValueError(f"Nền tảng chưa hỗ trợ đăng nhập trực tiếp: {platform}")
+
+    login_url = _BROWSER_LOGIN_URLS[plat]
+    login_keys = set(_BROWSER_LOGIN_SESSION_KEYS[plat])
+    guest_keys = set(_BROWSER_GUEST_AUTH_KEYS[plat])
+
+    latest_cookies: List[Dict[str, Any]] = []
+    has_login_cookie = False
+    user_closed = False
+
+    with PlaywrightSessionManager(
+        cookies=[],
+        platform=plat,
+        headless=False,
+        playwright_factory=playwright_factory,
+        timeout_ms=30000,
+    ) as session:
+        page = session.page
+        try:
+            page.goto(login_url, wait_until="domcontentloaded", timeout=30000)
+        except Exception:
+            pass
+
+        deadline = time.monotonic() + max(10.0, float(timeout_sec))
+        while time.monotonic() < deadline:
+            try:
+                if hasattr(page, "is_closed") and page.is_closed():
+                    user_closed = True
+                    break
+            except Exception:
+                user_closed = True
+                break
+
+            try:
+                snap = list(session.context.cookies() or [])
+                if snap:
+                    latest_cookies = snap
+            except Exception:
+                user_closed = True
+                break
+
+            names = {str(c.get("name") or "").strip() for c in latest_cookies if c.get("value")}
+            if names & login_keys:
+                has_login_cookie = True
+                time.sleep(min(1.5, max(0.2, float(poll_interval))))
+                try:
+                    snap2 = list(session.context.cookies() or [])
+                    if snap2:
+                        latest_cookies = snap2
+                except Exception:
+                    pass
+                break
+
+            time.sleep(max(0.1, float(poll_interval)))
+
+    if not latest_cookies:
+        raise RuntimeError(
+            f"Chưa thu được cookie {plat} nào (trình duyệt đã đóng sớm hoặc hết thời gian chờ đăng nhập)."
+        )
+
+    names_final = {str(c.get("name") or "").strip() for c in latest_cookies if c.get("value")}
+    has_login_cookie = bool(names_final & login_keys)
+    has_guest_auth = bool(names_final & guest_keys)
+    if not has_login_cookie and not has_guest_auth:
+        raise RuntimeError(
+            f"Chưa thấy cookie đăng nhập/xác thực {plat} hợp lệ. Vui lòng hoàn tất đăng nhập trước khi đóng trình duyệt."
+        )
+    if not has_login_cookie and not user_closed:
+        raise RuntimeError(
+            f"Hết thời gian chờ đăng nhập {plat} ({int(timeout_sec)}s). Vui lòng bấm mở lại và đăng nhập nhanh hơn."
+        )
+
+    return {
+        "platform": plat,
+        "cookies": latest_cookies,
+        "cookie_count": len(latest_cookies),
+        "has_login_cookie": has_login_cookie,
+        "user_closed": user_closed,
     }

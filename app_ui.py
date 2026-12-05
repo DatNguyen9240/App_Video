@@ -2019,8 +2019,8 @@ HTML_TEMPLATE = """
             <div v-for="plat in ['douyin', 'bilibili', 'tiktok', 'facebook']" :key="'acc-plat-' + plat"
               class="p-2.5 rounded-lg border border-slate-200/80">
               <div class="font-bold uppercase text-[11px]">{{ plat }}</div>
-              <div class="text-[11px] mt-0.5" :class="(reup.cookieStatus?.platforms?.[plat]?.has_cookies || (reup.cookieStatus?.domains || []).some(d => d.includes(plat))) ? 'text-emerald-600 font-semibold' : 'opacity-60'">
-                {{ (reup.cookieStatus?.platforms?.[plat]?.has_cookies || (reup.cookieStatus?.domains || []).some(d => d.includes(plat))) ? '✅ Đã có Cookie' : 'Chưa lưu' }}
+              <div class="text-[11px] mt-0.5" :class="((reup.cookieStatus?.platforms?.[plat]?.cookie_count || 0) > 0 || reup.cookieStatus?.platforms?.[plat]?.has_cookies || (reup.cookieStatus?.domains || []).some(d => d.includes(plat))) ? 'text-emerald-600 font-semibold' : 'opacity-60'">
+                {{ ((reup.cookieStatus?.platforms?.[plat]?.cookie_count || 0) > 0 || reup.cookieStatus?.platforms?.[plat]?.has_cookies || (reup.cookieStatus?.domains || []).some(d => d.includes(plat))) ? '✅ Đã có Cookie' : 'Chưa lưu' }}
               </div>
             </div>
           </div>
@@ -2029,12 +2029,23 @@ HTML_TEMPLATE = """
             <label class="font-semibold block">Dán Cookie mới (Netscape / JSON / Header string) để lưu theo nền tảng:</label>
             <textarea v-model="reup.customCookiesText" rows="6" placeholder="Dán cookie Douyin, Bilibili hoặc TikTok tại đây..."
               class="w-full glass-input rounded-xl p-3 text-xs font-mono"></textarea>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <button type="button" @click="saveReupCookies()" :disabled="reup.isSavingCookies || !(reup.customCookiesText || '').trim()"
                 class="px-4 py-2 rounded-lg datta-btn-teal text-xs cursor-pointer disabled:opacity-50">
                 {{ reup.isSavingCookies ? 'Đang lưu...' : '💾 Lưu Cookie Nền tảng' }}
               </button>
+              <button type="button" @click="startBrowserCookieLogin('douyin')" :disabled="reup.isBrowserLoggingIn"
+                class="px-4 py-2 rounded-lg border border-sky-500/40 bg-sky-500/10 text-sky-600 font-semibold text-xs cursor-pointer disabled:opacity-50">
+                <i :class="reup.isBrowserLoggingIn && reup.browserLoginPlatform === 'douyin' ? 'fa-solid fa-spinner fa-spin mr-1' : 'fa-solid fa-arrow-up-right-from-square mr-1'"></i>
+                {{ reup.isBrowserLoggingIn && reup.browserLoginPlatform === 'douyin' ? 'Đang chờ đăng nhập Douyin...' : '🌐 Mở Chrome đăng nhập Douyin' }}
+              </button>
+              <button type="button" @click="startBrowserCookieLogin('bilibili')" :disabled="reup.isBrowserLoggingIn"
+                class="px-3.5 py-2 rounded-lg border border-pink-500/40 bg-pink-500/10 text-pink-600 font-semibold text-xs cursor-pointer disabled:opacity-50">
+                <i :class="reup.isBrowserLoggingIn && reup.browserLoginPlatform === 'bilibili' ? 'fa-solid fa-spinner fa-spin mr-1' : 'fa-solid fa-arrow-up-right-from-square mr-1'"></i>
+                {{ reup.isBrowserLoggingIn && reup.browserLoginPlatform === 'bilibili' ? 'Đang chờ đăng nhập Bilibili...' : '🌐 Mở Chrome đăng nhập Bilibili' }}
+              </button>
             </div>
+            <p v-if="reup.browserLoginMessage" class="text-[11px] opacity-80">{{ reup.browserLoginMessage }}</p>
           </div>
 
           <div v-if="(reup.cookieStatus?.domains || []).length" class="p-3 rounded-lg border border-slate-200/80 space-y-1">
@@ -6418,11 +6429,18 @@ HTML_TEMPLATE = """
 
         <!-- 1 Hộp Cookie duy nhất (thu gọn) -->
         <div v-if="showReupCookieBox" class="p-3.5 rounded-xl border border-slate-200/80 space-y-2 bg-slate-900/50">
-          <div class="flex items-center justify-between text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span class="font-semibold">Dán Cookie (Netscape, Cookie header a=b; c=d, hoặc JSON Cookie-Editor) — tự động tách theo domain:</span>
-            <button type="button" @click="saveReupCookies()" :disabled="reup.isSavingCookies"
-              class="px-3 py-1 rounded-lg text-xs datta-btn-teal cursor-pointer">Lưu và sử dụng</button>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" @click="startBrowserCookieLogin('douyin')" :disabled="reup.isBrowserLoggingIn"
+                class="px-3 py-1 rounded-lg border border-sky-400/50 bg-sky-500/15 text-sky-300 font-semibold text-xs cursor-pointer disabled:opacity-50">
+                {{ reup.isBrowserLoggingIn && reup.browserLoginPlatform === 'douyin' ? 'Đang chờ đăng nhập Douyin...' : '🌐 Mở Chrome đăng nhập Douyin' }}
+              </button>
+              <button type="button" @click="saveReupCookies()" :disabled="reup.isSavingCookies"
+                class="px-3 py-1 rounded-lg text-xs datta-btn-teal cursor-pointer">Lưu và sử dụng</button>
+            </div>
           </div>
+          <p v-if="reup.browserLoginMessage" class="text-[11px] text-sky-300">{{ reup.browserLoginMessage }}</p>
           <textarea v-model="sharedReupCookiesText" @input="syncSharedCookieText()" rows="2"
             placeholder="Dán Cookie Douyin / Bilibili / TikTok / YouTube / Facebook..."
             class="w-full glass-input rounded-lg px-3 py-2 text-xs font-mono"></textarea>
@@ -6664,7 +6682,10 @@ HTML_TEMPLATE = """
             showCookieInput: false,
             isSavingCookies: false,
             isLoadingCookies: false,
-            cookieStatus: { has_cookies: false, cookie_count: 0, domains: [], source: null },
+            isBrowserLoggingIn: false,
+            browserLoginPlatform: '',
+            browserLoginMessage: '',
+            cookieStatus: { has_cookies: false, cookie_count: 0, domains: [], platforms: {}, source: null },
             crawlQuery: '',
             crawlLimit: 12,
             isCrawling: false,
@@ -9901,6 +9922,7 @@ HTML_TEMPLATE = """
                 has_cookies: Boolean(data.has_cookies),
                 cookie_count: Number(data.cookie_count || 0),
                 domains: Array.isArray(data.domains) ? data.domains : [],
+                platforms: (data.platforms && typeof data.platforms === 'object') ? data.platforms : {},
                 source: data.source || null
               };
               if (data.has_cookies && !this.reup.browserCookies) {
@@ -9925,7 +9947,7 @@ HTML_TEMPLATE = """
           return u.includes('douyin.com/user/') || u.includes('space.bilibili.com/');
         },
         async saveReupCookies() {
-          const raw = (this.reup.customCookiesText || '').trim();
+          const raw = (this.reup.customCookiesText || this.sharedReupCookiesText || '').trim();
           if (!raw) {
             this.notify('Vui lòng dán nội dung Cookie trước khi lưu.', 'error');
             return;
@@ -9946,7 +9968,9 @@ HTML_TEMPLATE = """
             if (data.success) {
               this.reup.browserCookies = 'manual';
               this.reup.customCookiesText = '';
+              this.sharedReupCookiesText = '';
               this.reup.crawlError = '';
+              await this.loadReupCookieStatus(false);
               this.notify('✅ Đã lưu cookie theo nền tảng và sẵn sàng sử dụng.', 'success');
             } else {
               this.notify(data.error || 'Không lưu được cookie.', 'error');
@@ -9955,6 +9979,49 @@ HTML_TEMPLATE = """
             this.notify('Lỗi lưu cookie: ' + e, 'error');
           } finally {
             this.reup.isSavingCookies = false;
+          }
+        },
+        async startBrowserCookieLogin(platform = 'douyin') {
+          if (this.reup.isBrowserLoggingIn) return;
+          this.reup.isBrowserLoggingIn = true;
+          this.reup.browserLoginPlatform = platform;
+          this.reup.browserLoginMessage = `Đang mở cửa sổ Chrome ${platform}... Hãy đăng nhập trong cửa sổ mới hiện ra, hệ thống sẽ tự lưu cookie khi hoàn tất.`;
+          try {
+            const res = await fetch('/api/reup/cookies/browser_login', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ platform, timeout_sec: 180 })
+            });
+            const startData = await res.json();
+            if (!startData.success) {
+              this.reup.browserLoginMessage = startData.error || 'Không mở được trình duyệt đăng nhập.';
+              this.notify(this.reup.browserLoginMessage, 'error');
+              this.reup.isBrowserLoggingIn = false;
+              return;
+            }
+            const deadline = Date.now() + 190000;
+            while (Date.now() < deadline) {
+              await new Promise(r => setTimeout(r, 1500));
+              const stRes = await fetch('/api/reup/cookies/browser_login');
+              const st = await stRes.json();
+              if (st.message) this.reup.browserLoginMessage = st.message;
+              if (st.status === 'completed') {
+                this.reup.browserCookies = 'manual';
+                this.reup.crawlError = '';
+                await this.loadReupCookieStatus(false);
+                this.notify(`✅ Đã lấy & lưu cookie ${platform} thành công!`, 'success');
+                break;
+              }
+              if (st.status === 'error') {
+                this.notify(st.message || `Không lấy được cookie ${platform}.`, 'error');
+                break;
+              }
+            }
+          } catch (e) {
+            this.reup.browserLoginMessage = 'Lỗi kết nối đăng nhập trình duyệt: ' + e;
+            this.notify(this.reup.browserLoginMessage, 'error');
+          } finally {
+            this.reup.isBrowserLoggingIn = false;
           }
         },
         async crawlReupLinks() {
@@ -10003,7 +10070,9 @@ HTML_TEMPLATE = """
             }
             if (pastedCookies) {
               this.reup.customCookiesText = '';
+              this.sharedReupCookiesText = '';
               this.reup.browserCookies = 'manual';
+              await this.loadReupCookieStatus(false);
             }
             this.reup.crawledItems = merged;
             if (merged.length) {
@@ -10244,7 +10313,8 @@ HTML_TEMPLATE = """
                 urls: lines,
                 auto_render: false,
                 custom_prompt: this.reup.customPrompt,
-                custom_cookies: this.reup.customCookiesText
+                browser_cookies: (this.reup.customCookiesText || '').trim() ? 'manual' : this.reup.browserCookies,
+                custom_cookies: (this.reup.customCookiesText || '').trim()
               })
             });
             const data = await res.json();
@@ -12328,6 +12398,71 @@ def api_reup_cookies():
         return jsonify({"success": True, **st})
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 400
+
+
+_browser_cookie_login_lock = threading.Lock()
+_browser_cookie_login_state = {
+    "status": "idle",
+    "platform": "",
+    "message": "",
+    "cookie_status": None,
+}
+
+
+@app.route("/api/reup/cookies/browser_login", methods=["GET", "POST"])
+def api_reup_cookies_browser_login():
+    """Mở cửa sổ Chrome riêng để người dùng đăng nhập Douyin/Bilibili và tự lưu cookie hợp lệ."""
+    if request.method == "GET":
+        with _browser_cookie_login_lock:
+            return jsonify({"success": True, **_browser_cookie_login_state})
+
+    body = request.get_json(silent=True) or {}
+    platform = str(body.get("platform") or "douyin").strip().lower()
+    if platform not in ("douyin", "bilibili"):
+        return jsonify({"success": False, "error": "Chỉ hỗ trợ đăng nhập qua trình duyệt cho Douyin hoặc Bilibili."}), 400
+    timeout_sec = max(15.0, min(300.0, float(body.get("timeout_sec") or 180.0)))
+
+    with _browser_cookie_login_lock:
+        if _browser_cookie_login_state.get("status") == "running":
+            return jsonify({
+                "success": False,
+                "error": f"Đang có cửa sổ đăng nhập {_browser_cookie_login_state.get('platform')} đang mở.",
+            }), 409
+        _browser_cookie_login_state.update({
+            "status": "running",
+            "platform": platform,
+            "message": f"Đang mở cửa sổ Chrome {platform}. Vui lòng đăng nhập/xác minh trong cửa sổ mới...",
+            "cookie_status": None,
+        })
+
+    def _login_worker():
+        reup_mod = load_mod("reup_pipeline", "reup_pipeline.py")
+        try:
+            saved = reup_mod.capture_and_save_platform_cookies(platform=platform, timeout_sec=timeout_sec)
+            cnt = int(saved.get("cookie_count") or 0)
+            msg = (
+                f"Đã lưu {cnt} cookie {platform} (đã đăng nhập)."
+                if saved.get("has_login_cookie")
+                else f"Đã lưu {cnt} cookie phiên {platform}."
+            )
+            with _browser_cookie_login_lock:
+                _browser_cookie_login_state.update({
+                    "status": "completed",
+                    "platform": platform,
+                    "message": msg,
+                    "cookie_status": saved,
+                })
+        except Exception as exc:
+            with _browser_cookie_login_lock:
+                _browser_cookie_login_state.update({
+                    "status": "error",
+                    "platform": platform,
+                    "message": str(exc),
+                    "cookie_status": None,
+                })
+
+    threading.Thread(target=_login_worker, daemon=True).start()
+    return jsonify({"success": True, "status": "running", "platform": platform})
 
 
 @app.route("/api/reup/crawl", methods=["POST"])

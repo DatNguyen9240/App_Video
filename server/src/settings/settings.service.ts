@@ -184,6 +184,9 @@ export class SettingsService {
     }
 
     const cleanLabel = dto.label?.trim() || existing?.label || null;
+    if (!existing) {
+      await this.prisma.ensureUserExists?.(userId);
+    }
     const saved = existing
       ? await this.prisma.platformAppConfig.update({
         where: { id: existing.id },

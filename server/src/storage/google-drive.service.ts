@@ -178,6 +178,7 @@ export class GoogleDriveService {
       ? new Date(tokens.expiry_date)
       : new Date(Date.now() + 55 * 60 * 1000);
 
+    await this.prisma.ensureUserExists?.(record.userId);
     const saved = await this.prisma.googleDriveCredential.upsert({
       where: { userId: record.userId },
       create: {
@@ -230,6 +231,7 @@ export class GoogleDriveService {
   async setTargetFolder(userId: string, folderIdOrUrl: string, folderName?: string) {
     const folderId = GoogleDriveService.extractFolderId(folderIdOrUrl);
     const cleanName = folderName?.trim() || undefined;
+    await this.prisma.ensureUserExists?.(userId);
     await this.prisma.googleDriveCredential.upsert({
       where: { userId },
       create: {

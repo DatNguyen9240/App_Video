@@ -24,6 +24,7 @@ export class ContentService {
 
   async createContent(dto: CreateContentDto, userId: string) {
     const { mediaIds, publishImmediately, scheduledAt, targetPlatforms, targetAccountIds, ...rest } = dto;
+    await this.prisma.ensureUserExists?.(userId);
 
     const content = await this.prisma.content.create({
       data: {
