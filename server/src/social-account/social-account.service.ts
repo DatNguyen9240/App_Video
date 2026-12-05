@@ -25,7 +25,7 @@ export class SocialAccountService {
     private readonly encryptionService: EncryptionService,
     private readonly configService: ConfigService,
     @Optional() private readonly settingsService?: SettingsService,
-  ) {}
+  ) { }
 
   private async resolveAppCredentials(userId: string, platform: Platform) {
     if (this.settingsService) {

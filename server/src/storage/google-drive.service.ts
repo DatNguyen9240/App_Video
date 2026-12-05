@@ -26,7 +26,7 @@ export class GoogleDriveService {
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
     private readonly encryptionService: EncryptionService,
-  ) {}
+  ) { }
 
   static isGdriveStorageKey(storageKey: string): boolean {
     return typeof storageKey === 'string' && storageKey.startsWith('gdrive:');
@@ -331,10 +331,10 @@ export class GoogleDriveService {
     const creds = effectiveUserId
       ? await this.resolveGoogleOAuthApp(effectiveUserId)
       : {
-          clientId: this.configService.get<string>('GOOGLE_CLIENT_ID', '').trim(),
-          clientSecret: this.configService.get<string>('GOOGLE_CLIENT_SECRET', '').trim(),
-          redirectUri: '',
-        };
+        clientId: this.configService.get<string>('GOOGLE_CLIENT_ID', '').trim(),
+        clientSecret: this.configService.get<string>('GOOGLE_CLIENT_SECRET', '').trim(),
+        redirectUri: '',
+      };
 
     const oauth2Client = new google.auth.OAuth2(creds.clientId, creds.clientSecret);
     oauth2Client.setCredentials({ refresh_token: refreshToken });

@@ -33,7 +33,7 @@ export class SettingsService {
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
     private readonly encryptionService: EncryptionService,
-  ) {}
+  ) { }
 
   private getEnvDefaults(platform: Platform): {
     appId?: string;
@@ -186,26 +186,26 @@ export class SettingsService {
     const cleanLabel = dto.label?.trim() || existing?.label || null;
     const saved = existing
       ? await this.prisma.platformAppConfig.update({
-          where: { id: existing.id },
-          data: {
-            label: cleanLabel,
-            appId: cleanAppId,
-            appSecretEncrypted,
-            redirectUri: dto.redirectUri?.trim() || null,
-            isActive: shouldActivate,
-          },
-        })
+        where: { id: existing.id },
+        data: {
+          label: cleanLabel,
+          appId: cleanAppId,
+          appSecretEncrypted,
+          redirectUri: dto.redirectUri?.trim() || null,
+          isActive: shouldActivate,
+        },
+      })
       : await this.prisma.platformAppConfig.create({
-          data: {
-            userId,
-            platform,
-            label: cleanLabel,
-            appId: cleanAppId,
-            appSecretEncrypted,
-            redirectUri: dto.redirectUri?.trim() || null,
-            isActive: shouldActivate,
-          },
-        });
+        data: {
+          userId,
+          platform,
+          label: cleanLabel,
+          appId: cleanAppId,
+          appSecretEncrypted,
+          redirectUri: dto.redirectUri?.trim() || null,
+          isActive: shouldActivate,
+        },
+      });
 
     return {
       id: saved.id,

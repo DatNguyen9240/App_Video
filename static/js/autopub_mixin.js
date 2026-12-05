@@ -28,7 +28,7 @@
       if (cfg) {
         return (saved || cfg.apiUrl || 'http://127.0.0.1:3000/api').replace(/\/+$/, '');
       }
-    } catch (e) {}
+    } catch (e) { }
     const cfg = getStandaloneConfig();
     return ((cfg && cfg.apiUrl) || 'http://127.0.0.1:3000/api').replace(/\/+$/, '');
   }
@@ -317,7 +317,7 @@
             }
             this.loadAutopubAll();
           }
-        } catch (e) {}
+        } catch (e) { }
       },
 
       async openAutopub(subtab = 'overview', prefillItem = null) {
@@ -551,7 +551,7 @@
           if (this.autopub.token && !d.has_token) {
             await this.apSaveLocalDrivePrefs();
           }
-        } catch (e) {}
+        } catch (e) { }
       },
 
       async apSaveLocalDrivePrefs() {
@@ -566,7 +566,7 @@
               token: this.autopub.token || ''
             })
           });
-        } catch (e) {}
+        } catch (e) { }
       },
 
       // --- Accounts ---
