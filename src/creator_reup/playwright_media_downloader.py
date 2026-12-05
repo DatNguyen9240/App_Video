@@ -216,6 +216,66 @@ def _extract_douyin_cdn_urls(aweme: Dict[str, Any]) -> List[str]:
     return _dedupe_urls(direct_cdn + redirect_urls)
 
 
+def _is_real_douyin_stream_url(url: str) -> bool:
+    """Filter out Douyin player probe/placeholder assets like uuu_265.mp4."""
+    u = str(url or "").strip()
+    low = u.lower()
+    if not low.startswith(("http://", "https://")) or low.startswith("blob:"):
+        return False
+    # Ignore Douyin H.265/codec capability test videos and static web assets
+    if "uuu_265.mp4" in low or "douyinstatic.com/obj/douyin-pc-web" in low:
+        return False
+    return any(
+        marker in low
+        for marker in (
+            "__vid=",
+            "douyinvod.com",
+            "zjcdn.com",
+            "bytecdn",
+            "tos-cn-ve",
+            "aweme/v1/play",
+            "mime_type=video_mp4",
+        )
+    )
+
+
+def _extract_douyin_dom_streams(page: Any, target_vid: str = "") -> Tuple[List[str], str]:
+    """Extract watermark-free Douyin CDN URLs directly from DOM <video>/<source> tags when SSR skips XHR."""
+    raw_urls: List[str] = []
+    title = ""
+    try:
+        dom_urls = page.evaluate(
+            """() => {
+                const els = Array.from(document.querySelectorAll('video, video source'));
+                const out = [];
+                for (const el of els) {
+                    const u = el.currentSrc || el.src || (el.getAttribute && el.getAttribute('src')) || '';
+                    if (u && /^https?:\\/\\//i.test(u) && !u.startsWith('blob:')) {
+                        out.push(u);
+                    }
+                }
+                return out;
+            }"""
+        )
+        if isinstance(dom_urls, list):
+            raw_urls.extend(str(u) for u in dom_urls if _is_real_douyin_stream_url(u))
+    except Exception:
+        pass
+    try:
+        title = str(page.title() or "").strip()
+    except Exception:
+        title = ""
+
+    clean_urls = [str(u).replace("playwm", "play").strip() for u in raw_urls if u]
+    if target_vid:
+        vid_matched = [u for u in clean_urls if target_vid in u]
+        if vid_matched:
+            clean_urls = vid_matched
+    direct_cdn = [u for u in clean_urls if "douyin.com/aweme/v1/play" not in u]
+    redirect_urls = [u for u in clean_urls if "douyin.com/aweme/v1/play" in u]
+    return _dedupe_urls(direct_cdn + redirect_urls), title
+
+
 def _stream_download_file(
     url_candidates: List[str],
     dest_path: Path,
@@ -473,6 +533,8 @@ def download_douyin_with_playwright(
 ) -> Dict[str, Any]:
     """Download watermark-free Douyin video via Playwright detail API intercept + CDN download."""
     clean_url = resolve_short_url(url)
+    m_vid = re.search(r"/video/(\d+)", clean_url)
+    target_vid = m_vid.group(1) if m_vid else ""
     work_path = Path(work_dir)
     work_path.mkdir(parents=True, exist_ok=True)
     dest_path = work_path / "source.mp4"
@@ -484,6 +546,8 @@ def download_douyin_with_playwright(
     )
 
     aweme_detail: Optional[Dict[str, Any]] = None
+    dom_cdn_urls: List[str] = []
+    dom_title: str = ""
     ctx_cookies: List[Dict[str, Any]] = []
 
     with PlaywrightSessionManager(
@@ -510,15 +574,24 @@ def download_douyin_with_playwright(
         page.on("response", _on_response)
         page.goto(clean_url, wait_until="domcontentloaded", timeout=int(timeout_sec * 1000))
 
-        first_phase = time.monotonic() + min(15.0, float(timeout_sec) * 0.45)
+        first_phase = time.monotonic() + min(12.0, float(timeout_sec) * 0.45)
         while time.monotonic() < first_phase and aweme_detail is None:
+            dom_cdn_urls, dom_title = _extract_douyin_dom_streams(page, target_vid=target_vid)
+            if dom_cdn_urls:
+                break
             page.wait_for_timeout(1200)
 
-        if aweme_detail is None and hasattr(page, "reload"):
+        if aweme_detail is None and not dom_cdn_urls:
+            dom_cdn_urls, dom_title = _extract_douyin_dom_streams(page, target_vid=target_vid)
+
+        if aweme_detail is None and not dom_cdn_urls and hasattr(page, "reload"):
             try:
                 page.reload(wait_until="domcontentloaded", timeout=int(timeout_sec * 1000))
-                second_phase = time.monotonic() + min(18.0, float(timeout_sec) * 0.5)
+                second_phase = time.monotonic() + min(15.0, float(timeout_sec) * 0.5)
                 while time.monotonic() < second_phase and aweme_detail is None:
+                    dom_cdn_urls, dom_title = _extract_douyin_dom_streams(page, target_vid=target_vid)
+                    if dom_cdn_urls:
+                        break
                     page.wait_for_timeout(1200)
             except Exception:
                 pass
@@ -528,12 +601,12 @@ def download_douyin_with_playwright(
         except Exception:
             ctx_cookies = list(cookies)
 
-    if not aweme_detail:
+    cdn_urls = _extract_douyin_cdn_urls(aweme_detail) if aweme_detail else dom_cdn_urls
+    if not aweme_detail and not cdn_urls:
         raise RuntimeError(
             "Không lấy được dữ liệu video Douyin từ Playwright Chrome (có thể cookie hết hạn hoặc bị chặn xác minh)."
         )
 
-    cdn_urls = _extract_douyin_cdn_urls(aweme_detail)
     if not cdn_urls:
         raise RuntimeError("Không tìm thấy CDN URL phát video trong aweme_detail của Douyin.")
 
@@ -552,11 +625,13 @@ def download_douyin_with_playwright(
     )
 
     media_info = validate_downloaded_media(str(dest_path), ffmpeg_exe=ffmpeg_exe)
-    dur_raw = (aweme_detail.get("video") or {}).get("duration") or aweme_detail.get("duration") or 0
+    dur_raw = ((aweme_detail or {}).get("video") or {}).get("duration") or (aweme_detail or {}).get("duration") or 0
     dur_fallback = (float(dur_raw) / 1000.0) if float(dur_raw) > 1000 else float(dur_raw)
+    raw_title = (aweme_detail or {}).get("desc") or dom_title or "Video Douyin"
+    clean_title = re.sub(r"\s*-\s*抖音\s*$", "", str(raw_title)).strip() or "Video Douyin"
     return {
         "video_path": str(dest_path),
-        "title": str(aweme_detail.get("desc") or "Video Douyin").strip(),
+        "title": clean_title,
         "duration": media_info["duration"] or dur_fallback,
         "width": media_info["width"],
         "height": media_info["height"],

@@ -19,3 +19,4 @@ customtkinter>=6.0.0
 
 # Tải & Crawl video đa nền tảng cho chế độ Reup
 yt-dlp>=2024.0.0
+playwright>=1.40.0

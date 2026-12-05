@@ -282,3 +282,36 @@ def test_cookie_secret_not_leaked_in_playwright_error(tmp_path):
             playwright_factory=_make_fake_playwright_factory(evaluate_value=None),
         )
     assert secret not in str(exc_info.value)
+
+
+def test_douyin_dom_stream_filters_probe_and_downloads_ssr_video(tmp_path, monkeypatch):
+    assert pmd._is_real_douyin_stream_url("https://lf-douyin-pc-web.douyinstatic.com/obj/douyin-pc-web/uuu_265.mp4") is False
+    assert pmd._is_real_douyin_stream_url("https://v5-dy-ov-experiment.zjcdn.com/abc/video/tos/cn/tos-cn-ve-15/xyz/?__vid=7713045223508610338") is True
+
+    fake_factory = _make_fake_playwright_factory(
+        evaluate_value=[
+            "https://lf-douyin-pc-web.douyinstatic.com/obj/douyin-pc-web/uuu_265.mp4",
+            "https://www.douyin.com/aweme/v1/play/?video_id=123&__vid=7713045223508610338",
+            "https://v5-dy-ov-experiment.zjcdn.com/abc/video/tos/cn/tos-cn-ve-15/xyz/?__vid=7713045223508610338",
+        ],
+        title="Test Douyin Video - 抖音",
+    )
+
+    seen_urls = []
+
+    def fake_http_get(url, headers=None, cookies=None, stream=True, timeout=60):
+        seen_urls.append(url)
+        return _FakeResponse(b"mp4data" * 10000)
+
+    monkeypatch.setattr(pmd.shutil, "which", lambda name: None)
+    monkeypatch.setattr(pmd, "_resolve_ffprobe_exe", lambda ff=None: "nonexistent_ffprobe")
+
+    res = pmd.download_douyin_with_playwright(
+        "https://www.douyin.com/video/7713045223508610338",
+        str(tmp_path / "dy_dom"),
+        playwright_factory=fake_factory,
+        http_get=fake_http_get,
+    )
+    assert seen_urls[0].startswith("https://v5-dy-ov-experiment.zjcdn.com/")
+    assert res["title"] == "Test Douyin Video"
+    assert Path(res["video_path"]).exists()
