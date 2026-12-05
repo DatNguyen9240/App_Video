@@ -327,6 +327,7 @@ class TestSupabaseRouting(_EnvIsolationMixin, unittest.TestCase):
             self.assertEqual(st["PLATFORM"], "youtube")
             self.assertEqual(st["BGM_VOLUME"], "55")
             self.assertTrue(len(self.fake.tables.get("studio_settings", [])) >= 2)
+            self.assertFalse(Path(self.tmp_db).exists())
 
     def test_reup_settings_routes_to_supabase_when_default_path(self):
         with patch.object(reup_settings, "DEFAULT_REUP_SETTINGS_PATH", self.tmp_reup_settings), patch.object(

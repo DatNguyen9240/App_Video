@@ -201,17 +201,19 @@ def _local_add_gemini_key(api_key: str, label: str = "", db_path: str = None) ->
 
 
 def add_gemini_key(api_key: str, label: str = "", db_path: str = None) -> Dict:
-    res = _local_add_gemini_key(api_key, label=label, db_path=db_path)
+    clean_key = (api_key or "").strip()
+    if not clean_key:
+        raise ValueError("GEMINI_API_KEY không được rỗng.")
+    clean_label = (label or "").strip() or f"Gemini Key ({mask_key(clean_key)})"
     if db_path is None:
         client, ws = _sb_client()
         if client is not None:
             try:
-                clean_key = (api_key or "").strip()
                 saved = client.upsert(
                     "studio_gemini_keys",
                     [{
                         "workspace": ws,
-                        "label": res["label"],
+                        "label": clean_label,
                         "api_key": clean_key,
                         "is_active": True,
                         "error_count": 0,
@@ -227,12 +229,12 @@ def add_gemini_key(api_key: str, label: str = "", db_path: str = None) -> Dict:
                         "masked_key": mask_key(row["api_key"]),
                         "is_active": bool(row["is_active"]),
                         "error_count": int(row.get("error_count") or 0),
-                        "created_at": row.get("created_at") or res["created_at"],
+                        "created_at": row.get("created_at") or datetime.datetime.now().isoformat(timespec="seconds"),
                         "source": "SUPABASE",
                     }
             except Exception:
                 pass
-    return res
+    return _local_add_gemini_key(api_key, label=label, db_path=db_path)
 
 
 def toggle_gemini_key(key_id: int, is_active: bool, db_path: str = None) -> bool:
@@ -269,11 +271,6 @@ def delete_gemini_key(key_id: int, db_path: str = None) -> bool:
             try:
                 rows = client.delete("studio_gemini_keys", {"workspace": f"eq.{ws}", "id": f"eq.{int(key_id)}"})
                 if rows:
-                    api_key = rows[0].get("api_key")
-                    if api_key:
-                        with _get_conn(db_path) as conn:
-                            conn.execute("DELETE FROM gemini_keys WHERE api_key = ?", (api_key,))
-                            conn.commit()
                     return True
             except Exception:
                 pass
@@ -289,6 +286,7 @@ def get_active_gemini_keys(db_path: str = None) -> List[str]:
     Nếu DB chưa có key active nào, tự động fallback về GEMINI_API_KEY trong `.env`.
     """
     keys: List[str] = []
+    sb_ok = False
     if db_path is None:
         client, ws = _sb_client()
         if client is not None:
@@ -303,10 +301,11 @@ def get_active_gemini_keys(db_path: str = None) -> List[str]:
                     },
                 )
                 keys = [r["api_key"] for r in rows if r.get("api_key")]
+                sb_ok = True
             except Exception:
                 keys = []
 
-    if not keys:
+    if not sb_ok:
         with _get_conn(db_path) as conn:
             rows = conn.execute(
                 "SELECT api_key FROM gemini_keys WHERE is_active = 1 ORDER BY error_count ASC, id ASC"
@@ -333,6 +332,7 @@ def report_key_success(api_key: str, db_path: str = None) -> None:
                     {"workspace": f"eq.{ws}", "api_key": f"eq.{api_key}"},
                     {"error_count": 0, "last_error": "", "last_used_at": now},
                 )
+                return
             except Exception:
                 pass
     with _get_conn(db_path) as conn:
@@ -362,6 +362,7 @@ def report_key_error(api_key: str, err_msg: str = "", db_path: str = None) -> No
                         {"workspace": f"eq.{ws}", "id": f"eq.{rows[0]['id']}"},
                         {"error_count": cur_err, "last_error": (err_msg or "")[:200], "last_used_at": now},
                     )
+                return
             except Exception:
                 pass
     with _get_conn(db_path) as conn:
@@ -416,7 +417,6 @@ def _local_save_studio_settings(settings_dict: Dict[str, str], db_path: str = No
 
 
 def save_studio_settings(settings_dict: Dict[str, str], db_path: str = None) -> Dict[str, str]:
-    _local_save_studio_settings(settings_dict, db_path=db_path)
     if db_path is None:
         client, ws = _sb_client()
         if client is not None:
@@ -428,8 +428,10 @@ def save_studio_settings(settings_dict: Dict[str, str], db_path: str = None) -> 
                 ]
                 if rows:
                     client.upsert("studio_settings", rows, on_conflict="workspace,key", returning="minimal")
+                return get_studio_settings(db_path)
             except Exception:
                 pass
+    _local_save_studio_settings(settings_dict, db_path=db_path)
     return get_studio_settings(db_path)
 
 
@@ -439,6 +441,7 @@ def reset_studio_settings(db_path: str = None) -> Dict[str, str]:
         if client is not None:
             try:
                 client.delete("studio_settings", {"workspace": f"eq.{ws}"})
+                return get_studio_settings(db_path)
             except Exception:
                 pass
     with _get_conn(db_path) as conn:
@@ -559,17 +562,19 @@ def _local_add_proxy(proxy_url: str, label: str = "", db_path: str = None) -> Di
 
 
 def add_proxy(proxy_url: str, label: str = "", db_path: str = None) -> Dict:
-    res = _local_add_proxy(proxy_url, label=label, db_path=db_path)
+    norm = normalize_proxy_url(proxy_url)
+    if not norm:
+        raise ValueError("Proxy URL không được rỗng.")
+    clean_label = (label or "").strip() or f"Proxy ({mask_proxy(norm)})"
     if db_path is None:
         client, ws = _sb_client()
         if client is not None:
             try:
-                norm = normalize_proxy_url(proxy_url)
                 saved = client.upsert(
                     "studio_proxies",
                     [{
                         "workspace": ws,
-                        "label": res["label"],
+                        "label": clean_label,
                         "proxy_url": norm,
                         "is_active": True,
                         "error_count": 0,
@@ -585,12 +590,12 @@ def add_proxy(proxy_url: str, label: str = "", db_path: str = None) -> Dict:
                         "masked_proxy": mask_proxy(row["proxy_url"]),
                         "is_active": bool(row["is_active"]),
                         "error_count": int(row.get("error_count") or 0),
-                        "created_at": row.get("created_at") or res["created_at"],
+                        "created_at": row.get("created_at") or datetime.datetime.now().isoformat(timespec="seconds"),
                         "source": "SUPABASE",
                     }
             except Exception:
                 pass
-    return res
+    return _local_add_proxy(proxy_url, label=label, db_path=db_path)
 
 
 def toggle_proxy(proxy_id: int, is_active: bool, db_path: str = None) -> bool:
@@ -627,11 +632,6 @@ def delete_proxy(proxy_id: int, db_path: str = None) -> bool:
             try:
                 rows = client.delete("studio_proxies", {"workspace": f"eq.{ws}", "id": f"eq.{int(proxy_id)}"})
                 if rows:
-                    purl = rows[0].get("proxy_url")
-                    if purl:
-                        with _get_conn(db_path) as conn:
-                            conn.execute("DELETE FROM proxies WHERE proxy_url = ?", (purl,))
-                            conn.commit()
                     return True
             except Exception:
                 pass
@@ -644,6 +644,7 @@ def delete_proxy(proxy_id: int, db_path: str = None) -> bool:
 def get_active_proxies(db_path: str = None) -> List[str]:
     """Trả về danh sách proxy đang bật từ DB (ưu tiên ít lỗi), fallback sang biến môi trường / .env."""
     proxies: List[str] = []
+    sb_ok = False
     if db_path is None:
         client, ws = _sb_client()
         if client is not None:
@@ -658,10 +659,11 @@ def get_active_proxies(db_path: str = None) -> List[str]:
                     },
                 )
                 proxies = [r["proxy_url"] for r in rows if r.get("proxy_url")]
+                sb_ok = True
             except Exception:
                 proxies = []
 
-    if not proxies:
+    if not sb_ok:
         with _get_conn(db_path) as conn:
             rows = conn.execute(
                 "SELECT proxy_url FROM proxies WHERE is_active = 1 ORDER BY error_count ASC, id ASC"
@@ -693,6 +695,7 @@ def report_proxy_success(proxy_url: str, db_path: str = None) -> None:
                     {"workspace": f"eq.{ws}", "proxy_url": f"eq.{proxy_url}"},
                     {"error_count": 0, "last_error": "", "last_used_at": now},
                 )
+                return
             except Exception:
                 pass
     with _get_conn(db_path) as conn:
@@ -722,6 +725,7 @@ def report_proxy_error(proxy_url: str, err_msg: str = "", db_path: str = None) -
                         {"workspace": f"eq.{ws}", "id": f"eq.{rows[0]['id']}"},
                         {"error_count": cur_err, "last_error": (err_msg or "")[:200], "last_used_at": now},
                     )
+                return
             except Exception:
                 pass
     with _get_conn(db_path) as conn:
