@@ -194,6 +194,24 @@ class TestSupabaseConfig(_EnvIsolationMixin, unittest.TestCase):
             disabled = supabase_store.get_supabase_config()
             self.assertEqual(disabled, {"url": "", "key": "", "workspace": "default"})
 
+    def test_url_normalization_and_secret_key_headers(self):
+        c_secret = supabase_store.SupabaseRestClient(
+            "https://demo-proj.supabase.co/rest/v1/",
+            "sb_secret_abc123",
+        )
+        self.assertEqual(c_secret.url, "https://demo-proj.supabase.co")
+        hdrs_secret = c_secret._headers()
+        self.assertEqual(hdrs_secret["apikey"], "sb_secret_abc123")
+        self.assertNotIn("Authorization", hdrs_secret)
+
+        c_jwt = supabase_store.SupabaseRestClient(
+            "https://demo-proj.supabase.co",
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.test",
+        )
+        hdrs_jwt = c_jwt._headers()
+        self.assertEqual(hdrs_jwt["apikey"], "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.test")
+        self.assertEqual(hdrs_jwt["Authorization"], "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.test")
+
 
 class TestSupabaseRouting(_EnvIsolationMixin, unittest.TestCase):
     def setUp(self):

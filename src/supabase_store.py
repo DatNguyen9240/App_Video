@@ -56,12 +56,21 @@ def _read_env_file(env_path: Path = ENV_PATH) -> Dict[str, str]:
     return out
 
 
+def _normalize_supabase_url(url: str) -> str:
+    clean = (url or "").strip().rstrip("/")
+    for suffix in ("/rest/v1", "/auth/v1", "/storage/v1"):
+        if clean.lower().endswith(suffix):
+            clean = clean[: -len(suffix)].rstrip("/")
+            break
+    return clean
+
+
 def get_supabase_config() -> Dict[str, str]:
     if os.environ.get("APP_VIDEO_DISABLE_SUPABASE", "").strip() == "1":
         return {"url": "", "key": "", "workspace": "default"}
 
     file_env = _read_env_file()
-    url = (os.environ.get("SUPABASE_URL") or file_env.get("SUPABASE_URL") or "").strip().rstrip("/")
+    url = _normalize_supabase_url(os.environ.get("SUPABASE_URL") or file_env.get("SUPABASE_URL") or "")
     key = (
         os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
         or file_env.get("SUPABASE_SERVICE_ROLE_KEY")
@@ -95,7 +104,7 @@ def mask_secret(val: str) -> str:
 
 def save_supabase_config(url: str, service_key: str = "", workspace: str = "default") -> Dict[str, Any]:
     """Persist SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_WORKSPACE into `.env` safely."""
-    clean_url = (url or "").strip().rstrip("/")
+    clean_url = _normalize_supabase_url(url)
     if clean_url and not clean_url.startswith(("http://", "https://")):
         raise ValueError("SUPABASE_URL phải bắt đầu bằng https://")
     clean_ws = (workspace or "").strip() or "default"
@@ -156,16 +165,19 @@ class SupabaseRestClient:
     """Lightweight PostgREST wrapper for Supabase tables."""
 
     def __init__(self, url: str, key: str, timeout: float = 8.0) -> None:
-        self.url = url.rstrip("/")
-        self.key = key
+        self.url = _normalize_supabase_url(url)
+        self.key = (key or "").strip()
         self.timeout = timeout
 
     def _headers(self, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
         hdrs = {
             "apikey": self.key,
-            "Authorization": f"Bearer {self.key}",
             "Content-Type": "application/json",
         }
+        # New Supabase opaque keys (`sb_secret_...`, `sb_publishable_...`) are NOT JWTs;
+        # sending them in `Authorization: Bearer` triggers JWT verification errors on PostgREST.
+        if self.key and not self.key.startswith(("sb_secret_", "sb_publishable_")):
+            hdrs["Authorization"] = f"Bearer {self.key}"
         if extra:
             hdrs.update(extra)
         return hdrs
