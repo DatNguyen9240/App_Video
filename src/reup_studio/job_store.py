@@ -58,6 +58,61 @@ def _detect_platform(url: str) -> str:
     return "Web"
 
 
+def _sb_mirror_job(job: Dict[str, Any], work_root: Optional[str | Path]) -> None:
+    if work_root is not None or os.environ.get("REUP_STUDIO_WORK_DIR", "").strip():
+        return
+    try:
+        import supabase_store
+        if not supabase_store.is_configured():
+            return
+        client = supabase_store.get_client()
+        if client is None:
+            return
+        ws = supabase_store.get_workspace()
+        client.upsert(
+            "studio_reup_jobs",
+            [{
+                "job_id": str(job.get("job_id") or ""),
+                "workspace": ws,
+                "source_url": str(job.get("source_url") or ""),
+                "platform": str(job.get("platform") or ""),
+                "title": str(job.get("title") or ""),
+                "status": str(job.get("status") or "queued"),
+                "step": str(job.get("step") or "queued"),
+                "progress": int(job.get("progress") or 0),
+                "message": str(job.get("message") or ""),
+                "output_filename": str(job.get("output_filename") or ""),
+                "video_path": str(job.get("video_path") or ""),
+                "caption": str(job.get("caption") or ""),
+                "duration_sec": float(job.get("duration_sec") or 0.0),
+                "segments": job.get("segments") or [],
+                "settings_snapshot": job.get("settings_snapshot") or {},
+                "error": str(job.get("error") or ""),
+                "updated_at": str(job.get("updated_at") or _utc_now()),
+            }],
+            on_conflict="job_id",
+            returning="minimal",
+        )
+    except Exception:
+        pass
+
+
+def _sb_delete_job(job_id: str, work_root: Optional[str | Path]) -> None:
+    if work_root is not None or os.environ.get("REUP_STUDIO_WORK_DIR", "").strip():
+        return
+    try:
+        import supabase_store
+        if not supabase_store.is_configured():
+            return
+        client = supabase_store.get_client()
+        if client is None:
+            return
+        ws = supabase_store.get_workspace()
+        client.delete("studio_reup_jobs", {"workspace": f"eq.{ws}", "job_id": f"eq.{job_id}"})
+    except Exception:
+        pass
+
+
 def create_job(
     source_url: str,
     *,
@@ -106,6 +161,7 @@ def create_job(
     }
     with _store_lock:
         _atomic_write_json(job_dir / "job.json", job)
+    _sb_mirror_job(job, work_root)
     return job
 
 
@@ -139,7 +195,8 @@ def update_job(
         job.update(updates or {})
         job["updated_at"] = _utc_now()
         _atomic_write_json(path, job)
-        return job
+    _sb_mirror_job(job, work_root)
+    return job
 
 
 def append_log(
@@ -168,7 +225,8 @@ def append_log(
             job["progress"] = int(progress)
         job["updated_at"] = _utc_now()
         _atomic_write_json(path, job)
-        return job
+    _sb_mirror_job(job, work_root)
+    return job
 
 
 def update_segments(
@@ -251,4 +309,5 @@ def delete_job(job_id: str, *, work_root: Optional[str | Path] = None) -> bool:
         if not job_dir.exists():
             return False
         shutil.rmtree(job_dir, ignore_errors=True)
-        return True
+    _sb_delete_job(job_id, work_root)
+    return True

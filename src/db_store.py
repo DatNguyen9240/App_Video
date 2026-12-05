@@ -105,7 +105,17 @@ def mask_key(api_key: str) -> str:
     return f"{api_key[:6]}...{api_key[-4:]}"
 
 
-def list_gemini_keys(db_path: str = None) -> List[Dict]:
+def _sb_client():
+    try:
+        import supabase_store
+        if supabase_store.is_configured():
+            return supabase_store.get_client(), supabase_store.get_workspace()
+    except Exception:
+        pass
+    return None, "default"
+
+
+def _local_list_gemini_keys(db_path: str = None) -> List[Dict]:
     with _get_conn(db_path) as conn:
         rows = conn.execute(
             "SELECT id, label, api_key, is_active, error_count, last_error, last_used_at, created_at "
@@ -127,7 +137,35 @@ def list_gemini_keys(db_path: str = None) -> List[Dict]:
         ]
 
 
-def add_gemini_key(api_key: str, label: str = "", db_path: str = None) -> Dict:
+def list_gemini_keys(db_path: str = None) -> List[Dict]:
+    if db_path is None:
+        client, ws = _sb_client()
+        if client is not None:
+            try:
+                rows = client.select(
+                    "studio_gemini_keys",
+                    {"workspace": f"eq.{ws}", "order": "error_count.asc,id.asc"},
+                )
+                return [
+                    {
+                        "id": r["id"],
+                        "label": r.get("label") or f"Key #{r['id']}",
+                        "masked_key": mask_key(r.get("api_key", "")),
+                        "is_active": bool(r.get("is_active", True)),
+                        "error_count": int(r.get("error_count") or 0),
+                        "last_error": r.get("last_error") or "",
+                        "last_used_at": r.get("last_used_at") or "",
+                        "created_at": r.get("created_at") or "",
+                        "source": "SUPABASE",
+                    }
+                    for r in rows
+                ]
+            except Exception:
+                pass
+    return _local_list_gemini_keys(db_path)
+
+
+def _local_add_gemini_key(api_key: str, label: str = "", db_path: str = None) -> Dict:
     clean_key = (api_key or "").strip()
     if not clean_key:
         raise ValueError("GEMINI_API_KEY không được rỗng.")
@@ -162,7 +200,59 @@ def add_gemini_key(api_key: str, label: str = "", db_path: str = None) -> Dict:
         }
 
 
+def add_gemini_key(api_key: str, label: str = "", db_path: str = None) -> Dict:
+    res = _local_add_gemini_key(api_key, label=label, db_path=db_path)
+    if db_path is None:
+        client, ws = _sb_client()
+        if client is not None:
+            try:
+                clean_key = (api_key or "").strip()
+                saved = client.upsert(
+                    "studio_gemini_keys",
+                    [{
+                        "workspace": ws,
+                        "label": res["label"],
+                        "api_key": clean_key,
+                        "is_active": True,
+                        "error_count": 0,
+                        "last_error": "",
+                    }],
+                    on_conflict="workspace,api_key",
+                )
+                if saved:
+                    row = saved[0]
+                    return {
+                        "id": row["id"],
+                        "label": row["label"],
+                        "masked_key": mask_key(row["api_key"]),
+                        "is_active": bool(row["is_active"]),
+                        "error_count": int(row.get("error_count") or 0),
+                        "created_at": row.get("created_at") or res["created_at"],
+                        "source": "SUPABASE",
+                    }
+            except Exception:
+                pass
+    return res
+
+
 def toggle_gemini_key(key_id: int, is_active: bool, db_path: str = None) -> bool:
+    if db_path is None:
+        client, ws = _sb_client()
+        if client is not None:
+            try:
+                payload: Dict[str, object] = {"is_active": bool(is_active)}
+                if is_active:
+                    payload["error_count"] = 0
+                    payload["last_error"] = ""
+                rows = client.patch(
+                    "studio_gemini_keys",
+                    {"workspace": f"eq.{ws}", "id": f"eq.{int(key_id)}"},
+                    payload,
+                )
+                if rows:
+                    return True
+            except Exception:
+                pass
     with _get_conn(db_path) as conn:
         cur = conn.execute(
             "UPDATE gemini_keys SET is_active = ?, error_count = CASE WHEN ? = 1 THEN 0 ELSE error_count END WHERE id = ?",
@@ -173,6 +263,20 @@ def toggle_gemini_key(key_id: int, is_active: bool, db_path: str = None) -> bool
 
 
 def delete_gemini_key(key_id: int, db_path: str = None) -> bool:
+    if db_path is None:
+        client, ws = _sb_client()
+        if client is not None:
+            try:
+                rows = client.delete("studio_gemini_keys", {"workspace": f"eq.{ws}", "id": f"eq.{int(key_id)}"})
+                if rows:
+                    api_key = rows[0].get("api_key")
+                    if api_key:
+                        with _get_conn(db_path) as conn:
+                            conn.execute("DELETE FROM gemini_keys WHERE api_key = ?", (api_key,))
+                            conn.commit()
+                    return True
+            except Exception:
+                pass
     with _get_conn(db_path) as conn:
         cur = conn.execute("DELETE FROM gemini_keys WHERE id = ?", (key_id,))
         conn.commit()
@@ -185,11 +289,29 @@ def get_active_gemini_keys(db_path: str = None) -> List[str]:
     Nếu DB chưa có key active nào, tự động fallback về GEMINI_API_KEY trong `.env`.
     """
     keys: List[str] = []
-    with _get_conn(db_path) as conn:
-        rows = conn.execute(
-            "SELECT api_key FROM gemini_keys WHERE is_active = 1 ORDER BY error_count ASC, id ASC"
-        ).fetchall()
-        keys = [r["api_key"] for r in rows if r["api_key"]]
+    if db_path is None:
+        client, ws = _sb_client()
+        if client is not None:
+            try:
+                rows = client.select(
+                    "studio_gemini_keys",
+                    {
+                        "workspace": f"eq.{ws}",
+                        "is_active": "eq.true",
+                        "select": "api_key",
+                        "order": "error_count.asc,id.asc",
+                    },
+                )
+                keys = [r["api_key"] for r in rows if r.get("api_key")]
+            except Exception:
+                keys = []
+
+    if not keys:
+        with _get_conn(db_path) as conn:
+            rows = conn.execute(
+                "SELECT api_key FROM gemini_keys WHERE is_active = 1 ORDER BY error_count ASC, id ASC"
+            ).fetchall()
+            keys = [r["api_key"] for r in rows if r["api_key"]]
 
     env_vars = _read_env_vars()
     env_key = (env_vars.get("GEMINI_API_KEY") or "").strip()
@@ -202,6 +324,17 @@ def report_key_success(api_key: str, db_path: str = None) -> None:
     if not api_key:
         return
     now = datetime.datetime.now().isoformat(timespec="seconds")
+    if db_path is None:
+        client, ws = _sb_client()
+        if client is not None:
+            try:
+                client.patch(
+                    "studio_gemini_keys",
+                    {"workspace": f"eq.{ws}", "api_key": f"eq.{api_key}"},
+                    {"error_count": 0, "last_error": "", "last_used_at": now},
+                )
+            except Exception:
+                pass
     with _get_conn(db_path) as conn:
         conn.execute(
             "UPDATE gemini_keys SET error_count = 0, last_error = '', last_used_at = ? WHERE api_key = ?",
@@ -214,6 +347,23 @@ def report_key_error(api_key: str, err_msg: str = "", db_path: str = None) -> No
     if not api_key:
         return
     now = datetime.datetime.now().isoformat(timespec="seconds")
+    if db_path is None:
+        client, ws = _sb_client()
+        if client is not None:
+            try:
+                rows = client.select(
+                    "studio_gemini_keys",
+                    {"workspace": f"eq.{ws}", "api_key": f"eq.{api_key}", "select": "id,error_count"},
+                )
+                if rows:
+                    cur_err = int(rows[0].get("error_count") or 0) + 1
+                    client.patch(
+                        "studio_gemini_keys",
+                        {"workspace": f"eq.{ws}", "id": f"eq.{rows[0]['id']}"},
+                        {"error_count": cur_err, "last_error": (err_msg or "")[:200], "last_used_at": now},
+                    )
+            except Exception:
+                pass
     with _get_conn(db_path) as conn:
         conn.execute(
             "UPDATE gemini_keys SET error_count = error_count + 1, last_error = ?, last_used_at = ? WHERE api_key = ?",
@@ -223,11 +373,23 @@ def report_key_error(api_key: str, err_msg: str = "", db_path: str = None) -> No
 
 
 def get_studio_settings(db_path: str = None) -> Dict[str, str]:
-    """Đọc cấu hình Studio từ DB, fallback sang `.env` và giá trị mặc định."""
+    """Đọc cấu hình Studio từ DB (ưu tiên Supabase nếu đã cấu hình), fallback sang SQLite / `.env`."""
     env_vars = _read_env_vars()
     merged = {}
     for k, default_val in STUDIO_SETTING_DEFAULTS.items():
         merged[k] = env_vars.get(k, default_val)
+
+    if db_path is None:
+        client, ws = _sb_client()
+        if client is not None:
+            try:
+                rows = client.select("studio_settings", {"workspace": f"eq.{ws}", "select": "key,value"})
+                for r in rows:
+                    if r.get("key") in STUDIO_SETTING_DEFAULTS and r.get("value") is not None:
+                        merged[r["key"]] = str(r["value"])
+                return merged
+            except Exception:
+                pass
 
     with _get_conn(db_path) as conn:
         rows = conn.execute("SELECT key, value FROM studio_settings").fetchall()
@@ -237,7 +399,7 @@ def get_studio_settings(db_path: str = None) -> Dict[str, str]:
     return merged
 
 
-def save_studio_settings(settings_dict: Dict[str, str], db_path: str = None) -> Dict[str, str]:
+def _local_save_studio_settings(settings_dict: Dict[str, str], db_path: str = None) -> None:
     now = datetime.datetime.now().isoformat(timespec="seconds")
     with _get_conn(db_path) as conn:
         for k, v in settings_dict.items():
@@ -251,10 +413,34 @@ def save_studio_settings(settings_dict: Dict[str, str], db_path: str = None) -> 
                     (k, str(v), now),
                 )
         conn.commit()
+
+
+def save_studio_settings(settings_dict: Dict[str, str], db_path: str = None) -> Dict[str, str]:
+    _local_save_studio_settings(settings_dict, db_path=db_path)
+    if db_path is None:
+        client, ws = _sb_client()
+        if client is not None:
+            try:
+                rows = [
+                    {"workspace": ws, "key": k, "value": str(v)}
+                    for k, v in settings_dict.items()
+                    if k in STUDIO_SETTING_DEFAULTS and v is not None
+                ]
+                if rows:
+                    client.upsert("studio_settings", rows, on_conflict="workspace,key", returning="minimal")
+            except Exception:
+                pass
     return get_studio_settings(db_path)
 
 
 def reset_studio_settings(db_path: str = None) -> Dict[str, str]:
+    if db_path is None:
+        client, ws = _sb_client()
+        if client is not None:
+            try:
+                client.delete("studio_settings", {"workspace": f"eq.{ws}"})
+            except Exception:
+                pass
     with _get_conn(db_path) as conn:
         conn.execute("DELETE FROM studio_settings")
         conn.commit()
@@ -287,7 +473,7 @@ def mask_proxy(proxy_url: str) -> str:
     return proxy_url
 
 
-def list_proxies(db_path: str = None) -> List[Dict]:
+def _local_list_proxies(db_path: str = None) -> List[Dict]:
     with _get_conn(db_path) as conn:
         rows = conn.execute(
             "SELECT id, label, proxy_url, is_active, error_count, last_error, last_used_at, created_at "
@@ -309,7 +495,35 @@ def list_proxies(db_path: str = None) -> List[Dict]:
         ]
 
 
-def add_proxy(proxy_url: str, label: str = "", db_path: str = None) -> Dict:
+def list_proxies(db_path: str = None) -> List[Dict]:
+    if db_path is None:
+        client, ws = _sb_client()
+        if client is not None:
+            try:
+                rows = client.select(
+                    "studio_proxies",
+                    {"workspace": f"eq.{ws}", "order": "error_count.asc,id.asc"},
+                )
+                return [
+                    {
+                        "id": r["id"],
+                        "label": r.get("label") or f"Proxy #{r['id']}",
+                        "masked_proxy": mask_proxy(r.get("proxy_url") or ""),
+                        "is_active": bool(r.get("is_active", True)),
+                        "error_count": int(r.get("error_count") or 0),
+                        "last_error": r.get("last_error") or "",
+                        "last_used_at": r.get("last_used_at") or "",
+                        "created_at": r.get("created_at") or "",
+                        "source": "SUPABASE",
+                    }
+                    for r in rows
+                ]
+            except Exception:
+                pass
+    return _local_list_proxies(db_path)
+
+
+def _local_add_proxy(proxy_url: str, label: str = "", db_path: str = None) -> Dict:
     norm = normalize_proxy_url(proxy_url)
     if not norm:
         raise ValueError("Proxy URL không được rỗng.")
@@ -344,7 +558,59 @@ def add_proxy(proxy_url: str, label: str = "", db_path: str = None) -> Dict:
         }
 
 
+def add_proxy(proxy_url: str, label: str = "", db_path: str = None) -> Dict:
+    res = _local_add_proxy(proxy_url, label=label, db_path=db_path)
+    if db_path is None:
+        client, ws = _sb_client()
+        if client is not None:
+            try:
+                norm = normalize_proxy_url(proxy_url)
+                saved = client.upsert(
+                    "studio_proxies",
+                    [{
+                        "workspace": ws,
+                        "label": res["label"],
+                        "proxy_url": norm,
+                        "is_active": True,
+                        "error_count": 0,
+                        "last_error": "",
+                    }],
+                    on_conflict="workspace,proxy_url",
+                )
+                if saved:
+                    row = saved[0]
+                    return {
+                        "id": row["id"],
+                        "label": row["label"],
+                        "masked_proxy": mask_proxy(row["proxy_url"]),
+                        "is_active": bool(row["is_active"]),
+                        "error_count": int(row.get("error_count") or 0),
+                        "created_at": row.get("created_at") or res["created_at"],
+                        "source": "SUPABASE",
+                    }
+            except Exception:
+                pass
+    return res
+
+
 def toggle_proxy(proxy_id: int, is_active: bool, db_path: str = None) -> bool:
+    if db_path is None:
+        client, ws = _sb_client()
+        if client is not None:
+            try:
+                payload: Dict[str, object] = {"is_active": bool(is_active)}
+                if is_active:
+                    payload["error_count"] = 0
+                    payload["last_error"] = ""
+                rows = client.patch(
+                    "studio_proxies",
+                    {"workspace": f"eq.{ws}", "id": f"eq.{int(proxy_id)}"},
+                    payload,
+                )
+                if rows:
+                    return True
+            except Exception:
+                pass
     with _get_conn(db_path) as conn:
         cur = conn.execute(
             "UPDATE proxies SET is_active = ?, error_count = CASE WHEN ? = 1 THEN 0 ELSE error_count END WHERE id = ?",
@@ -355,6 +621,20 @@ def toggle_proxy(proxy_id: int, is_active: bool, db_path: str = None) -> bool:
 
 
 def delete_proxy(proxy_id: int, db_path: str = None) -> bool:
+    if db_path is None:
+        client, ws = _sb_client()
+        if client is not None:
+            try:
+                rows = client.delete("studio_proxies", {"workspace": f"eq.{ws}", "id": f"eq.{int(proxy_id)}"})
+                if rows:
+                    purl = rows[0].get("proxy_url")
+                    if purl:
+                        with _get_conn(db_path) as conn:
+                            conn.execute("DELETE FROM proxies WHERE proxy_url = ?", (purl,))
+                            conn.commit()
+                    return True
+            except Exception:
+                pass
     with _get_conn(db_path) as conn:
         cur = conn.execute("DELETE FROM proxies WHERE id = ?", (proxy_id,))
         conn.commit()
@@ -364,11 +644,29 @@ def delete_proxy(proxy_id: int, db_path: str = None) -> bool:
 def get_active_proxies(db_path: str = None) -> List[str]:
     """Trả về danh sách proxy đang bật từ DB (ưu tiên ít lỗi), fallback sang biến môi trường / .env."""
     proxies: List[str] = []
-    with _get_conn(db_path) as conn:
-        rows = conn.execute(
-            "SELECT proxy_url FROM proxies WHERE is_active = 1 ORDER BY error_count ASC, id ASC"
-        ).fetchall()
-        proxies = [r["proxy_url"] for r in rows if r["proxy_url"]]
+    if db_path is None:
+        client, ws = _sb_client()
+        if client is not None:
+            try:
+                rows = client.select(
+                    "studio_proxies",
+                    {
+                        "workspace": f"eq.{ws}",
+                        "is_active": "eq.true",
+                        "select": "proxy_url",
+                        "order": "error_count.asc,id.asc",
+                    },
+                )
+                proxies = [r["proxy_url"] for r in rows if r.get("proxy_url")]
+            except Exception:
+                proxies = []
+
+    if not proxies:
+        with _get_conn(db_path) as conn:
+            rows = conn.execute(
+                "SELECT proxy_url FROM proxies WHERE is_active = 1 ORDER BY error_count ASC, id ASC"
+            ).fetchall()
+            proxies = [r["proxy_url"] for r in rows if r["proxy_url"]]
 
     env_vars = _read_env_vars()
     for k in ("PROXY_LIST", "PROXY_URL", "HTTPS_PROXY", "HTTP_PROXY"):
@@ -386,6 +684,17 @@ def report_proxy_success(proxy_url: str, db_path: str = None) -> None:
     if not proxy_url:
         return
     now = datetime.datetime.now().isoformat(timespec="seconds")
+    if db_path is None:
+        client, ws = _sb_client()
+        if client is not None:
+            try:
+                client.patch(
+                    "studio_proxies",
+                    {"workspace": f"eq.{ws}", "proxy_url": f"eq.{proxy_url}"},
+                    {"error_count": 0, "last_error": "", "last_used_at": now},
+                )
+            except Exception:
+                pass
     with _get_conn(db_path) as conn:
         conn.execute(
             "UPDATE proxies SET error_count = 0, last_error = '', last_used_at = ? WHERE proxy_url = ?",
@@ -398,6 +707,23 @@ def report_proxy_error(proxy_url: str, err_msg: str = "", db_path: str = None) -
     if not proxy_url:
         return
     now = datetime.datetime.now().isoformat(timespec="seconds")
+    if db_path is None:
+        client, ws = _sb_client()
+        if client is not None:
+            try:
+                rows = client.select(
+                    "studio_proxies",
+                    {"workspace": f"eq.{ws}", "proxy_url": f"eq.{proxy_url}", "select": "id,error_count"},
+                )
+                if rows:
+                    cur_err = int(rows[0].get("error_count") or 0) + 1
+                    client.patch(
+                        "studio_proxies",
+                        {"workspace": f"eq.{ws}", "id": f"eq.{rows[0]['id']}"},
+                        {"error_count": cur_err, "last_error": (err_msg or "")[:200], "last_used_at": now},
+                    )
+            except Exception:
+                pass
     with _get_conn(db_path) as conn:
         conn.execute(
             "UPDATE proxies SET error_count = error_count + 1, last_error = ?, last_used_at = ? WHERE proxy_url = ?",

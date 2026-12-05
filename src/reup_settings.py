@@ -110,9 +110,7 @@ def _resolve_settings_path(settings_path: str | Path | None = None) -> Path:
     return DEFAULT_REUP_SETTINGS_PATH
 
 
-def load_reup_settings(settings_path: str | Path | None = None) -> Dict[str, Any]:
-    """Load Reup settings from JSON file (returns defaults if missing or corrupt)."""
-    path = _resolve_settings_path(settings_path)
+def _local_load_reup_settings(path: Path) -> Dict[str, Any]:
     with _settings_lock:
         if not path.exists():
             return copy.deepcopy(DEFAULT_REUP_SETTINGS)
@@ -123,14 +121,56 @@ def load_reup_settings(settings_path: str | Path | None = None) -> Dict[str, Any
             return copy.deepcopy(DEFAULT_REUP_SETTINGS)
 
 
-def save_reup_settings(new_settings: Dict[str, Any], settings_path: str | Path | None = None) -> Dict[str, Any]:
-    """Validate, merge, and atomically save Reup settings to JSON."""
-    path = _resolve_settings_path(settings_path)
-    current = load_reup_settings(path)
-    merged = merge_with_defaults({**current, **(new_settings or {})})
+def _local_save_reup_settings(merged: Dict[str, Any], path: Optional[Path] = None) -> Dict[str, Any]:
+    target = path or _resolve_settings_path(None)
+    clean = merge_with_defaults(merged)
     with _settings_lock:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, target)
+    return clean
+
+
+def _use_supabase(settings_path: str | Path | None) -> bool:
+    return settings_path is None and not os.environ.get("REUP_SETTINGS_PATH", "").strip()
+
+
+def load_reup_settings(settings_path: str | Path | None = None) -> Dict[str, Any]:
+    """Load Reup settings from Supabase (if configured) or JSON file fallback."""
+    if _use_supabase(settings_path):
+        try:
+            import supabase_store
+            if supabase_store.is_configured():
+                client = supabase_store.get_client()
+                ws = supabase_store.get_workspace()
+                if client is not None:
+                    rows = client.select("studio_reup_settings", {"workspace": f"eq.{ws}", "select": "settings"})
+                    if rows and isinstance(rows[0].get("settings"), dict):
+                        return merge_with_defaults(rows[0]["settings"])
+        except Exception:
+            pass
+    return _local_load_reup_settings(_resolve_settings_path(settings_path))
+
+
+def save_reup_settings(new_settings: Dict[str, Any], settings_path: str | Path | None = None) -> Dict[str, Any]:
+    """Validate, merge, and save Reup settings to Supabase (if configured) and local JSON mirror."""
+    path = _resolve_settings_path(settings_path)
+    current = load_reup_settings(settings_path)
+    merged = _local_save_reup_settings({**current, **(new_settings or {})}, path)
+    if _use_supabase(settings_path):
+        try:
+            import supabase_store
+            if supabase_store.is_configured():
+                client = supabase_store.get_client()
+                ws = supabase_store.get_workspace()
+                if client is not None:
+                    client.upsert(
+                        "studio_reup_settings",
+                        [{"workspace": ws, "settings": merged}],
+                        on_conflict="workspace",
+                        returning="minimal",
+                    )
+        except Exception:
+            pass
     return merged

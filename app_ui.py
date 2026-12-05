@@ -2669,6 +2669,63 @@ HTML_TEMPLATE = """
         </div>
       </div>
 
+      <!-- Supabase Cloud Storage (Lưu toàn bộ Studio Data lên Cloud) -->
+      <div class="datta-card p-5 space-y-3 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
+          <div>
+            <h2 class="text-sm font-bold"><i class="fa-solid fa-database text-emerald-500 mr-1.5"></i>Supabase Cloud Storage (Lưu Keys, Proxy, Settings, Crawler &amp; Jobs lên Cloud)</h2>
+            <p class="text-[11px] opacity-70 mt-0.5">Máy tính chỉ tập trung render video; toàn bộ cấu hình &amp; dữ liệu được đồng bộ qua HTTPS Supabase PostgREST.</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <span :class="['px-2.5 py-1 rounded-full text-[11px] font-bold', supabaseStatus.connected ? 'bg-emerald-500/15 text-emerald-600' : (supabaseStatus.configured ? 'bg-amber-500/15 text-amber-600' : 'bg-slate-500/15 text-slate-500')]">
+              {{ supabaseStatus.connected ? '✅ Supabase Connected' : (supabaseStatus.configured ? '⚠️ Cần kiểm tra bảng' : 'Chưa kết nối Supabase') }}
+            </span>
+            <button type="button" @click="loadSupabaseStatus()" class="px-2.5 py-1 rounded border text-xs cursor-pointer"><i class="fa-solid fa-rotate"></i></button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+          <input v-model="supabaseForm.url" type="text" placeholder="SUPABASE_URL (https://xxxx.supabase.co)"
+            class="md:col-span-5 glass-input rounded-lg px-3 py-2 text-xs font-mono">
+          <input v-model="supabaseForm.key" type="password"
+            :placeholder="supabaseStatus.masked_key ? ('Đã lưu: ' + supabaseStatus.masked_key + ' (để trống để giữ)') : 'SUPABASE_SERVICE_ROLE_KEY (eyJ...)'"
+            class="md:col-span-4 glass-input rounded-lg px-3 py-2 text-xs font-mono">
+          <input v-model="supabaseForm.workspace" type="text" placeholder="Workspace (default)"
+            class="md:col-span-1 glass-input rounded-lg px-3 py-2 text-xs">
+          <button type="button" @click="saveSupabaseConfig()" :disabled="supabaseSyncing"
+            class="md:col-span-2 px-3 py-2 rounded-lg datta-btn-teal text-xs font-bold cursor-pointer disabled:opacity-50">
+            💾 Lưu &amp; Kiểm tra
+          </button>
+        </div>
+
+        <div v-if="supabaseStatus.error" class="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-600">
+          ⚠️ {{ supabaseStatus.error }}
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" @click="copySupabaseSchema()" class="px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer">
+              📋 Copy SQL Schema (chạy 1 lần ở Supabase SQL Editor)
+            </button>
+            <button type="button" @click="syncSupabase('push')" :disabled="!supabaseStatus.connected || supabaseSyncing"
+              class="px-3 py-1.5 rounded-lg datta-btn-purple text-xs font-bold cursor-pointer disabled:opacity-50">
+              ☁️⬆ Đẩy toàn bộ SQLite hiện có lên Supabase
+            </button>
+            <button type="button" @click="syncSupabase('pull')" :disabled="!supabaseStatus.connected || supabaseSyncing"
+              class="px-3 py-1.5 rounded-lg border border-emerald-500/40 text-emerald-600 text-xs font-bold cursor-pointer disabled:opacity-50">
+              ☁️⬇ Kéo dữ liệu Supabase về máy này
+            </button>
+          </div>
+          <div v-if="supabaseStatus.connected && supabaseStatus.counts" class="text-[11px] opacity-75 font-mono">
+            Keys: {{ supabaseStatus.counts.studio_gemini_keys || 0 }} • Proxies: {{ supabaseStatus.counts.studio_proxies || 0 }} • Creator Videos: {{ supabaseStatus.counts.studio_creator_videos || 0 }} • Market: {{ supabaseStatus.counts.studio_market_items || 0 }}
+          </div>
+        </div>
+
+        <div v-if="supabaseSyncResult" class="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-600 font-mono">
+          ✅ Đồng bộ xong ({{ supabaseSyncResult.direction }}): {{ JSON.stringify(supabaseSyncResult.detail) }}
+        </div>
+      </div>
+
       <!-- Kết nối Vercel Full UI <-> Studio Backend (CORS & Token) -->
       <div class="datta-card p-5 space-y-3 text-xs">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
@@ -7745,6 +7802,10 @@ HTML_TEMPLATE = """
           newProxyLabel: '',
           isTestingProxy: false,
           proxyTestResult: null,
+          supabaseStatus: { configured: false, connected: false, url: '', masked_key: '', workspace: 'default', counts: {}, error: '' },
+          supabaseForm: { url: '', key: '', workspace: 'default' },
+          supabaseSyncing: false,
+          supabaseSyncResult: null,
           isCancellingPipeline: false,
           pollTimer: null,
           crawlCenterTimer: null,
@@ -8114,6 +8175,7 @@ HTML_TEMPLATE = """
           this.loadDirectorConfig();
           this.loadGeminiKeys();
           this.loadProxies();
+          this.loadSupabaseStatus();
           this.loadAvatarGallery();
           this.loadMarketDashboard();
           this.loadReupCookieStatus();
@@ -8876,6 +8938,87 @@ HTML_TEMPLATE = """
             this.proxyTestResult = { success: false, error: String(e) };
           } finally {
             this.isTestingProxy = false;
+          }
+        },
+        async loadSupabaseStatus() {
+          try {
+            const res = await fetch('/api/supabase/status');
+            const data = await res.json();
+            this.supabaseStatus = data || {};
+            if (data && data.url && !this.supabaseForm.url) {
+              this.supabaseForm.url = data.url;
+            }
+            if (data && data.workspace) {
+              this.supabaseForm.workspace = data.workspace;
+            }
+          } catch(e) {}
+        },
+        async saveSupabaseConfig() {
+          this.supabaseSyncing = true;
+          try {
+            const res = await fetch('/api/supabase/config', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                url: (this.supabaseForm.url || '').trim(),
+                service_key: (this.supabaseForm.key || '').trim(),
+                workspace: (this.supabaseForm.workspace || 'default').trim()
+              })
+            });
+            const data = await res.json();
+            if (res.ok && data.success) {
+              this.supabaseForm.key = '';
+              this.supabaseStatus = data.status || this.supabaseStatus;
+              this.notify(this.supabaseStatus.connected ? '✅ Đã kết nối Supabase thành công!' : '⚠️ Đã lưu cấu hình, hãy chạy SQL Schema trên Supabase.', this.supabaseStatus.connected ? 'success' : 'info');
+              await this.loadGeminiKeys();
+              await this.loadProxies();
+            } else {
+              this.notify(data.error || 'Lỗi lưu cấu hình Supabase', 'error');
+            }
+          } catch(e) {
+            this.notify('Lỗi kết nối Supabase: ' + e, 'error');
+          } finally {
+            this.supabaseSyncing = false;
+          }
+        },
+        async syncSupabase(direction) {
+          this.supabaseSyncing = true;
+          this.supabaseSyncResult = null;
+          try {
+            const res = await fetch('/api/supabase/sync', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ direction })
+            });
+            const data = await res.json();
+            if (res.ok && data.success) {
+              this.supabaseSyncResult = { direction, detail: data.pushed || data.pulled || {} };
+              this.notify(direction === 'push' ? '✅ Đã đẩy dữ liệu SQLite lên Supabase!' : '✅ Đã kéo dữ liệu từ Supabase về máy!', 'success');
+              await this.loadSupabaseStatus();
+              await this.loadGeminiKeys();
+              await this.loadProxies();
+              await this.loadReupSettings();
+            } else {
+              this.notify(data.error || 'Lỗi đồng bộ Supabase', 'error');
+            }
+          } catch(e) {
+            this.notify('Lỗi đồng bộ Supabase: ' + e, 'error');
+          } finally {
+            this.supabaseSyncing = false;
+          }
+        },
+        async copySupabaseSchema() {
+          try {
+            const res = await fetch('/api/supabase/schema');
+            const data = await res.json();
+            if (data.sql && navigator.clipboard) {
+              await navigator.clipboard.writeText(data.sql);
+              this.notify('📋 Đã copy SQL Schema! Dán vào Supabase -> SQL Editor rồi bấm Run.', 'success');
+            } else {
+              this.notify('Xem file supabase/studio_schema.sql trong thư mục dự án.', 'info');
+            }
+          } catch(e) {
+            this.notify('Không copy được SQL Schema: ' + e, 'error');
           }
         },
         async toggleProxy(px) {
@@ -11623,6 +11766,47 @@ def api_proxy_test():
     if not proxy_url:
         return jsonify({"success": False, "error": "proxy_url không được rỗng."}), 400
     return jsonify(pm_mod.test_proxy_connection(proxy_url))
+
+
+@app.route("/api/supabase/status", methods=["GET"])
+def api_supabase_status():
+    sb_mod = load_mod("supabase_store", "supabase_store.py")
+    return jsonify(sb_mod.check_connection())
+
+
+@app.route("/api/supabase/schema", methods=["GET"])
+def api_supabase_schema():
+    sb_mod = load_mod("supabase_store", "supabase_store.py")
+    return jsonify({"success": True, "sql": sb_mod.get_schema_sql()})
+
+
+@app.route("/api/supabase/config", methods=["POST"])
+def api_supabase_config():
+    sb_mod = load_mod("supabase_store", "supabase_store.py")
+    data = request.get_json(silent=True) or {}
+    try:
+        sb_mod.save_supabase_config(
+            url=str(data.get("url") or ""),
+            service_key=str(data.get("service_key") or ""),
+            workspace=str(data.get("workspace") or "default"),
+        )
+        st = sb_mod.check_connection()
+        return jsonify({"success": True, "status": st})
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+
+
+@app.route("/api/supabase/sync", methods=["POST"])
+def api_supabase_sync():
+    sb_mod = load_mod("supabase_store", "supabase_store.py")
+    data = request.get_json(silent=True) or {}
+    direction = str(data.get("direction") or "push").strip().lower()
+    try:
+        if direction == "pull":
+            return jsonify(sb_mod.pull_supabase_to_local())
+        return jsonify(sb_mod.push_local_to_supabase())
+    except Exception as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
 
 
 @app.route("/api/settings", methods=["GET", "POST", "DELETE"])

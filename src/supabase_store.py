@@ -1,0 +1,687 @@
+"""
+Supabase PostgREST Cloud Store & SQLite Sync Bridge
+===================================================
+Lưu trữ dữ liệu Python Studio (Gemini API keys, Proxies, Studio Settings,
+Reup Settings, Reup Jobs, Creator Crawler & Market Intelligence) trực tiếp
+lên Supabase qua HTTPS PostgREST (`SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`),
+tự động fallback về SQLite/JSON local khi chưa cấu hình hoặc mất mạng.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import requests
+
+SRC_DIR = Path(__file__).resolve().parent
+BASE_DIR = SRC_DIR.parent
+ENV_PATH = BASE_DIR / ".env"
+SCHEMA_SQL_PATH = BASE_DIR / "supabase" / "studio_schema.sql"
+
+_ENV_LOCK = threading.Lock()
+_HTTP_LOCAL = threading.local()
+
+STUDIO_TABLES = (
+    "studio_gemini_keys",
+    "studio_proxies",
+    "studio_settings",
+    "studio_reup_settings",
+    "studio_reup_jobs",
+    "studio_creator_profiles",
+    "studio_creator_videos",
+    "studio_creator_reup_jobs",
+    "studio_market_items",
+    "studio_market_reports",
+)
+
+
+def _read_env_file(env_path: Path = ENV_PATH) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    if not env_path.exists():
+        return out
+    try:
+        for line in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            s = line.strip()
+            if not s or s.startswith("#") or "=" not in s:
+                continue
+            k, _, v = s.partition("=")
+            out[k.strip()] = v.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return out
+
+
+def get_supabase_config() -> Dict[str, str]:
+    if os.environ.get("APP_VIDEO_DISABLE_SUPABASE", "").strip() == "1":
+        return {"url": "", "key": "", "workspace": "default"}
+
+    file_env = _read_env_file()
+    url = (os.environ.get("SUPABASE_URL") or file_env.get("SUPABASE_URL") or "").strip().rstrip("/")
+    key = (
+        os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
+        or file_env.get("SUPABASE_SERVICE_ROLE_KEY")
+        or os.environ.get("SUPABASE_KEY")
+        or file_env.get("SUPABASE_KEY")
+        or os.environ.get("SUPABASE_ANON_KEY")
+        or file_env.get("SUPABASE_ANON_KEY")
+        or ""
+    ).strip()
+    workspace = (
+        os.environ.get("SUPABASE_WORKSPACE")
+        or file_env.get("SUPABASE_WORKSPACE")
+        or "default"
+    ).strip() or "default"
+    return {"url": url, "key": key, "workspace": workspace}
+
+
+def is_configured() -> bool:
+    cfg = get_supabase_config()
+    return bool(cfg["url"] and cfg["key"])
+
+
+def mask_secret(val: str) -> str:
+    s = (val or "").strip()
+    if not s:
+        return ""
+    if len(s) <= 12:
+        return "*" * len(s)
+    return f"{s[:8]}...{s[-4:]}"
+
+
+def save_supabase_config(url: str, service_key: str = "", workspace: str = "default") -> Dict[str, Any]:
+    """Persist SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_WORKSPACE into `.env` safely."""
+    clean_url = (url or "").strip().rstrip("/")
+    if clean_url and not clean_url.startswith(("http://", "https://")):
+        raise ValueError("SUPABASE_URL phải bắt đầu bằng https://")
+    clean_ws = (workspace or "").strip() or "default"
+    clean_key = (service_key or "").strip()
+
+    with _ENV_LOCK:
+        existing_lines = ENV_PATH.read_text(encoding="utf-8", errors="ignore").splitlines() if ENV_PATH.exists() else []
+        cur_env = _read_env_file()
+        final_key = clean_key or cur_env.get("SUPABASE_SERVICE_ROLE_KEY") or cur_env.get("SUPABASE_KEY") or ""
+
+        updates = {
+            "SUPABASE_URL": clean_url,
+            "SUPABASE_WORKSPACE": clean_ws,
+        }
+        if final_key:
+            updates["SUPABASE_SERVICE_ROLE_KEY"] = final_key
+
+        seen = set()
+        new_lines: List[str] = []
+        for raw in existing_lines:
+            s = raw.strip()
+            if s and not s.startswith("#") and "=" in s:
+                k = s.split("=", 1)[0].strip()
+                if k in updates:
+                    new_lines.append(f"{k}={updates[k]}")
+                    seen.add(k)
+                    continue
+            new_lines.append(raw)
+
+        for k, v in updates.items():
+            if k not in seen:
+                new_lines.append(f"{k}={v}")
+
+        ENV_PATH.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+
+        os.environ["SUPABASE_URL"] = clean_url
+        os.environ["SUPABASE_WORKSPACE"] = clean_ws
+        if final_key:
+            os.environ["SUPABASE_SERVICE_ROLE_KEY"] = final_key
+
+    return {
+        "configured": bool(clean_url and final_key),
+        "url": clean_url,
+        "masked_key": mask_secret(final_key),
+        "workspace": clean_ws,
+    }
+
+
+def _get_session() -> requests.Session:
+    sess = getattr(_HTTP_LOCAL, "session", None)
+    if sess is None:
+        sess = requests.Session()
+        _HTTP_LOCAL.session = sess
+    return sess
+
+
+class SupabaseRestClient:
+    """Lightweight PostgREST wrapper for Supabase tables."""
+
+    def __init__(self, url: str, key: str, timeout: float = 8.0) -> None:
+        self.url = url.rstrip("/")
+        self.key = key
+        self.timeout = timeout
+
+    def _headers(self, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+        hdrs = {
+            "apikey": self.key,
+            "Authorization": f"Bearer {self.key}",
+            "Content-Type": "application/json",
+        }
+        if extra:
+            hdrs.update(extra)
+        return hdrs
+
+    def _endpoint(self, table: str) -> str:
+        return f"{self.url}/rest/v1/{table}"
+
+    def select(self, table: str, params: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
+        resp = _get_session().get(
+            self._endpoint(table),
+            headers=self._headers(),
+            params=params or {},
+            timeout=self.timeout,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Supabase SELECT {table} ({resp.status_code}): {resp.text[:240]}")
+        data = resp.json()
+        return data if isinstance(data, list) else []
+
+    def upsert(
+        self,
+        table: str,
+        rows: Any,
+        *,
+        on_conflict: Optional[str] = None,
+        returning: str = "representation",
+    ) -> List[Dict[str, Any]]:
+        params: Dict[str, str] = {}
+        if on_conflict:
+            params["on_conflict"] = on_conflict
+        prefer = f"resolution=merge-duplicates,return={returning}"
+        resp = _get_session().post(
+            self._endpoint(table),
+            headers=self._headers({"Prefer": prefer}),
+            params=params,
+            data=json.dumps(rows, ensure_ascii=False),
+            timeout=self.timeout,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Supabase UPSERT {table} ({resp.status_code}): {resp.text[:240]}")
+        if returning == "minimal" or not resp.text.strip():
+            return []
+        data = resp.json()
+        return data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
+
+    def patch(self, table: str, filters: Dict[str, str], payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+        resp = _get_session().patch(
+            self._endpoint(table),
+            headers=self._headers({"Prefer": "return=representation"}),
+            params=filters,
+            data=json.dumps(payload, ensure_ascii=False),
+            timeout=self.timeout,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Supabase PATCH {table} ({resp.status_code}): {resp.text[:240]}")
+        data = resp.json() if resp.text.strip() else []
+        return data if isinstance(data, list) else []
+
+    def delete(self, table: str, filters: Dict[str, str]) -> List[Dict[str, Any]]:
+        resp = _get_session().delete(
+            self._endpoint(table),
+            headers=self._headers({"Prefer": "return=representation"}),
+            params=filters,
+            timeout=self.timeout,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Supabase DELETE {table} ({resp.status_code}): {resp.text[:240]}")
+        data = resp.json() if resp.text.strip() else []
+        return data if isinstance(data, list) else []
+
+    def count(self, table: str, filters: Optional[Dict[str, str]] = None) -> int:
+        params = dict(filters or {})
+        params.setdefault("select", "id")
+        resp = _get_session().get(
+            self._endpoint(table),
+            headers=self._headers({"Prefer": "count=exact", "Range": "0-0"}),
+            params=params,
+            timeout=self.timeout,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Supabase COUNT {table} ({resp.status_code}): {resp.text[:240]}")
+        cr = resp.headers.get("Content-Range", "")
+        if "/" in cr:
+            tail = cr.rsplit("/", 1)[-1].strip()
+            if tail.isdigit():
+                return int(tail)
+        data = resp.json() if resp.text.strip() else []
+        return len(data) if isinstance(data, list) else 0
+
+
+def get_client() -> Optional[SupabaseRestClient]:
+    cfg = get_supabase_config()
+    if not cfg["url"] or not cfg["key"]:
+        return None
+    return SupabaseRestClient(cfg["url"], cfg["key"])
+
+
+def get_workspace() -> str:
+    return get_supabase_config()["workspace"]
+
+
+def get_schema_sql() -> str:
+    if SCHEMA_SQL_PATH.exists():
+        return SCHEMA_SQL_PATH.read_text(encoding="utf-8")
+    return ""
+
+
+def check_connection() -> Dict[str, Any]:
+    cfg = get_supabase_config()
+    status: Dict[str, Any] = {
+        "configured": bool(cfg["url"] and cfg["key"]),
+        "connected": False,
+        "url": cfg["url"],
+        "masked_key": mask_secret(cfg["key"]),
+        "workspace": cfg["workspace"],
+        "counts": {},
+        "missing_tables": [],
+        "error": "",
+    }
+    if not status["configured"]:
+        return status
+
+    client = SupabaseRestClient(cfg["url"], cfg["key"], timeout=6.0)
+    ws = cfg["workspace"]
+    table_select_col = {
+        "studio_reup_settings": "workspace",
+        "studio_reup_jobs": "job_id",
+        "studio_creator_reup_jobs": "job_id",
+        "studio_market_reports": "report_id",
+    }
+    for tbl in STUDIO_TABLES:
+        try:
+            col = table_select_col.get(tbl, "id")
+            status["counts"][tbl] = client.count(tbl, {"workspace": f"eq.{ws}", "select": col})
+        except Exception as exc:
+            msg = str(exc)
+            if "404" in msg or "42P01" in msg or "Could not find the table" in msg or "relation" in msg:
+                status["missing_tables"].append(tbl)
+            else:
+                status["error"] = msg
+                return status
+
+    status["connected"] = len(status["missing_tables"]) == 0
+    if status["missing_tables"]:
+        status["error"] = (
+            f"Thiếu {len(status['missing_tables'])} bảng trên Supabase ({', '.join(status['missing_tables'][:3])}...). "
+            "Hãy copy SQL Schema và chạy trong Supabase SQL Editor."
+        )
+    return status
+
+
+def _chunks(seq: List[Any], size: int = 200):
+    for i in range(0, len(seq), size):
+        yield seq[i:i + size]
+
+
+def _safe_json_loads(raw: Any, default: Any) -> Any:
+    if isinstance(raw, (dict, list)):
+        return raw
+    if not raw or not isinstance(raw, str):
+        return default
+    try:
+        return json.loads(raw)
+    except Exception:
+        return default
+
+
+def push_local_to_supabase() -> Dict[str, Any]:
+    """Push existing local SQLite/JSON data (studio_config, reup_settings, reup_jobs, creator_reup, market_intel) to Supabase."""
+    client = get_client()
+    if client is None:
+        raise RuntimeError("Chưa cấu hình SUPABASE_URL và SUPABASE_SERVICE_ROLE_KEY.")
+
+    ws = get_workspace()
+    pushed = {
+        "gemini_keys": 0,
+        "proxies": 0,
+        "studio_settings": 0,
+        "reup_settings": 0,
+        "reup_jobs": 0,
+        "creator_profiles": 0,
+        "creator_videos": 0,
+        "creator_reup_jobs": 0,
+        "market_items": 0,
+        "market_reports": 0,
+    }
+
+    # 1. config/studio_config.db
+    studio_db = BASE_DIR / "config" / "studio_config.db"
+    if studio_db.exists():
+        conn = sqlite3.connect(str(studio_db))
+        conn.row_factory = sqlite3.Row
+        try:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "gemini_keys" in tables:
+                rows = [
+                    {
+                        "workspace": ws,
+                        "label": r["label"],
+                        "api_key": r["api_key"],
+                        "is_active": bool(r["is_active"]),
+                        "error_count": int(r["error_count"] or 0),
+                        "last_error": r["last_error"] or "",
+                        "last_used_at": r["last_used_at"] or "",
+                    }
+                    for r in conn.execute("SELECT * FROM gemini_keys").fetchall()
+                ]
+                for batch in _chunks(rows):
+                    client.upsert("studio_gemini_keys", batch, on_conflict="workspace,api_key", returning="minimal")
+                pushed["gemini_keys"] = len(rows)
+
+            if "proxies" in tables:
+                rows = [
+                    {
+                        "workspace": ws,
+                        "label": r["label"],
+                        "proxy_url": r["proxy_url"],
+                        "is_active": bool(r["is_active"]),
+                        "error_count": int(r["error_count"] or 0),
+                        "last_error": r["last_error"] or "",
+                        "last_used_at": r["last_used_at"] or "",
+                    }
+                    for r in conn.execute("SELECT * FROM proxies").fetchall()
+                ]
+                for batch in _chunks(rows):
+                    client.upsert("studio_proxies", batch, on_conflict="workspace,proxy_url", returning="minimal")
+                pushed["proxies"] = len(rows)
+
+            if "studio_settings" in tables:
+                rows = [
+                    {"workspace": ws, "key": r["key"], "value": str(r["value"])}
+                    for r in conn.execute("SELECT key, value FROM studio_settings").fetchall()
+                ]
+                for batch in _chunks(rows):
+                    client.upsert("studio_settings", batch, on_conflict="workspace,key", returning="minimal")
+                pushed["studio_settings"] = len(rows)
+        finally:
+            conn.close()
+
+    # 2. data/reup_settings.json
+    reup_cfg_path = BASE_DIR / "data" / "reup_settings.json"
+    if reup_cfg_path.exists():
+        try:
+            cfg_data = json.loads(reup_cfg_path.read_text(encoding="utf-8"))
+            if isinstance(cfg_data, dict):
+                client.upsert(
+                    "studio_reup_settings",
+                    [{"workspace": ws, "settings": cfg_data}],
+                    on_conflict="workspace",
+                    returning="minimal",
+                )
+                pushed["reup_settings"] = 1
+        except Exception:
+            pass
+
+    # 3. output/reup_work/*/job.json
+    reup_work = BASE_DIR / "output" / "reup_work"
+    if reup_work.is_dir():
+        job_rows = []
+        for jp in reup_work.glob("*/job.json"):
+            try:
+                j = json.loads(jp.read_text(encoding="utf-8"))
+                if not isinstance(j, dict) or not j.get("job_id"):
+                    continue
+                job_rows.append({
+                    "job_id": str(j["job_id"]),
+                    "workspace": ws,
+                    "source_url": str(j.get("source_url") or ""),
+                    "platform": str(j.get("platform") or ""),
+                    "title": str(j.get("title") or ""),
+                    "status": str(j.get("status") or "queued"),
+                    "step": str(j.get("step") or "queued"),
+                    "progress": int(j.get("progress") or 0),
+                    "message": str(j.get("message") or ""),
+                    "output_filename": str(j.get("output_filename") or ""),
+                    "video_path": str(j.get("video_path") or ""),
+                    "caption": str(j.get("caption") or ""),
+                    "duration_sec": float(j.get("duration_sec") or 0.0),
+                    "segments": j.get("segments") or [],
+                    "settings_snapshot": j.get("settings_snapshot") or {},
+                    "error": str(j.get("error") or ""),
+                })
+            except Exception:
+                continue
+        for batch in _chunks(job_rows, 50):
+            client.upsert("studio_reup_jobs", batch, on_conflict="job_id", returning="minimal")
+        pushed["reup_jobs"] = len(job_rows)
+
+    # 4. data/creator_reup/creator_reup.db
+    creator_db = BASE_DIR / "data" / "creator_reup" / "creator_reup.db"
+    if creator_db.exists():
+        conn = sqlite3.connect(str(creator_db))
+        conn.row_factory = sqlite3.Row
+        try:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "creator_profiles" in tables:
+                p_rows = []
+                for r in conn.execute("SELECT * FROM creator_profiles").fetchall():
+                    d = dict(r)
+                    p_rows.append({
+                        "workspace": ws,
+                        "platform": str(d.get("platform") or ""),
+                        "creator_id": str(d.get("creator_id") or d.get("profile_key") or ""),
+                        "creator_name": str(d.get("creator_name") or ""),
+                        "profile_url": str(d.get("profile_url") or ""),
+                        "follower_count": int(d.get("followers") or 0),
+                        "metadata": d,
+                    })
+                for batch in _chunks(p_rows, 150):
+                    client.upsert("studio_creator_profiles", batch, on_conflict="workspace,platform,creator_id", returning="minimal")
+                pushed["creator_profiles"] = len(p_rows)
+
+            if "creator_videos" in tables:
+                v_rows = []
+                for r in conn.execute("SELECT * FROM creator_videos").fetchall():
+                    d = dict(r)
+                    v_rows.append({
+                        "workspace": ws,
+                        "video_key": str(d.get("video_key") or ""),
+                        "platform": str(d.get("source_platform") or ""),
+                        "creator_id": str(d.get("creator_id") or ""),
+                        "video_id": str(d.get("source_video_id") or ""),
+                        "title": str(d.get("title") or ""),
+                        "video_url": str(d.get("video_url") or ""),
+                        "duration_sec": float(d.get("duration_seconds") or 0.0),
+                        "likes": int(d.get("likes") or 0),
+                        "views": int(d.get("views") or 0),
+                        "comments_count": int(d.get("comments") or 0),
+                        "shares": int(d.get("shares") or 0),
+                        "rights_status": str(d.get("rights_status") or ""),
+                        "filter_status": str(d.get("filter_status") or ""),
+                        "reup_status": str(d.get("dedup_status") or ""),
+                        "metadata": d,
+                    })
+                for batch in _chunks(v_rows, 150):
+                    client.upsert("studio_creator_videos", batch, on_conflict="workspace,video_key", returning="minimal")
+                pushed["creator_videos"] = len(v_rows)
+
+            if "creator_reup_jobs" in tables:
+                j_rows = []
+                for r in conn.execute("SELECT * FROM creator_reup_jobs").fetchall():
+                    d = dict(r)
+                    j_rows.append({
+                        "job_id": str(d.get("job_id") or ""),
+                        "workspace": ws,
+                        "video_key": str(d.get("video_key") or ""),
+                        "source_url": str(d.get("source_url") or ""),
+                        "status": str(d.get("status") or ""),
+                        "stage": str(d.get("job_stage") or ""),
+                        "output_filename": str(d.get("output_filename") or ""),
+                        "output_path": str(d.get("output_path") or ""),
+                        "caption": str(d.get("caption") or ""),
+                        "error_message": str(d.get("error_message") or ""),
+                        "config": _safe_json_loads(d.get("config_json"), {}),
+                        "created_at": str(d.get("created_at") or ""),
+                        "updated_at": str(d.get("updated_at") or ""),
+                    })
+                for batch in _chunks(j_rows, 100):
+                    client.upsert("studio_creator_reup_jobs", batch, on_conflict="job_id", returning="minimal")
+                pushed["creator_reup_jobs"] = len(j_rows)
+        finally:
+            conn.close()
+
+    # 5. data/market_intelligence/market_intel.db
+    market_db = BASE_DIR / "data" / "market_intelligence" / "market_intel.db"
+    if market_db.exists():
+        conn = sqlite3.connect(str(market_db))
+        conn.row_factory = sqlite3.Row
+        try:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "market_items" in tables:
+                m_rows = []
+                for r in conn.execute(
+                    "SELECT id, dedup_key, platform, external_id, author_handle, author_name, title, "
+                    "text_content, url, content_group, purchase_intent, published_at, likes_count, "
+                    "comments_count, shares_count, views_count, metrics_json, extra_meta_json, updated_at "
+                    "FROM market_items"
+                ).fetchall():
+                    d = dict(r)
+                    m_rows.append({
+                        "workspace": ws,
+                        "item_key": str(d.get("dedup_key") or d.get("id") or ""),
+                        "platform": str(d.get("platform") or ""),
+                        "title": str(d.get("title") or d.get("text_content") or "")[:300],
+                        "author": str(d.get("author_name") or d.get("author_handle") or ""),
+                        "url": str(d.get("url") or ""),
+                        "views": int(d.get("views_count") or 0),
+                        "likes": int(d.get("likes_count") or 0),
+                        "comments_count": int(d.get("comments_count") or 0),
+                        "shares": int(d.get("shares_count") or 0),
+                        "published_at": str(d.get("published_at") or ""),
+                        "metadata": {
+                            "id": d.get("id"),
+                            "external_id": d.get("external_id"),
+                            "content_group": d.get("content_group"),
+                            "purchase_intent": d.get("purchase_intent"),
+                            "metrics": _safe_json_loads(d.get("metrics_json"), {}),
+                            "extra": _safe_json_loads(d.get("extra_meta_json"), {}),
+                        },
+                    })
+                for batch in _chunks(m_rows, 150):
+                    client.upsert("studio_market_items", batch, on_conflict="workspace,item_key", returning="minimal")
+                pushed["market_items"] = len(m_rows)
+
+            if "market_reports" in tables:
+                r_rows = []
+                for r in conn.execute("SELECT id, report_key, source_type, title, platform, report_json, created_at FROM market_reports").fetchall():
+                    d = dict(r)
+                    r_rows.append({
+                        "report_id": str(d.get("report_key") or d.get("id") or ""),
+                        "workspace": ws,
+                        "run_key": str(d.get("source_type") or ""),
+                        "platform": str(d.get("platform") or ""),
+                        "title": str(d.get("title") or ""),
+                        "summary": "",
+                        "payload": _safe_json_loads(d.get("report_json"), {}),
+                        "created_at": str(d.get("created_at") or ""),
+                    })
+                for batch in _chunks(r_rows, 50):
+                    client.upsert("studio_market_reports", batch, on_conflict="report_id", returning="minimal")
+                pushed["market_reports"] = len(r_rows)
+        finally:
+            conn.close()
+
+    return {"success": True, "workspace": ws, "pushed": pushed}
+
+
+def pull_supabase_to_local() -> Dict[str, Any]:
+    """Pull cloud data from Supabase down to local cache (useful on a fresh PC)."""
+    import db_store
+    import reup_settings
+
+    client = get_client()
+    if client is None:
+        raise RuntimeError("Chưa cấu hình SUPABASE_URL và SUPABASE_SERVICE_ROLE_KEY.")
+
+    ws = get_workspace()
+    pulled = {
+        "gemini_keys": 0,
+        "proxies": 0,
+        "studio_settings": 0,
+        "reup_settings": 0,
+        "creator_profiles": 0,
+        "creator_videos": 0,
+    }
+
+    # 1. Gemini keys
+    keys = client.select("studio_gemini_keys", {"workspace": f"eq.{ws}", "order": "id.asc"})
+    for k in keys:
+        if k.get("api_key"):
+            db_store._local_add_gemini_key(k["api_key"], label=k.get("label") or "")
+            pulled["gemini_keys"] += 1
+
+    # 2. Proxies
+    proxies = client.select("studio_proxies", {"workspace": f"eq.{ws}", "order": "id.asc"})
+    for p in proxies:
+        if p.get("proxy_url"):
+            db_store._local_add_proxy(p["proxy_url"], label=p.get("label") or "")
+            pulled["proxies"] += 1
+
+    # 3. Studio settings
+    st_rows = client.select("studio_settings", {"workspace": f"eq.{ws}"})
+    st_dict = {r["key"]: r["value"] for r in st_rows if r.get("key") is not None}
+    if st_dict:
+        db_store._local_save_studio_settings(st_dict)
+        pulled["studio_settings"] = len(st_dict)
+
+    # 4. Reup settings
+    rs_rows = client.select("studio_reup_settings", {"workspace": f"eq.{ws}"})
+    if rs_rows and isinstance(rs_rows[0].get("settings"), dict):
+        reup_settings._local_save_reup_settings(rs_rows[0]["settings"])
+        pulled["reup_settings"] = 1
+
+    # 5. Creator profiles + videos (restore into local CreatorReupStore if metadata holds full SQLite row)
+    c_profs = client.select("studio_creator_profiles", {"workspace": f"eq.{ws}"})
+    c_vids = client.select("studio_creator_videos", {"workspace": f"eq.{ws}"})
+    if c_profs or c_vids:
+        from creator_reup.storage import CreatorReupStore
+
+        store = CreatorReupStore()
+        with store._connect() as conn:
+            for cp in c_profs:
+                meta = cp.get("metadata")
+                if isinstance(meta, dict) and meta.get("profile_key"):
+                    cols = [
+                        "profile_key", "platform", "creator_id", "creator_handle", "creator_name",
+                        "profile_url", "followers_display", "followers", "request_id", "last_crawled_at", "updated_at",
+                    ]
+                    vals = [meta.get(c) for c in cols]
+                    conn.execute(
+                        f"INSERT OR IGNORE INTO creator_profiles ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
+                        vals,
+                    )
+                    pulled["creator_profiles"] += 1
+            for cv in c_vids:
+                meta = cv.get("metadata")
+                if isinstance(meta, dict) and meta.get("video_key"):
+                    cols = [
+                        "video_key", "source_platform", "source_video_id", "video_id_secondary",
+                        "secondary_video_key", "creator_key", "creator_id", "creator_name",
+                        "request_id", "crawl_id", "raw_file_id", "video_url", "canonical_url",
+                        "content_type", "title", "thumbnail", "views", "views_display", "effective_views",
+                        "likes", "likes_display", "effective_likes", "metrics_precision",
+                        "comments", "shares", "favorites", "duration_seconds", "published_at",
+                        "published_at_display", "registry_status", "filter_status", "passed_filter",
+                        "age_exception_applied", "exclusion_reasons_json", "needs_verification",
+                        "verification_reasons_json", "applied_filters_json", "rights_status",
+                        "rights_note", "rights_updated_at", "dedup_status", "matched_job_id",
+                        "first_seen_at", "last_seen_at", "raw_json",
+                    ]
+                    vals = [meta.get(c) for c in cols]
+                    conn.execute(
+                        f"INSERT OR IGNORE INTO creator_videos ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
+                        vals,
+                    )
+                    pulled["creator_videos"] += 1
+            conn.commit()
+
+    return {"success": True, "workspace": ws, "pulled": pulled}
