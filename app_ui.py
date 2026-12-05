@@ -3908,7 +3908,7 @@ HTML_TEMPLATE = """
         </div>
 
         <!-- Action Callout CHỈ HIỆN khi người dùng bấm "TẠO KỊCH BẢN ĐỂ DUYỆT" (đã xong bước 1 & 2 và đang tạm dừng chờ duyệt) -->
-        <div v-else-if="!pipelineState.is_running && pipelineState.steps[1] && pipelineState.steps[1].status === 'done' && pipelineState.steps[2] && pipelineState.steps[2].status === 'idle'"
+        <div v-else-if="!pipelineState.is_running && Array.isArray(pipelineState.steps) && pipelineState.steps[1] && pipelineState.steps[1].status === 'done' && pipelineState.steps[2] && pipelineState.steps[2].status === 'idle'"
           class="p-5 rounded-2xl bg-gradient-to-r from-indigo-950 via-purple-950 to-slate-900 border-2 border-indigo-500/60 flex items-center justify-between gap-4 flex-wrap shadow-xl">
           <div class="space-y-1">
             <h3 class="text-sm font-extrabold text-white flex items-center gap-2">
@@ -7678,13 +7678,14 @@ HTML_TEMPLATE = """
       },
       watch: {
         currentTab(newTab) {
-          if (newTab === 'market') {
+          const hasStudio = !this.isStudioStandalone || Boolean(this.studioConn && this.studioConn.apiUrl);
+          if (newTab === 'market' && hasStudio) {
             this.refreshCrawlCenter(false);
             this.startCrawlCenterPolling();
           } else {
             this.stopCrawlCenterPolling();
           }
-          if (newTab === 'reup') {
+          if (newTab === 'reup' && hasStudio) {
             this.loadCreatorCrawlerAll();
             this.startCreatorSyncPolling();
           } else {
@@ -7858,16 +7859,21 @@ HTML_TEMPLATE = """
           }
           let marketTick = 0;
           this.pollTimer = setInterval(async () => {
+            if (this.isStudioStandalone && !(this.studioConn && this.studioConn.apiUrl)) {
+              return;
+            }
             try {
               const res = await fetch('/api/pipeline_status');
               const data = await res.json();
-              this.pipelineState = data;
+              if (res.ok && data && Array.isArray(data.steps)) {
+                this.pipelineState = data;
 
-              // Tự động load video khi vừa render xong
-              if (data.current_step_id === 'done' && data.video_filename && !this.latestVideoUrl.includes(data.video_filename)) {
-                this.latestVideoUrl = '/api/video/' + data.video_filename;
-                this.latestCaption = data.caption;
-                this.previewMode = 'video';
+                // Tự động load video khi vừa render xong
+                if (data.current_step_id === 'done' && data.video_filename && !this.latestVideoUrl.includes(data.video_filename)) {
+                  this.latestVideoUrl = '/api/video/' + data.video_filename;
+                  this.latestCaption = data.caption;
+                  this.previewMode = 'video';
+                }
               }
             } catch(e) {}
 
