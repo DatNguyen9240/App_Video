@@ -2737,11 +2737,11 @@ HTML_TEMPLATE = """
             </button>
             <button type="button" @click="syncSupabase('push')" :disabled="!supabaseStatus.connected || supabaseSyncing"
               class="px-3 py-1.5 rounded-lg datta-btn-purple text-xs font-bold cursor-pointer disabled:opacity-50">
-              ☁️⬆ Đẩy toàn bộ SQLite hiện có lên Supabase
+              ☁️⬆ Đồng bộ dữ liệu từ máy/RAM lên Supabase
             </button>
             <button type="button" @click="syncSupabase('pull')" :disabled="!supabaseStatus.connected || supabaseSyncing"
               class="px-3 py-1.5 rounded-lg border border-emerald-500/40 text-emerald-600 text-xs font-bold cursor-pointer disabled:opacity-50">
-              ☁️⬇ Kéo dữ liệu Supabase về máy này
+              ☁️⬇ Nạp lại dữ liệu từ Supabase
             </button>
           </div>
           <div v-if="supabaseStatus.connected && supabaseStatus.counts" class="text-[11px] opacity-75 font-mono">
@@ -4937,7 +4937,7 @@ HTML_TEMPLATE = """
           <div class="space-y-3 pt-2 border-t border-slate-800/80">
             <div class="flex items-center justify-between">
               <h3 class="text-xs font-bold uppercase tracking-wider text-amber-400 flex items-center gap-2">
-                <i class="fa-solid fa-key"></i> 8. Quản Lý Gemini API Keys (SQLite DB + Xoay Vòng Tự Động)
+                <i class="fa-solid fa-key"></i> 8. Quản Lý Gemini API Keys (Cloud DB + Xoay Vòng Tự Động)
               </h3>
               <span class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-950/60 text-emerald-300 border border-emerald-700/40">
                 Ưu tiên DB • Tự động fallback .env
@@ -4956,7 +4956,7 @@ HTML_TEMPLATE = """
             </div>
 
             <div v-if="geminiKeys.length === 0" class="text-[11px] text-slate-400 bg-slate-900/50 rounded-xl p-3 border border-slate-800">
-              Chưa có key nào trong SQLite DB — hệ thống đang tự động dùng <code class="text-amber-300">GEMINI_API_KEY</code> từ file <code class="text-amber-300">.env</code>.
+              Chưa có key nào trong Cloud DB (Supabase) — nếu có <code class="text-amber-300">GEMINI_API_KEY</code> trong file <code class="text-amber-300">.env</code> hệ thống sẽ tự dùng dự phòng.
             </div>
 
             <div v-else class="space-y-1.5">
@@ -8897,7 +8897,7 @@ HTML_TEMPLATE = """
               this.newGeminiKey = '';
               this.newGeminiLabel = '';
               await this.loadGeminiKeys();
-              this.notify('✅ Đã lưu GEMINI_API_KEY vào SQLite DB!', 'success');
+              this.notify('✅ Đã lưu GEMINI_API_KEY vào Cloud DB!', 'success');
             } else {
               this.notify(data.error || 'Lỗi thêm key', 'error');
             }
@@ -8943,7 +8943,7 @@ HTML_TEMPLATE = """
               this.newProxyLabel = '';
               this.proxyTestResult = null;
               await this.loadProxies();
-              this.notify('✅ Đã lưu Proxy vào SQLite DB!', 'success');
+              this.notify('✅ Đã lưu Proxy vào Cloud DB!', 'success');
             } else {
               this.notify(data.error || 'Lỗi thêm proxy', 'error');
             }
@@ -9056,7 +9056,7 @@ HTML_TEMPLATE = """
             const data = await res.json();
             if (res.ok && data.success) {
               this.supabaseSyncResult = { direction, detail: data.pushed || data.pulled || {} };
-              this.notify(direction === 'push' ? '✅ Đã đẩy dữ liệu SQLite lên Supabase!' : '✅ Đã kéo dữ liệu từ Supabase về máy!', 'success');
+              this.notify(direction === 'push' ? '✅ Đã đồng bộ dữ liệu lên Supabase!' : '✅ Đã nạp lại dữ liệu từ Supabase!', 'success');
               await this.loadSupabaseStatus();
               await this.loadGeminiKeys();
               await this.loadProxies();
