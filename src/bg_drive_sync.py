@@ -63,12 +63,24 @@ def _download_drive_bg_file(file_id: str, dest_path: Path) -> bool:
         return False
 
 
+def _resolve_bg_folder_id(folder_id: str = "") -> str:
+    fid = str(folder_id or "").strip()
+    if fid and fid != DEFAULT_BG_DRIVE_FOLDER_ID:
+        return fid
+    try:
+        import drive_sync_orchestrator
+        return drive_sync_orchestrator.load_drive_sync_config().get("bg_folder_id") or DEFAULT_BG_DRIVE_FOLDER_ID
+    except Exception:
+        return fid or DEFAULT_BG_DRIVE_FOLDER_ID
+
+
 def fetch_background_from_drive(
     mode_or_category: str = "random",
-    folder_id: str = DEFAULT_BG_DRIVE_FOLDER_ID,
+    folder_id: str = "",
     cache_dir: Path = TMP_BG_CACHE_DIR,
 ) -> Optional[str]:
     """Fetch a matching background video from Drive into temporary cache (`output/tmp_bg/`)."""
+    folder_id = _resolve_bg_folder_id(folder_id)
     cache_dir.mkdir(parents=True, exist_ok=True)
     key = (mode_or_category or "random").strip().lower()
     kws = CATEGORY_KEYWORDS.get(key, (key,)) if key not in ("random", "auto", "gameplay") else ()

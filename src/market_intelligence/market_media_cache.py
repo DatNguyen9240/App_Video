@@ -37,14 +37,20 @@ def _convert_to_clean_jpeg(src_path: Path, dst_path: Path) -> bool:
         return False
 
 
-def _download_drive_raw(file_id: str, raw_path: Path) -> bool:
+def _download_drive_raw(file_id: str, raw_path: Path, oauth_token: str = "") -> bool:
     try:
         import sys
         src_dir = str(BASE_DIR / "src")
         if src_dir not in sys.path:
             sys.path.insert(0, src_dir)
-        import meme_drive_sync
-        return meme_drive_sync.download_drive_file(file_id, raw_path, timeout=45)
+        try:
+            import drive_sync_orchestrator
+            return drive_sync_orchestrator.download_drive_file_with_oauth(
+                file_id, raw_path, oauth_token=oauth_token, timeout=45
+            )
+        except Exception:
+            import meme_drive_sync
+            return meme_drive_sync.download_drive_file(file_id, raw_path, timeout=45)
     except Exception:
         return False
 
@@ -65,6 +71,7 @@ def _download_url_raw(url: str, raw_path: Path) -> bool:
 def ensure_media_image_local(
     media_entry: Dict[str, Any] | str,
     cache_dir: Path = CACHE_DIR,
+    oauth_token: str = "",
 ) -> Optional[str]:
     """Ensure a crawled photo (`drive_file_id`, `url`, or `local_path`) is cached locally as a clean JPEG."""
     if isinstance(media_entry, str):
@@ -88,7 +95,7 @@ def ensure_media_image_local(
         if final_jpg.is_file() and final_jpg.stat().st_size > 1000:
             return str(final_jpg)
         raw_tmp = cache_dir / f"{safe_id}.raw"
-        ok = _download_drive_raw(safe_id, raw_tmp)
+        ok = _download_drive_raw(safe_id, raw_tmp, oauth_token=oauth_token)
         if ok and _convert_to_clean_jpeg(raw_tmp, final_jpg):
             raw_tmp.unlink(missing_ok=True)
             return str(final_jpg)

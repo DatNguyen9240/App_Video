@@ -467,6 +467,7 @@
             await this.apSaveLocalDrivePrefs();
             this.notify('Đăng nhập AutoPub Workspace thành công!', 'success');
             await this.loadAutopubAll();
+            await this.apSyncDriveWorkspaceConfig(true);
           }
         } catch (e) {
           this.autopub.authError = e.message || 'Xác thực thất bại';
@@ -503,11 +504,31 @@
       },
 
       // --- Google Drive Inventory ---
+      async apSyncDriveWorkspaceConfig(triggerStudioSync = false) {
+        try {
+          const cfg = await this.apFetch('/settings/drive-sync');
+          if (cfg && typeof this.triggerUnifiedDriveSync === 'function') {
+            const hasStudio = !this.autopub.standalone || Boolean(window.__studioHasBackend && window.__studioHasBackend());
+            if (hasStudio && triggerStudioSync) {
+              await this.triggerUnifiedDriveSync({
+                trigger: 'autopub_login',
+                meme_folder_id: cfg.memeFolderId || '',
+                bg_folder_id: cfg.bgFolderId || '',
+              });
+            }
+          }
+        } catch (e) {}
+      },
+
       async apLoadGdriveStatus() {
         try {
           const st = await this.apFetch('/media/gdrive/status');
           if (st) {
             this.autopub.gdriveStatus = Object.assign({}, this.autopub.gdriveStatus, st);
+            if (st.connected && localStorage.getItem('autopub_auto_upload_set') === null) {
+              this.autopub.autoUploadDrive = true;
+              await this.apSaveLocalDrivePrefs();
+            }
           }
         } catch (e) {
           this.autopub.gdriveStatus.connected = false;
@@ -558,6 +579,7 @@
       async apSaveLocalDrivePrefs() {
         if (this.autopub.standalone) return;
         try {
+          localStorage.setItem('autopub_auto_upload_set', '1');
           await fetch('/api/autopub/local-drive-prefs', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },

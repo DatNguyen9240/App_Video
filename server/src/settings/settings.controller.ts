@@ -131,4 +131,19 @@ export class SettingsController {
       platform,
     );
   }
+
+  @Get('drive-sync')
+  @ApiOperation({ summary: 'Get workspace-synced Google Drive folder configuration' })
+  getDriveSyncConfig(@Headers('x-user-id') userIdHeader?: string) {
+    return this.settingsService.getDriveSyncConfig(userIdHeader || DEFAULT_USER_ID);
+  }
+
+  @Put('drive-sync')
+  @ApiOperation({ summary: 'Save workspace-synced Google Drive folder configuration' })
+  saveDriveSyncConfig(
+    @Body() body: { memeFolderId?: string; bgFolderId?: string; autoUploadAfterRender?: boolean },
+    @Headers('x-user-id') userIdHeader?: string,
+  ) {
+    return this.settingsService.saveDriveSyncConfig(userIdHeader || DEFAULT_USER_ID, body || {});
+  }
 }

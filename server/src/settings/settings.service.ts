@@ -328,4 +328,71 @@ export class SettingsService {
 
     return null;
   }
+
+  async getDriveSyncConfig(userId: string) {
+    const row = await this.prisma.platformAppConfig.findUnique({
+      where: {
+        userId_platform_appId: {
+          userId,
+          platform: 'DRIVE_SYNC_CONFIG',
+          appId: 'default',
+        },
+      },
+    });
+    const defaults = {
+      memeFolderId: '1-IVf-pMDR2vUjNGDPGTZvi2qzg-GN4tC',
+      bgFolderId: '1EQRLENRmDnEZvpBH-wUnvXG-WKgJ2Bk4',
+      autoUploadAfterRender: true,
+    };
+    if (!row?.extraConfig) {
+      return defaults;
+    }
+    try {
+      const parsed = JSON.parse(row.extraConfig);
+      return {
+        memeFolderId: String(parsed?.memeFolderId || defaults.memeFolderId).trim() || defaults.memeFolderId,
+        bgFolderId: String(parsed?.bgFolderId || defaults.bgFolderId).trim() || defaults.bgFolderId,
+        autoUploadAfterRender:
+          parsed?.autoUploadAfterRender !== undefined ? Boolean(parsed.autoUploadAfterRender) : defaults.autoUploadAfterRender,
+      };
+    } catch {
+      return defaults;
+    }
+  }
+
+  async saveDriveSyncConfig(
+    userId: string,
+    dto: { memeFolderId?: string; bgFolderId?: string; autoUploadAfterRender?: boolean },
+  ) {
+    const current = await this.getDriveSyncConfig(userId);
+    const next = {
+      memeFolderId: String(dto.memeFolderId ?? current.memeFolderId).trim() || current.memeFolderId,
+      bgFolderId: String(dto.bgFolderId ?? current.bgFolderId).trim() || current.bgFolderId,
+      autoUploadAfterRender:
+        dto.autoUploadAfterRender !== undefined ? Boolean(dto.autoUploadAfterRender) : current.autoUploadAfterRender,
+    };
+    const encryptedDummy = this.encryptionService.encrypt('drive_sync_config');
+    await this.prisma.platformAppConfig.upsert({
+      where: {
+        userId_platform_appId: {
+          userId,
+          platform: 'DRIVE_SYNC_CONFIG',
+          appId: 'default',
+        },
+      },
+      create: {
+        userId,
+        platform: 'DRIVE_SYNC_CONFIG',
+        label: 'Google Drive Sync Folders',
+        appId: 'default',
+        appSecretEncrypted: encryptedDummy,
+        extraConfig: JSON.stringify(next),
+        isActive: true,
+      },
+      update: {
+        extraConfig: JSON.stringify(next),
+      },
+    });
+    return { success: true, ...next };
+  }
 }

@@ -355,12 +355,24 @@ def purge_legacy_gif_memes(memes_dir: Path = MEMES_DIR) -> int:
     return removed
 
 
+def _resolve_meme_folder_id(folder_id: str = "") -> str:
+    fid = str(folder_id or "").strip()
+    if fid:
+        return fid
+    try:
+        import drive_sync_orchestrator
+        return drive_sync_orchestrator.load_drive_sync_config().get("meme_folder_id") or DEFAULT_MEME_DRIVE_FOLDER_ID
+    except Exception:
+        return DEFAULT_MEME_DRIVE_FOLDER_ID
+
+
 def sync_drive_memes(
-    folder_id: str = DEFAULT_MEME_DRIVE_FOLDER_ID,
+    folder_id: str = "",
     max_workers: int = 6,
     reclassify_existing: bool = False,
 ) -> Dict[str, Any]:
     """Download Drive video memes, purge GIFs, reuse catalog metadata when available, and write catalog."""
+    folder_id = _resolve_meme_folder_id(folder_id)
     MEMES_VIDEO_DIR.mkdir(parents=True, exist_ok=True)
     removed_gifs = purge_legacy_gif_memes()
 
@@ -576,10 +588,11 @@ def sync_drive_memes(
 
 
 def start_sync_drive_memes_async(
-    folder_id: str = DEFAULT_MEME_DRIVE_FOLDER_ID,
+    folder_id: str = "",
     reclassify_existing: bool = False,
 ) -> Dict[str, Any]:
     """Start Drive meme sync in a background thread so UI never times out."""
+    folder_id = _resolve_meme_folder_id(folder_id)
     with _SYNC_LOCK:
         if _SYNC_STATE.get("running"):
             return {"started": False, "already_running": True, "status": dict(_SYNC_STATE)}
