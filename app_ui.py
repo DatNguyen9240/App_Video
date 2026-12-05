@@ -14,9 +14,11 @@ import os
 import sys
 import json
 import glob
+import hmac
 import ipaddress
 import random
 import re
+import secrets
 import time
 import threading
 import webbrowser
@@ -374,6 +376,151 @@ app.config["FINAL_DIR"] = FINAL_DIR
 from autopub_proxy import autopub_bp, autopub_api_base as _autopub_api_base, DEFAULT_USER_ID as _AUTOPUB_DEFAULT_USER_ID
 app.register_blueprint(autopub_bp)
 
+_STUDIO_ENV_LOCK = threading.Lock()
+
+
+def _read_studio_env_var(key: str) -> str:
+    env_val = os.environ.get(key, "").strip()
+    if env_val:
+        return env_val
+    if not os.path.exists(ENV_PATH):
+        return ""
+    try:
+        with open(ENV_PATH, "r", encoding="utf-8", errors="ignore") as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, _, v = line.partition("=")
+                if k.strip() == key:
+                    return v.strip().strip('"').strip("'")
+    except OSError:
+        return ""
+    return ""
+
+
+def _write_studio_env_var(key: str, val: str) -> None:
+    clean_val = str(val or "").replace("\r", "").replace("\n", "").strip()
+    with _STUDIO_ENV_LOCK:
+        lines = []
+        found = False
+        if os.path.exists(ENV_PATH):
+            with open(ENV_PATH, "r", encoding="utf-8", errors="ignore") as f:
+                for raw in f:
+                    s = raw.rstrip("\r\n")
+                    if s.strip() and not s.strip().startswith("#") and "=" in s:
+                        k, _, _ = s.partition("=")
+                        if k.strip() == key:
+                            lines.append(f"{key}={clean_val}")
+                            found = True
+                            continue
+                    lines.append(s)
+        if not found:
+            lines.append(f"{key}={clean_val}")
+        tmp_path = f"{ENV_PATH}.tmp.{os.getpid()}.{threading.get_ident()}"
+        with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines).rstrip("\n") + "\n")
+        os.replace(tmp_path, ENV_PATH)
+        os.environ[key] = clean_val
+
+
+def _get_studio_api_token() -> str:
+    return (
+        _read_studio_env_var("STUDIO_API_TOKEN")
+        or _read_studio_env_var("APP_STUDIO_API_TOKEN")
+    ).strip()
+
+
+def _is_loopback_studio_request() -> bool:
+    if (
+        request.headers.get("CF-Connecting-IP")
+        or request.headers.get("X-Forwarded-For")
+        or request.headers.get("X-Forwarded-Host")
+    ):
+        return False
+    remote = (request.remote_addr or "").strip()
+    if remote not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+        return False
+    origin = (request.headers.get("Origin") or "").strip().lower()
+    if origin and not (
+        origin.startswith("http://localhost")
+        or origin.startswith("http://127.0.0.1")
+        or origin.startswith("https://localhost")
+        or origin.startswith("https://127.0.0.1")
+    ):
+        return False
+    return True
+
+
+def _extract_studio_request_token() -> str:
+    x_tok = (request.headers.get("X-Studio-Token") or "").strip()
+    if x_tok:
+        return x_tok
+    auth_hdr = (request.headers.get("Authorization") or "").strip()
+    if auth_hdr.lower().startswith("bearer "):
+        return auth_hdr[7:].strip()
+    q_tok = (request.args.get("token") or "").strip()
+    return q_tok
+
+
+def _is_allowed_cors_origin(origin: str) -> bool:
+    raw = (_read_studio_env_var("STUDIO_CORS_ORIGINS") or "*").strip()
+    if raw == "*":
+        return True
+    origin_low = (origin or "").strip().lower().rstrip("/")
+    if not origin_low:
+        return False
+    for pattern in [p.strip().lower().rstrip("/") for p in raw.split(",") if p.strip()]:
+        if pattern == "*":
+            return True
+        if pattern.startswith("https://*."):
+            suffix = pattern[len("https://*"):]
+            if origin_low.startswith("https://") and origin_low.endswith(suffix):
+                return True
+        elif origin_low == pattern:
+            return True
+    return False
+
+
+@app.before_request
+def _enforce_studio_cors_and_auth():
+    path = request.path or ""
+    is_protected_path = path.startswith("/api/") or path.startswith("/output-final/")
+    if request.method == "OPTIONS" and is_protected_path:
+        return "", 204
+    if not is_protected_path or path == "/api/studio/ping":
+        return None
+
+    token = _get_studio_api_token()
+    if not token:
+        return None
+
+    require_local = _read_studio_env_var("STUDIO_REQUIRE_AUTH_LOCAL") == "1"
+    if _is_loopback_studio_request() and not require_local:
+        return None
+
+    provided = _extract_studio_request_token()
+    if not provided or not hmac.compare_digest(provided, token):
+        return jsonify({
+            "success": False,
+            "error": "Unauthorized: Thiếu hoặc sai Studio API Token.",
+        }), 401
+    return None
+
+
+@app.after_request
+def _attach_studio_cors_headers(resp):
+    origin = (request.headers.get("Origin") or "").strip()
+    if origin and _is_allowed_cors_origin(origin):
+        resp.headers["Access-Control-Allow-Origin"] = origin
+        resp.headers["Vary"] = "Origin"
+    elif (_read_studio_env_var("STUDIO_CORS_ORIGINS") or "*").strip() == "*":
+        resp.headers.setdefault("Access-Control-Allow-Origin", "*")
+    resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Studio-Token, X-User-Id"
+    resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+    resp.headers["Access-Control-Max-Age"] = "86400"
+    return resp
+
 
 def _auto_push_rendered_to_drive(output_path_or_name):
     if not output_path_or_name:
@@ -555,6 +702,13 @@ HTML_TEMPLATE = """
           </div>
         </div>
         <div class="flex items-center gap-2.5">
+          <button type="button" @click="studioConn.modalOpen = true"
+            :title="isStudioStandalone ? 'Cấu hình Studio Backend URL (Cloudflare Tunnel / VPS) & Token' : 'Trạng thái Studio Backend & Cấu hình kết nối Vercel'"
+            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-slate-300/60 text-[11px] font-semibold cursor-pointer hover:bg-slate-500/10">
+            <span :class="['w-2 h-2 rounded-full', studioConn.online && studioConn.authenticated ? 'bg-emerald-500' : (isStudioStandalone ? 'bg-amber-500' : 'bg-emerald-500')]"></span>
+            <span v-if="isStudioStandalone">Studio BE: {{ studioConn.online ? (studioConn.authenticated ? 'Online' : 'Sai Token') : (studioConn.apiUrl ? 'Offline' : 'Chưa nối') }}</span>
+            <span v-else>Studio Local</span>
+          </button>
           <span class="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-600">
             <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
             CapCut + VieNeu TTS
@@ -710,6 +864,43 @@ HTML_TEMPLATE = """
                 <button type="button" @click="sendOutputToAutopub(item)" class="px-2 py-1 rounded datta-btn-purple text-[10px] cursor-pointer">🚀 Đăng</button>
               </div>
             </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Kết nối Vercel Full UI <-> Studio Backend (CORS & Token) -->
+      <div class="datta-card p-5 space-y-3 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
+          <div>
+            <h2 class="text-sm font-bold"><i class="fa-solid fa-plug text-emerald-500 mr-1.5"></i>Kết nối Vercel Full UI ↔ Studio Backend (CORS &amp; Token)</h2>
+            <p class="text-[11px] opacity-70 mt-0.5">Luồng 3 chạy trên Railway; Luồng 1 &amp; 2 (Threads, Reup, FFmpeg) gọi về Studio Backend qua HTTPS Tunnel hoặc Local.</p>
+          </div>
+          <button type="button" @click="studioConn.modalOpen = true" class="px-3 py-1.5 rounded-lg datta-btn-teal text-xs cursor-pointer">
+            <i class="fa-solid fa-sliders mr-1"></i>Cấu hình kết nối
+          </button>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div class="p-3 rounded-xl border border-slate-200/80 space-y-2">
+            <div class="font-bold">1. Bảo mật Studio API Token (trên máy chạy <code>app_ui.py</code>)</div>
+            <div class="text-[11px] opacity-75">
+              Trạng thái: <span class="font-semibold" :class="studioConn.hasServerToken ? 'text-emerald-600' : 'text-amber-600'">{{ studioConn.hasServerToken ? ('Đã bật (' + studioConn.serverTokenMasked + ')') : 'Chưa đặt STUDIO_API_TOKEN' }}</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" @click="generateStudioApiToken()" class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">
+                🔑 Tạo / Đổi Studio API Token
+              </button>
+              <button type="button" @click="loadStudioSecurityStatus()" class="px-2.5 py-1.5 rounded-lg border cursor-pointer">
+                <i class="fa-solid fa-rotate"></i>
+              </button>
+            </div>
+            <div v-if="studioConn.generatedToken" class="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 font-mono text-[11px] break-all">
+              Token mới (chỉ hiện 1 lần, copy dán vào Vercel): <strong>{{ studioConn.generatedToken }}</strong>
+            </div>
+          </div>
+          <div class="p-3 rounded-xl border border-slate-200/80 space-y-1.5">
+            <div class="font-bold">2. Mở HTTPS Tunnel từ máy chạy <code>app_ui.py</code></div>
+            <div class="text-[11px] opacity-75">Chạy lệnh dưới đây trên máy chạy Studio để lấy URL HTTPS rồi dán vào nút <strong>Studio BE</strong> trên Vercel:</div>
+            <pre class="p-2 rounded-lg bg-slate-900 text-emerald-300 font-mono text-[11px] overflow-x-auto">cloudflared tunnel --url http://127.0.0.1:5000</pre>
           </div>
         </div>
       </div>
@@ -959,6 +1150,43 @@ HTML_TEMPLATE = """
                 <span>Đọc Voice CTA cuối video</span>
               </label>
             </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Kết nối Vercel Full UI <-> Studio Backend (CORS & Token) -->
+      <div class="datta-card p-5 space-y-3 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
+          <div>
+            <h2 class="text-sm font-bold"><i class="fa-solid fa-plug text-emerald-500 mr-1.5"></i>Kết nối Vercel Full UI ↔ Studio Backend (CORS &amp; Token)</h2>
+            <p class="text-[11px] opacity-70 mt-0.5">Luồng 3 chạy trên Railway; Luồng 1 &amp; 2 (Threads, Reup, FFmpeg) gọi về Studio Backend qua HTTPS Tunnel hoặc Local.</p>
+          </div>
+          <button type="button" @click="studioConn.modalOpen = true" class="px-3 py-1.5 rounded-lg datta-btn-teal text-xs cursor-pointer">
+            <i class="fa-solid fa-sliders mr-1"></i>Cấu hình kết nối
+          </button>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div class="p-3 rounded-xl border border-slate-200/80 space-y-2">
+            <div class="font-bold">1. Bảo mật Studio API Token (trên máy chạy <code>app_ui.py</code>)</div>
+            <div class="text-[11px] opacity-75">
+              Trạng thái: <span class="font-semibold" :class="studioConn.hasServerToken ? 'text-emerald-600' : 'text-amber-600'">{{ studioConn.hasServerToken ? ('Đã bật (' + studioConn.serverTokenMasked + ')') : 'Chưa đặt STUDIO_API_TOKEN' }}</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" @click="generateStudioApiToken()" class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">
+                🔑 Tạo / Đổi Studio API Token
+              </button>
+              <button type="button" @click="loadStudioSecurityStatus()" class="px-2.5 py-1.5 rounded-lg border cursor-pointer">
+                <i class="fa-solid fa-rotate"></i>
+              </button>
+            </div>
+            <div v-if="studioConn.generatedToken" class="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 font-mono text-[11px] break-all">
+              Token mới (chỉ hiện 1 lần, copy dán vào Vercel): <strong>{{ studioConn.generatedToken }}</strong>
+            </div>
+          </div>
+          <div class="p-3 rounded-xl border border-slate-200/80 space-y-1.5">
+            <div class="font-bold">2. Mở HTTPS Tunnel từ máy chạy <code>app_ui.py</code></div>
+            <div class="text-[11px] opacity-75">Chạy lệnh dưới đây trên máy chạy Studio để lấy URL HTTPS rồi dán vào nút <strong>Studio BE</strong> trên Vercel:</div>
+            <pre class="p-2 rounded-lg bg-slate-900 text-emerald-300 font-mono text-[11px] overflow-x-auto">cloudflared tunnel --url http://127.0.0.1:5000</pre>
           </div>
         </div>
       </div>
@@ -1918,6 +2146,43 @@ HTML_TEMPLATE = """
           </div>
         </div>
       </div>
+
+      <!-- Kết nối Vercel Full UI <-> Studio Backend (CORS & Token) -->
+      <div class="datta-card p-5 space-y-3 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
+          <div>
+            <h2 class="text-sm font-bold"><i class="fa-solid fa-plug text-emerald-500 mr-1.5"></i>Kết nối Vercel Full UI ↔ Studio Backend (CORS &amp; Token)</h2>
+            <p class="text-[11px] opacity-70 mt-0.5">Luồng 3 chạy trên Railway; Luồng 1 &amp; 2 (Threads, Reup, FFmpeg) gọi về Studio Backend qua HTTPS Tunnel hoặc Local.</p>
+          </div>
+          <button type="button" @click="studioConn.modalOpen = true" class="px-3 py-1.5 rounded-lg datta-btn-teal text-xs cursor-pointer">
+            <i class="fa-solid fa-sliders mr-1"></i>Cấu hình kết nối
+          </button>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div class="p-3 rounded-xl border border-slate-200/80 space-y-2">
+            <div class="font-bold">1. Bảo mật Studio API Token (trên máy chạy <code>app_ui.py</code>)</div>
+            <div class="text-[11px] opacity-75">
+              Trạng thái: <span class="font-semibold" :class="studioConn.hasServerToken ? 'text-emerald-600' : 'text-amber-600'">{{ studioConn.hasServerToken ? ('Đã bật (' + studioConn.serverTokenMasked + ')') : 'Chưa đặt STUDIO_API_TOKEN' }}</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" @click="generateStudioApiToken()" class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">
+                🔑 Tạo / Đổi Studio API Token
+              </button>
+              <button type="button" @click="loadStudioSecurityStatus()" class="px-2.5 py-1.5 rounded-lg border cursor-pointer">
+                <i class="fa-solid fa-rotate"></i>
+              </button>
+            </div>
+            <div v-if="studioConn.generatedToken" class="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 font-mono text-[11px] break-all">
+              Token mới (chỉ hiện 1 lần, copy dán vào Vercel): <strong>{{ studioConn.generatedToken }}</strong>
+            </div>
+          </div>
+          <div class="p-3 rounded-xl border border-slate-200/80 space-y-1.5">
+            <div class="font-bold">2. Mở HTTPS Tunnel từ máy chạy <code>app_ui.py</code></div>
+            <div class="text-[11px] opacity-75">Chạy lệnh dưới đây trên máy chạy Studio để lấy URL HTTPS rồi dán vào nút <strong>Studio BE</strong> trên Vercel:</div>
+            <pre class="p-2 rounded-lg bg-slate-900 text-emerald-300 font-mono text-[11px] overflow-x-auto">cloudflared tunnel --url http://127.0.0.1:5000</pre>
+          </div>
+        </div>
+      </div>
     </main>
 
     <!-- VIEW: QUẢN LÝ TÀI KHOẢN (Member Tool & Cookie Crawl) -->
@@ -2057,6 +2322,43 @@ HTML_TEMPLATE = """
           </div>
         </div>
       </div>
+
+      <!-- Kết nối Vercel Full UI <-> Studio Backend (CORS & Token) -->
+      <div class="datta-card p-5 space-y-3 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
+          <div>
+            <h2 class="text-sm font-bold"><i class="fa-solid fa-plug text-emerald-500 mr-1.5"></i>Kết nối Vercel Full UI ↔ Studio Backend (CORS &amp; Token)</h2>
+            <p class="text-[11px] opacity-70 mt-0.5">Luồng 3 chạy trên Railway; Luồng 1 &amp; 2 (Threads, Reup, FFmpeg) gọi về Studio Backend qua HTTPS Tunnel hoặc Local.</p>
+          </div>
+          <button type="button" @click="studioConn.modalOpen = true" class="px-3 py-1.5 rounded-lg datta-btn-teal text-xs cursor-pointer">
+            <i class="fa-solid fa-sliders mr-1"></i>Cấu hình kết nối
+          </button>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div class="p-3 rounded-xl border border-slate-200/80 space-y-2">
+            <div class="font-bold">1. Bảo mật Studio API Token (trên máy chạy <code>app_ui.py</code>)</div>
+            <div class="text-[11px] opacity-75">
+              Trạng thái: <span class="font-semibold" :class="studioConn.hasServerToken ? 'text-emerald-600' : 'text-amber-600'">{{ studioConn.hasServerToken ? ('Đã bật (' + studioConn.serverTokenMasked + ')') : 'Chưa đặt STUDIO_API_TOKEN' }}</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" @click="generateStudioApiToken()" class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">
+                🔑 Tạo / Đổi Studio API Token
+              </button>
+              <button type="button" @click="loadStudioSecurityStatus()" class="px-2.5 py-1.5 rounded-lg border cursor-pointer">
+                <i class="fa-solid fa-rotate"></i>
+              </button>
+            </div>
+            <div v-if="studioConn.generatedToken" class="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 font-mono text-[11px] break-all">
+              Token mới (chỉ hiện 1 lần, copy dán vào Vercel): <strong>{{ studioConn.generatedToken }}</strong>
+            </div>
+          </div>
+          <div class="p-3 rounded-xl border border-slate-200/80 space-y-1.5">
+            <div class="font-bold">2. Mở HTTPS Tunnel từ máy chạy <code>app_ui.py</code></div>
+            <div class="text-[11px] opacity-75">Chạy lệnh dưới đây trên máy chạy Studio để lấy URL HTTPS rồi dán vào nút <strong>Studio BE</strong> trên Vercel:</div>
+            <pre class="p-2 rounded-lg bg-slate-900 text-emerald-300 font-mono text-[11px] overflow-x-auto">cloudflared tunnel --url http://127.0.0.1:5000</pre>
+          </div>
+        </div>
+      </div>
     </main>
 
     <!-- VIEW: HỆ THỐNG (API Keys & Proxy dùng chung) -->
@@ -2119,6 +2421,43 @@ HTML_TEMPLATE = """
               <div class="font-mono truncate">{{ px.proxy_url || px.url }}</div>
               <button type="button" @click="deleteProxy(px.id)" class="px-2 py-1 rounded bg-rose-600 text-white text-[11px] shrink-0 cursor-pointer">Xóa</button>
             </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Kết nối Vercel Full UI <-> Studio Backend (CORS & Token) -->
+      <div class="datta-card p-5 space-y-3 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
+          <div>
+            <h2 class="text-sm font-bold"><i class="fa-solid fa-plug text-emerald-500 mr-1.5"></i>Kết nối Vercel Full UI ↔ Studio Backend (CORS &amp; Token)</h2>
+            <p class="text-[11px] opacity-70 mt-0.5">Luồng 3 chạy trên Railway; Luồng 1 &amp; 2 (Threads, Reup, FFmpeg) gọi về Studio Backend qua HTTPS Tunnel hoặc Local.</p>
+          </div>
+          <button type="button" @click="studioConn.modalOpen = true" class="px-3 py-1.5 rounded-lg datta-btn-teal text-xs cursor-pointer">
+            <i class="fa-solid fa-sliders mr-1"></i>Cấu hình kết nối
+          </button>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div class="p-3 rounded-xl border border-slate-200/80 space-y-2">
+            <div class="font-bold">1. Bảo mật Studio API Token (trên máy chạy <code>app_ui.py</code>)</div>
+            <div class="text-[11px] opacity-75">
+              Trạng thái: <span class="font-semibold" :class="studioConn.hasServerToken ? 'text-emerald-600' : 'text-amber-600'">{{ studioConn.hasServerToken ? ('Đã bật (' + studioConn.serverTokenMasked + ')') : 'Chưa đặt STUDIO_API_TOKEN' }}</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" @click="generateStudioApiToken()" class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">
+                🔑 Tạo / Đổi Studio API Token
+              </button>
+              <button type="button" @click="loadStudioSecurityStatus()" class="px-2.5 py-1.5 rounded-lg border cursor-pointer">
+                <i class="fa-solid fa-rotate"></i>
+              </button>
+            </div>
+            <div v-if="studioConn.generatedToken" class="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 font-mono text-[11px] break-all">
+              Token mới (chỉ hiện 1 lần, copy dán vào Vercel): <strong>{{ studioConn.generatedToken }}</strong>
+            </div>
+          </div>
+          <div class="p-3 rounded-xl border border-slate-200/80 space-y-1.5">
+            <div class="font-bold">2. Mở HTTPS Tunnel từ máy chạy <code>app_ui.py</code></div>
+            <div class="text-[11px] opacity-75">Chạy lệnh dưới đây trên máy chạy Studio để lấy URL HTTPS rồi dán vào nút <strong>Studio BE</strong> trên Vercel:</div>
+            <pre class="p-2 rounded-lg bg-slate-900 text-emerald-300 font-mono text-[11px] overflow-x-auto">cloudflared tunnel --url http://127.0.0.1:5000</pre>
           </div>
         </div>
       </div>
@@ -6293,6 +6632,43 @@ HTML_TEMPLATE = """
           </div>
         </div>
       </div>
+
+      <!-- Kết nối Vercel Full UI <-> Studio Backend (CORS & Token) -->
+      <div class="datta-card p-5 space-y-3 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
+          <div>
+            <h2 class="text-sm font-bold"><i class="fa-solid fa-plug text-emerald-500 mr-1.5"></i>Kết nối Vercel Full UI ↔ Studio Backend (CORS &amp; Token)</h2>
+            <p class="text-[11px] opacity-70 mt-0.5">Luồng 3 chạy trên Railway; Luồng 1 &amp; 2 (Threads, Reup, FFmpeg) gọi về Studio Backend qua HTTPS Tunnel hoặc Local.</p>
+          </div>
+          <button type="button" @click="studioConn.modalOpen = true" class="px-3 py-1.5 rounded-lg datta-btn-teal text-xs cursor-pointer">
+            <i class="fa-solid fa-sliders mr-1"></i>Cấu hình kết nối
+          </button>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div class="p-3 rounded-xl border border-slate-200/80 space-y-2">
+            <div class="font-bold">1. Bảo mật Studio API Token (trên máy chạy <code>app_ui.py</code>)</div>
+            <div class="text-[11px] opacity-75">
+              Trạng thái: <span class="font-semibold" :class="studioConn.hasServerToken ? 'text-emerald-600' : 'text-amber-600'">{{ studioConn.hasServerToken ? ('Đã bật (' + studioConn.serverTokenMasked + ')') : 'Chưa đặt STUDIO_API_TOKEN' }}</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" @click="generateStudioApiToken()" class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">
+                🔑 Tạo / Đổi Studio API Token
+              </button>
+              <button type="button" @click="loadStudioSecurityStatus()" class="px-2.5 py-1.5 rounded-lg border cursor-pointer">
+                <i class="fa-solid fa-rotate"></i>
+              </button>
+            </div>
+            <div v-if="studioConn.generatedToken" class="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 font-mono text-[11px] break-all">
+              Token mới (chỉ hiện 1 lần, copy dán vào Vercel): <strong>{{ studioConn.generatedToken }}</strong>
+            </div>
+          </div>
+          <div class="p-3 rounded-xl border border-slate-200/80 space-y-1.5">
+            <div class="font-bold">2. Mở HTTPS Tunnel từ máy chạy <code>app_ui.py</code></div>
+            <div class="text-[11px] opacity-75">Chạy lệnh dưới đây trên máy chạy Studio để lấy URL HTTPS rồi dán vào nút <strong>Studio BE</strong> trên Vercel:</div>
+            <pre class="p-2 rounded-lg bg-slate-900 text-emerald-300 font-mono text-[11px] overflow-x-auto">cloudflared tunnel --url http://127.0.0.1:5000</pre>
+          </div>
+        </div>
+      </div>
     </main>
 
     <!-- Modal Raw JSON Market Item -->
@@ -6627,6 +7003,44 @@ HTML_TEMPLATE = """
       </div>
     </div>
 
+    <!-- Modal Cấu hình Studio Backend (Vercel Dual-Backend Bridge) -->
+    <div v-if="studioConn.modalOpen" class="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+      <div class="datta-card max-w-lg w-full p-5 space-y-4 text-xs shadow-2xl">
+        <div class="flex items-center justify-between border-b border-slate-200/70 pb-3">
+          <div>
+            <h3 class="text-sm font-bold"><i class="fa-solid fa-server text-sky-500 mr-1.5"></i>Kết nối Studio Backend (Luồng 1 &amp; 2)</h3>
+            <p class="text-[11px] opacity-70 mt-0.5">Luồng 3 chạy Railway Cloud · Luồng 1 &amp; 2 gọi về máy/VPS chạy <code>app_ui.py</code>.</p>
+          </div>
+          <button type="button" @click="studioConn.modalOpen = false" class="px-2 py-1 rounded border cursor-pointer">✕</button>
+        </div>
+        <div class="space-y-3">
+          <div>
+            <label class="font-semibold block mb-1">Studio Backend URL (Cloudflare Tunnel / VPS HTTPS):</label>
+            <input v-model="studioConn.apiUrl" type="text" placeholder="https://studio-xxx.trycloudflare.com"
+              class="w-full glass-input rounded-lg px-3 py-2 font-mono text-xs">
+          </div>
+          <div>
+            <label class="font-semibold block mb-1">Studio API Token (<code>STUDIO_API_TOKEN</code> trong <code>.env</code>):</label>
+            <input v-model="studioConn.token" type="password" placeholder="Dán Studio API Token..."
+              class="w-full glass-input rounded-lg px-3 py-2 font-mono text-xs">
+          </div>
+          <div v-if="studioConn.error" class="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-500 font-semibold">
+            {{ studioConn.error }}
+          </div>
+          <div v-else-if="studioConn.online && studioConn.authenticated" class="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 font-semibold">
+            ✅ Đã kết nối Studio Backend thành công!
+          </div>
+        </div>
+        <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-200/70">
+          <button type="button" @click="studioConn.modalOpen = false" class="px-3 py-1.5 rounded-lg border cursor-pointer">Đóng</button>
+          <button type="button" @click="saveStudioConnection()" :disabled="studioConn.checking"
+            class="px-4 py-1.5 rounded-lg datta-btn-teal cursor-pointer disabled:opacity-50">
+            {{ studioConn.checking ? 'Đang kiểm tra...' : 'Kiểm tra &amp; Lưu' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- Toast Notification (Floating, Non-intrusive) -->
     <div v-if="toast.show" 
          class="fixed bottom-6 right-6 z-50 px-4 py-3 rounded-xl shadow-2xl backdrop-blur-md border flex items-center gap-3 transition-all transform animate-pulse"
@@ -6648,6 +7062,21 @@ HTML_TEMPLATE = """
           currentTab: 'dashboard',
           sidebarCollapsed: false,
           uiDarkMode: (localStorage.getItem('app_video_theme') === 'dark'),
+          isStudioStandalone: Boolean(window.__STUDIO_API_CONFIG__ && window.__STUDIO_API_CONFIG__.standalone),
+          studioConn: {
+            modalOpen: false,
+            apiUrl: (window.__studioGetConfig ? window.__studioGetConfig().apiUrl : '') || '',
+            token: (window.__studioGetConfig ? window.__studioGetConfig().token : '') || '',
+            online: false,
+            authEnabled: false,
+            authenticated: true,
+            checking: false,
+            error: '',
+            hasServerToken: false,
+            serverTokenMasked: '',
+            generatedToken: '',
+            corsOrigins: '*'
+          },
           dashboardOverview: {
             total_videos: 0,
             threads_videos: 0,
@@ -7265,29 +7694,17 @@ HTML_TEMPLATE = """
       },
       mounted() {
         this.applyBodyTheme();
-        this.loadSettings();
-        this.loadTtsVoices();
-        this.loadBgmList();
-        this.loadCurrentScript();
-        this.loadLatestVideo();
-        this.loadDailyTrendingTopics(false);
-        this.loadDirectorConfig();
-        this.loadGeminiKeys();
-        this.loadProxies();
-        this.loadAvatarGallery();
-        this.loadMarketDashboard();
-        this.loadReupCookieStatus();
-        this.loadReupSettings();
-        this.loadDashboardOverview();
-        this.loadReupJobs();
-        this.loadCreatorCrawlerState();
         this.initAutopubFromUrl();
-        this.loadThreadsQueueJobs();
+        this.checkStudioBackendHealth();
+        if (!this.isStudioStandalone || (this.studioConn && this.studioConn.apiUrl)) {
+          this.loadStudioBootstrapAll();
+          this.loadStudioSecurityStatus();
+        }
         this.startStatusPolling();
-        if (this.currentTab === 'market') {
+        if (this.currentTab === 'market' && (!this.isStudioStandalone || (this.studioConn && this.studioConn.apiUrl))) {
           this.startCrawlCenterPolling();
         }
-        if (this.currentTab === 'reup') {
+        if (this.currentTab === 'reup' && (!this.isStudioStandalone || (this.studioConn && this.studioConn.apiUrl))) {
           this.startCreatorSyncPolling();
         }
       },
@@ -7300,6 +7717,107 @@ HTML_TEMPLATE = """
         this.stopCreatorSyncPolling();
       },
       methods: {
+        loadStudioBootstrapAll() {
+          this.loadSettings();
+          this.loadTtsVoices();
+          this.loadBgmList();
+          this.loadCurrentScript();
+          this.loadLatestVideo();
+          this.loadDailyTrendingTopics(false);
+          this.loadDirectorConfig();
+          this.loadGeminiKeys();
+          this.loadProxies();
+          this.loadAvatarGallery();
+          this.loadMarketDashboard();
+          this.loadReupCookieStatus();
+          this.loadReupSettings();
+          this.loadDashboardOverview();
+          this.loadReupJobs();
+          this.loadCreatorCrawlerState();
+          this.loadThreadsQueueJobs();
+        },
+        async checkStudioBackendHealth() {
+          if (this.isStudioStandalone && !(this.studioConn.apiUrl || '').trim()) {
+            this.studioConn.online = false;
+            this.studioConn.authenticated = false;
+            this.studioConn.error = '';
+            return;
+          }
+          try {
+            const res = await fetch('/api/studio/ping');
+            const data = await res.json().catch(() => ({}));
+            this.studioConn.online = Boolean(res.ok && data.ok);
+            this.studioConn.authEnabled = Boolean(data.auth_enabled);
+            this.studioConn.authenticated = Boolean(data.authenticated !== false);
+            this.studioConn.error = this.studioConn.authenticated ? '' : 'Studio API Token chưa khớp.';
+          } catch (e) {
+            this.studioConn.online = false;
+            this.studioConn.authenticated = false;
+            this.studioConn.error = 'Không kết nối được tới Studio Backend.';
+          }
+        },
+        async saveStudioConnection() {
+          const url = String(this.studioConn.apiUrl || '').trim().replace(/[/]+$/, '');
+          const tok = String(this.studioConn.token || '').trim();
+          this.studioConn.checking = true;
+          this.studioConn.error = '';
+          try {
+            if (window.__studioSetConfig) {
+              window.__studioSetConfig(url, tok);
+            }
+            await this.checkStudioBackendHealth();
+            if (this.studioConn.online && this.studioConn.authenticated) {
+              this.studioConn.modalOpen = false;
+              this.loadStudioBootstrapAll();
+              this.loadStudioSecurityStatus();
+              if (this.autopub && this.autopub.subtab === 'create') {
+                this.loadAutopubStudioVideos(false);
+              }
+              this.notify('✅ Đã kết nối Studio Backend thành công!', 'success');
+            } else if (!this.studioConn.online) {
+              this.studioConn.error = 'Không kết nối được tới URL Studio Backend. Kiểm tra tunnel/CORS.';
+            } else {
+              this.studioConn.error = 'Studio Backend đang bật bảo mật nhưng Token chưa đúng.';
+            }
+          } finally {
+            this.studioConn.checking = false;
+          }
+        },
+        async loadStudioSecurityStatus() {
+          try {
+            const res = await fetch('/api/studio/security');
+            const data = await res.json();
+            if (data && data.success) {
+              this.studioConn.hasServerToken = Boolean(data.has_token);
+              this.studioConn.serverTokenMasked = data.token_masked || '';
+              this.studioConn.corsOrigins = data.cors_origins || '*';
+            }
+          } catch (e) {}
+        },
+        async generateStudioApiToken() {
+          try {
+            const res = await fetch('/api/studio/security', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ generate: true })
+            });
+            const data = await res.json();
+            if (data && data.success) {
+              this.studioConn.hasServerToken = true;
+              this.studioConn.serverTokenMasked = data.token_masked || '';
+              this.studioConn.generatedToken = data.token || '';
+              if (this.isStudioStandalone && data.token && window.__studioSetConfig) {
+                this.studioConn.token = data.token;
+                window.__studioSetConfig(this.studioConn.apiUrl, data.token);
+              }
+              this.notify('🔑 Đã tạo Studio API Token mới và lưu vào .env!', 'success');
+            } else {
+              this.notify((data && data.error) || 'Không tạo được Studio Token.', 'error');
+            }
+          } catch (e) {
+            this.notify('Lỗi tạo Studio Token: ' + e, 'error');
+          }
+        },
         async loadDailyTrendingTopics(force = false) {
           this.isRefreshingTrends = true;
           try {
@@ -10493,6 +11011,62 @@ def favicon():
     return "", 204
 
 
+@app.route("/api/studio/ping", methods=["GET"])
+def api_studio_ping():
+    """Health & auth check endpoint for Vercel/remote Studio UI."""
+    token = _get_studio_api_token()
+    if not token:
+        is_auth = True
+    elif _is_loopback_studio_request() and _read_studio_env_var("STUDIO_REQUIRE_AUTH_LOCAL") != "1":
+        is_auth = True
+    else:
+        provided = _extract_studio_request_token()
+        is_auth = bool(provided and hmac.compare_digest(provided, token))
+    return jsonify({
+        "ok": True,
+        "service": "threads-reup-studio",
+        "auth_enabled": bool(token),
+        "authenticated": is_auth,
+        "loopback": _is_loopback_studio_request(),
+    })
+
+
+@app.route("/api/studio/security", methods=["GET", "POST"])
+def api_studio_security():
+    """Manage Studio API Token for remote Vercel/Tunnel access."""
+    token = _get_studio_api_token()
+    cors_origins = (_read_studio_env_var("STUDIO_CORS_ORIGINS") or "*").strip()
+    if request.method == "GET":
+        masked = (token[:4] + "****" + token[-4:]) if len(token) >= 10 else ("****" if token else "")
+        return jsonify({
+            "success": True,
+            "has_token": bool(token),
+            "token_masked": masked,
+            "cors_origins": cors_origins,
+        })
+
+    body = request.get_json(silent=True) or {}
+    new_token = str(body.get("token") or "").strip()
+    if body.get("generate") or not new_token:
+        new_token = "st_" + secrets.token_urlsafe(24)
+    _write_studio_env_var("STUDIO_API_TOKEN", new_token)
+    if body.get("cors_origins"):
+        _write_studio_env_var("STUDIO_CORS_ORIGINS", str(body["cors_origins"]).strip())
+    masked = (new_token[:4] + "****" + new_token[-4:]) if len(new_token) >= 10 else "****"
+    return jsonify({
+        "success": True,
+        "has_token": True,
+        "token": new_token,
+        "token_masked": masked,
+        "cors_origins": _read_studio_env_var("STUDIO_CORS_ORIGINS") or "*",
+    })
+
+
+@app.route("/api/threads/crawl_config", methods=["GET"])
+def api_threads_crawl_config():
+    return jsonify({"success": True, **get_crawl_config_payload()})
+
+
 @app.route("/api/pipeline_status")
 def api_pipeline_status():
     """Endpoint trả về trạng thái thời gian thực của quy trình sản xuất video."""
@@ -13144,6 +13718,12 @@ def api_creator_reup_run_selected():
 
 
 def start_studio(port=5000, auto_open=True):
+    try:
+        port = int(os.environ.get("PORT", port))
+    except (TypeError, ValueError):
+        pass
+    if os.environ.get("APP_VIDEO_NO_BROWSER", "0") == "1":
+        auto_open = False
     print("\n" + "╔" + "═" * 58 + "╗")
     print("║     🎬 THREADS VIDEO AUTOMATION STUDIO 2.0 (AI DIRECTOR)  ║")
     print("╚" + "═" * 58 + "╝")
@@ -13157,7 +13737,7 @@ def start_studio(port=5000, auto_open=True):
     if auto_open:
         threading.Timer(1.2, lambda: webbrowser.open(f"http://localhost:{port}")).start()
     bind_host = os.environ.get("APP_VIDEO_HOST", "127.0.0.1").strip() or "127.0.0.1"
-    app.run(host=bind_host, port=port, debug=False)
+    app.run(host=bind_host, port=port, debug=False, threaded=True)
 
 
 if __name__ == "__main__":

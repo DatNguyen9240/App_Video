@@ -1,6 +1,6 @@
 {
   "rewrites": [
     { "source": "/accounts", "destination": "/index.html" },
-    { "source": "/((?!config\\.js$|autopub_mixin\\.js$|dashboard_theme\\.css$|favicon\\.ico$).*)", "destination": "/index.html" }
+    { "source": "/((?!config\\.js$|studio_bridge\\.js$|autopub_mixin\\.js$|dashboard_theme\\.css$|favicon\\.ico$).*)", "destination": "/index.html" }
   ]
 }

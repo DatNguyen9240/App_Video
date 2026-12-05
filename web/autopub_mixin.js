@@ -401,9 +401,10 @@
           } else if (subtab === 'accounts') {
             await this.loadAutopubAccounts();
           } else if (subtab === 'create') {
+            const hasStudio = !this.autopub.standalone || Boolean(window.__studioHasBackend && window.__studioHasBackend());
             await Promise.all([
               this.loadAutopubAccounts(),
-              this.autopub.standalone ? this.loadAutopubMedia() : this.loadAutopubStudioVideos(true)
+              hasStudio ? this.loadAutopubStudioVideos(true) : this.loadAutopubMedia()
             ]);
           } else if (subtab === 'content') {
             await this.loadAutopubContents();
@@ -671,7 +672,8 @@
 
       // --- Studio Videos & Create Post ---
       async loadAutopubStudioVideos(autoLoadFirst = false) {
-        if (this.autopub.standalone) {
+        const hasStudio = !this.autopub.standalone || Boolean(window.__studioHasBackend && window.__studioHasBackend());
+        if (!hasStudio) {
           this.autopub.studioVideos = [];
           return;
         }

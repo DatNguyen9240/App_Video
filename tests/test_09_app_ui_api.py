@@ -88,6 +88,117 @@ class TestAppUiApi(unittest.TestCase):
         data = res.get_json()
         self.assertTrue(data.get("success", False))
 
+    def test_studio_cors_and_remote_token_auth(self):
+        """CORS headers, OPTIONS preflight, and STUDIO_API_TOKEN enforcement for remote origins."""
+        import tempfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = os.path.join(tmp, ".env")
+            with patch.object(app_ui, "ENV_PATH", env_file), \
+                 patch.dict(os.environ, {"STUDIO_API_TOKEN": "st_test_secret_123", "STUDIO_CORS_ORIGINS": "*"}):
+                # 1. OPTIONS preflight succeeds with CORS headers
+                opt = self.client.open(
+                    "/api/pipeline_status",
+                    method="OPTIONS",
+                    headers={"Origin": "https://my-studio.vercel.app"},
+                )
+                self.assertEqual(opt.status_code, 204)
+                self.assertEqual(opt.headers.get("Access-Control-Allow-Origin"), "https://my-studio.vercel.app")
+                self.assertIn("X-Studio-Token", opt.headers.get("Access-Control-Allow-Headers", ""))
+
+                # 2. Local loopback without forwarding headers or remote origin works without token
+                local_res = self.client.get("/api/pipeline_status")
+                self.assertEqual(local_res.status_code, 200)
+
+                # 3. Remote origin / proxied request without token gets 401
+                remote_no_tok = self.client.get(
+                    "/api/pipeline_status",
+                    headers={"Origin": "https://my-studio.vercel.app", "X-Forwarded-For": "203.0.113.5"},
+                )
+                self.assertEqual(remote_no_tok.status_code, 401)
+
+                # 4. Remote request with valid X-Studio-Token, Bearer, or ?token= succeeds
+                remote_hdr = self.client.get(
+                    "/api/pipeline_status",
+                    headers={
+                        "Origin": "https://my-studio.vercel.app",
+                        "X-Forwarded-For": "203.0.113.5",
+                        "X-Studio-Token": "st_test_secret_123",
+                    },
+                )
+                self.assertEqual(remote_hdr.status_code, 200)
+                self.assertEqual(remote_hdr.headers.get("Access-Control-Allow-Origin"), "https://my-studio.vercel.app")
+
+                remote_q = self.client.get(
+                    "/api/pipeline_status?token=st_test_secret_123",
+                    headers={"Origin": "https://my-studio.vercel.app", "X-Forwarded-For": "203.0.113.5"},
+                )
+                self.assertEqual(remote_q.status_code, 200)
+
+                # 5. /api/studio/ping reports auth status cleanly
+                ping_bad = self.client.get(
+                    "/api/studio/ping",
+                    headers={"Origin": "https://my-studio.vercel.app", "X-Forwarded-For": "203.0.113.5"},
+                )
+                self.assertEqual(ping_bad.status_code, 200)
+                self.assertTrue(ping_bad.get_json()["auth_enabled"])
+                self.assertFalse(ping_bad.get_json()["authenticated"])
+
+                ping_ok = self.client.get(
+                    "/api/studio/ping",
+                    headers={
+                        "Origin": "https://my-studio.vercel.app",
+                        "X-Forwarded-For": "203.0.113.5",
+                        "X-Studio-Token": "st_test_secret_123",
+                    },
+                )
+                self.assertTrue(ping_ok.get_json()["authenticated"])
+
+    def test_studio_security_endpoint_generates_token_in_temp_env(self):
+        """POST /api/studio/security generates and writes STUDIO_API_TOKEN without leaking on GET."""
+        import tempfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = os.path.join(tmp, ".env")
+            with patch.object(app_ui, "ENV_PATH", env_file), \
+                 patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("STUDIO_API_TOKEN", None)
+                os.environ.pop("APP_STUDIO_API_TOKEN", None)
+                post_res = self.client.post("/api/studio/security", json={"generate": True})
+                self.assertEqual(post_res.status_code, 200)
+                pdata = post_res.get_json()
+                self.assertTrue(pdata["success"])
+                self.assertTrue(pdata["token"].startswith("st_"))
+
+                get_res = self.client.get("/api/studio/security")
+                gdata = get_res.get_json()
+                self.assertTrue(gdata["has_token"])
+                self.assertNotIn(pdata["token"], json.dumps(gdata))
+                os.environ.pop("STUDIO_API_TOKEN", None)
+
+    def test_vercel_web_bundle_contains_full_studio_ui(self):
+        """Exported web/ bundle includes all tabs and dual-backend bridge scripts."""
+        web_dir = os.path.join(ROOT_DIR, "web")
+        for fn in ("index.html", "config.js", "studio_bridge.js", "autopub_mixin.js", "dashboard_theme.css", "vercel.json"):
+            self.assertTrue(os.path.exists(os.path.join(web_dir, fn)), f"Missing web/{fn}")
+        html = open(os.path.join(web_dir, "index.html"), "r", encoding="utf-8").read()
+        for token in (
+            "/config.js",
+            "/studio_bridge.js",
+            "/autopub_mixin.js",
+            "const { createApp } = Vue;",
+            "currentTab === 'dashboard'",
+            "currentTab === 'market'",
+            "currentTab === 'studio'",
+            "currentTab === 'reup'",
+            "currentTab === 'autopub'",
+            "currentTab === 'accounts'",
+            "currentTab === 'system'",
+        ):
+            self.assertIn(token, html)
+
 
 if __name__ == "__main__":
     unittest.main()
