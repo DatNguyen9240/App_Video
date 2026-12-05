@@ -32,25 +32,117 @@ def _norm_profile_url(url: Any) -> str:
     return str(url or "").strip().rstrip("/").lower()
 
 
+def _should_use_supabase_memory(data_dir: Optional[str]) -> bool:
+    if data_dir is not None:
+        return False
+    if os.environ.get("APP_VIDEO_DISABLE_SUPABASE", "").strip() == "1":
+        return False
+    if os.environ.get("CREATOR_REUP_LOCAL_DB", "").strip() == "1":
+        return False
+    try:
+        import supabase_store
+        return supabase_store.is_configured()
+    except Exception:
+        return False
+
+
 class CreatorReupStore:
     """Thread-safe isolated SQLite repository under `data/creator_reup/`.
 
-    NOTE: Multi-laptop dedup is NOT yet active in Phase 1 (requires dedicated Reup D1
-    endpoints on Worker in Phase 2). Current dedup is atomic within this local SQLite DB.
+    When `data_dir is None` and Supabase is configured, runs SQLite in RAM (`:memory:`)
+    and syncs compressed snapshots to Supabase Storage without keeping `.db` files on disk.
     """
 
     def __init__(self, data_dir: Optional[str] = None):
+        explicit_dir = data_dir
         if data_dir is None:
             base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
             data_dir = os.path.join(base_dir, "data", "creator_reup")
         self.data_dir = os.path.abspath(data_dir)
-        os.makedirs(self.data_dir, exist_ok=True)
-        self.db_path = os.path.join(self.data_dir, "creator_reup.db")
         self._lock = threading.RLock()
+        self._in_memory = _should_use_supabase_memory(explicit_dir)
+        self._mem_conn: Optional[sqlite3.Connection] = None
+
+        if self._in_memory:
+            self.db_path = ":memory:"
+            self._mem_conn = sqlite3.connect(
+                ":memory:",
+                timeout=30.0,
+                isolation_level="",
+                check_same_thread=False,
+            )
+            self._mem_conn.row_factory = sqlite3.Row
+            self._hydrate_memory_from_supabase()
+            try:
+                import supabase_store
+                supabase_store.register_snapshot_serializer("creator_reup", self._serialize_snapshot)
+            except Exception:
+                pass
+        else:
+            os.makedirs(self.data_dir, exist_ok=True)
+            self.db_path = os.path.join(self.data_dir, "creator_reup.db")
+
         self._init_schema()
+
+    def _serialize_snapshot(self) -> Optional[bytes]:
+        with self._lock:
+            if self._mem_conn is None:
+                return None
+            return self._mem_conn.serialize()
+
+    def _hydrate_memory_from_supabase(self) -> None:
+        if self._mem_conn is None:
+            return
+        raw: Optional[bytes] = None
+        try:
+            import supabase_store
+            raw = supabase_store.download_sqlite_bytes("creator_reup")
+        except Exception:
+            raw = None
+
+        legacy_disk = os.path.join(self.data_dir, "creator_reup.db")
+        if raw is None and os.path.exists(legacy_disk):
+            disk_conn = sqlite3.connect(legacy_disk, timeout=15.0)
+            try:
+                disk_conn.backup(self._mem_conn)
+                self._mem_conn.row_factory = sqlite3.Row
+                self._mem_conn.execute("PRAGMA foreign_keys=ON;")
+                return
+            finally:
+                disk_conn.close()
+
+        if raw:
+            self._mem_conn.deserialize(raw)
+            self._mem_conn.row_factory = sqlite3.Row
+            self._mem_conn.execute("PRAGMA foreign_keys=ON;")
 
     @contextmanager
     def _connect(self, *, manual_tx: bool = False) -> Iterator[sqlite3.Connection]:
+        if self._in_memory and self._mem_conn is not None:
+            with self._lock:
+                conn = self._mem_conn
+                prev_iso = conn.isolation_level
+                conn.isolation_level = None if manual_tx else ""
+                conn.execute("PRAGMA foreign_keys=ON;")
+                before_changes = conn.total_changes
+                try:
+                    yield conn
+                    if not manual_tx or conn.in_transaction:
+                        conn.commit()
+                    if conn.total_changes > before_changes:
+                        try:
+                            import supabase_store
+                            supabase_store.schedule_snapshot_upload("creator_reup", self._serialize_snapshot)
+                        except Exception:
+                            pass
+                except Exception:
+                    if conn.in_transaction:
+                        conn.rollback()
+                    raise
+                finally:
+                    conn.isolation_level = prev_iso
+            return
+
         conn = sqlite3.connect(
             self.db_path,
             timeout=30.0,
@@ -73,7 +165,17 @@ class CreatorReupStore:
             conn.close()
 
     def close(self) -> None:
-        """Lifecycle hook; connections are short-lived and closed after each operation."""
+        """Flush any pending cloud snapshot and close in-memory handle if present."""
+        if self._in_memory:
+            try:
+                import supabase_store
+                supabase_store.flush_snapshot("creator_reup")
+            except Exception:
+                pass
+            with self._lock:
+                if self._mem_conn is not None:
+                    self._mem_conn.close()
+                    self._mem_conn = None
         return None
 
     def _ensure_column(self, conn: sqlite3.Connection, table: str, column: str, ddl_type: str) -> None:

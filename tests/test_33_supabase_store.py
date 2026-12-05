@@ -40,7 +40,14 @@ class FakeSupabaseClient:
 
     def __init__(self, tables=None):
         self.tables = tables if tables is not None else {}
+        self.objects = {}
         self.next_id = 1
+
+    def upload_object(self, bucket: str, object_path: str, data: bytes, *, content_type: str = "application/octet-stream"):
+        self.objects[(bucket, object_path.lstrip("/"))] = bytes(data)
+
+    def download_object(self, bucket: str, object_path: str):
+        return self.objects.get((bucket, object_path.lstrip("/")))
 
     def _rows(self, table: str):
         return self.tables.setdefault(table, [])
@@ -413,6 +420,56 @@ class TestSupabaseRouting(_EnvIsolationMixin, unittest.TestCase):
             self.assertEqual(db_store.get_active_proxies(db_path=pull_db), ["http://10.0.0.2:3128"])
             self.assertEqual(db_store.get_studio_settings(db_path=pull_db)["PLATFORM"], "tiktok")
         self.assertEqual(reup_settings.load_reup_settings(settings_path=pull_reup_json)["translation_mode"], "funny")
+
+    def test_in_memory_creator_and_market_snapshot_sync(self):
+        from creator_reup.storage import CreatorReupStore
+        from market_intelligence.storage import MarketIntelligenceStore
+
+        supabase_store._SNAPSHOT_HASHES.clear()
+
+        with patch.object(supabase_store, "get_client", return_value=self.fake):
+            # 1. Seed snapshot & test normalization of WAL header bytes
+            wal_hdr = bytearray(b"SQLite format 3\x00" + b"\x10\x00\x02\x02" + b"\x00" * 80)
+            norm = supabase_store._normalize_sqlite_bytes_for_memory(bytes(wal_hdr))
+            self.assertEqual(norm[18], 1)
+            self.assertEqual(norm[19], 1)
+
+            real_abspath = os.path.abspath
+            fake_creator_file = str(self.tmp_dir / "src" / "creator_reup" / "storage.py")
+            fake_market_file = str(self.tmp_dir / "src" / "market_intelligence" / "storage.py")
+
+            # 2. Boot CreatorReupStore in :memory:
+            with patch("creator_reup.storage.os.path.abspath", side_effect=lambda p: fake_creator_file if str(p).endswith("storage.py") else real_abspath(p)):
+                cs = CreatorReupStore()
+                self.assertTrue(cs._in_memory)
+                self.assertEqual(cs.db_path, ":memory:")
+                cs.set_state("hello", "world_ram")
+                self.assertFalse((self.tmp_dir / "data" / "creator_reup" / "creator_reup.db").exists())
+                self.assertTrue(supabase_store.flush_snapshot("creator_reup", force=True))
+                cs.close()
+
+            # Re-open a fresh CreatorReupStore: hydrates "hello" from Supabase Storage snapshot!
+            with patch("creator_reup.storage.os.path.abspath", side_effect=lambda p: fake_creator_file if str(p).endswith("storage.py") else real_abspath(p)):
+                cs2 = CreatorReupStore()
+                self.assertEqual(cs2.get_state("hello"), "world_ram")
+                self.assertFalse((self.tmp_dir / "data" / "creator_reup" / "creator_reup.db").exists())
+                cs2.close()
+
+            # 3. Boot MarketIntelligenceStore in :memory:
+            with patch("market_intelligence.storage.os.path.abspath", side_effect=lambda p: fake_market_file if str(p).endswith("storage.py") else real_abspath(p)):
+                ms = MarketIntelligenceStore()
+                self.assertTrue(ms._in_memory)
+                self.assertEqual(ms.db_path, ":memory:")
+                ms.set_state("mkt_key", "mkt_val_ram")
+                self.assertFalse((self.tmp_dir / "data" / "market_intelligence" / "market_intel.db").exists())
+                self.assertTrue(supabase_store.flush_snapshot("market_intel", force=True))
+                ms.close()
+
+            with patch("market_intelligence.storage.os.path.abspath", side_effect=lambda p: fake_market_file if str(p).endswith("storage.py") else real_abspath(p)):
+                ms2 = MarketIntelligenceStore()
+                self.assertEqual(ms2.get_state("mkt_key"), "mkt_val_ram")
+                self.assertFalse((self.tmp_dir / "data" / "market_intelligence" / "market_intel.db").exists())
+                ms2.close()
 
 
 class TestSupabaseFlaskApi(_EnvIsolationMixin, unittest.TestCase):

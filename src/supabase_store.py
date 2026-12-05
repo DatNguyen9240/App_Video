@@ -9,13 +9,16 @@ tự động fallback về SQLite/JSON local khi chưa cấu hình hoặc mất 
 
 from __future__ import annotations
 
+import atexit
+import gzip
+import hashlib
 import json
 import os
 import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import requests
 
@@ -23,6 +26,7 @@ SRC_DIR = Path(__file__).resolve().parent
 BASE_DIR = SRC_DIR.parent
 ENV_PATH = BASE_DIR / ".env"
 SCHEMA_SQL_PATH = BASE_DIR / "supabase" / "studio_schema.sql"
+SNAPSHOT_BUCKET = "studio-snapshots"
 
 _ENV_LOCK = threading.Lock()
 _HTTP_LOCAL = threading.local()
@@ -30,6 +34,12 @@ _RUNTIME_LOCK = threading.Lock()
 _RUNTIME_CONFIG: Optional[Dict[str, str]] = None
 _RUNTIME_LAST_FAIL_TS: float = 0.0
 _RUNTIME_LAST_ERROR: str = ""
+_BUCKET_READY: set = set()
+_SNAPSHOT_LOCK = threading.Lock()
+_SNAPSHOT_TIMERS: Dict[str, threading.Timer] = {}
+_SNAPSHOT_SERIALIZERS: Dict[str, Callable[[], Optional[bytes]]] = {}
+_SNAPSHOT_HASHES: Dict[str, str] = {}
+_SNAPSHOT_DIRTY: set = set()
 
 STUDIO_TABLES = (
     "studio_gemini_keys",
@@ -419,6 +429,191 @@ class SupabaseRestClient:
         data = resp.json() if resp.text.strip() else []
         return len(data) if isinstance(data, list) else 0
 
+    def _storage_headers(self, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+        hdrs: Dict[str, str] = {"apikey": self.key}
+        if self.key and not self.key.startswith(("sb_secret_", "sb_publishable_")):
+            hdrs["Authorization"] = f"Bearer {self.key}"
+        if extra:
+            hdrs.update(extra)
+        return hdrs
+
+    def ensure_bucket(self, bucket: str = SNAPSHOT_BUCKET, *, public: bool = False) -> None:
+        cache_key = (self.url, bucket)
+        if cache_key in _BUCKET_READY:
+            return
+        resp = _get_session().get(
+            f"{self.url}/storage/v1/bucket/{bucket}",
+            headers=self._storage_headers(),
+            timeout=self.timeout,
+        )
+        if resp.status_code == 200:
+            _BUCKET_READY.add(cache_key)
+            return
+        if resp.status_code in (400, 404):
+            cr = _get_session().post(
+                f"{self.url}/storage/v1/bucket",
+                headers=self._storage_headers({"Content-Type": "application/json"}),
+                data=json.dumps({"id": bucket, "name": bucket, "public": bool(public)}),
+                timeout=self.timeout,
+            )
+            if cr.status_code in (200, 201, 409):
+                _BUCKET_READY.add(cache_key)
+                return
+            raise RuntimeError(f"Supabase CREATE BUCKET {bucket} ({cr.status_code}): {cr.text[:240]}")
+        raise RuntimeError(f"Supabase GET BUCKET {bucket} ({resp.status_code}): {resp.text[:240]}")
+
+    def upload_object(
+        self,
+        bucket: str,
+        object_path: str,
+        data: bytes,
+        *,
+        content_type: str = "application/octet-stream",
+    ) -> None:
+        self.ensure_bucket(bucket)
+        clean_path = object_path.lstrip("/")
+        resp = _get_session().post(
+            f"{self.url}/storage/v1/object/{bucket}/{clean_path}",
+            headers=self._storage_headers({"Content-Type": content_type, "x-upsert": "true"}),
+            data=data,
+            timeout=max(self.timeout, 30.0),
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Supabase STORAGE UPLOAD {bucket}/{clean_path} ({resp.status_code}): {resp.text[:240]}")
+
+    def download_object(self, bucket: str, object_path: str) -> Optional[bytes]:
+        clean_path = object_path.lstrip("/")
+        resp = _get_session().get(
+            f"{self.url}/storage/v1/object/{bucket}/{clean_path}",
+            headers=self._storage_headers(),
+            timeout=max(self.timeout, 30.0),
+        )
+        if resp.status_code in (400, 404):
+            low = (resp.text or "").lower()
+            if resp.status_code == 404 or "not_found" in low or "not found" in low:
+                return None
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Supabase STORAGE DOWNLOAD {bucket}/{clean_path} ({resp.status_code}): {resp.text[:240]}")
+        return resp.content
+
+
+def _normalize_sqlite_bytes_for_memory(raw_bytes: bytes) -> bytes:
+    """Clear WAL header flags (offsets 18-19) so SQLite deserialize() opens cleanly in :memory:."""
+    if len(raw_bytes) >= 20 and raw_bytes[:16] == b"SQLite format 3\x00":
+        if raw_bytes[18] == 2 or raw_bytes[19] == 2:
+            buf = bytearray(raw_bytes)
+            buf[18] = 1
+            buf[19] = 1
+            return bytes(buf)
+    return raw_bytes
+
+
+def upload_sqlite_bytes(name: str, raw_bytes: bytes) -> bool:
+    """Compress raw SQLite bytes with gzip and upload to Supabase Storage if changed."""
+    if not raw_bytes:
+        return False
+    raw_bytes = _normalize_sqlite_bytes_for_memory(raw_bytes)
+    client = get_client()
+    if client is None:
+        return False
+    digest = hashlib.sha256(raw_bytes).hexdigest()
+    ws = get_workspace()
+    cache_key = f"{ws}:{name}"
+    with _SNAPSHOT_LOCK:
+        if _SNAPSHOT_HASHES.get(cache_key) == digest:
+            return False
+    gz = gzip.compress(raw_bytes, compresslevel=6)
+    client.upload_object(SNAPSHOT_BUCKET, f"{ws}/{name}.db.gz", gz, content_type="application/gzip")
+    with _SNAPSHOT_LOCK:
+        _SNAPSHOT_HASHES[cache_key] = digest
+    return True
+
+
+def download_sqlite_bytes(name: str) -> Optional[bytes]:
+    """Download and decompress a SQLite snapshot from Supabase Storage (returns None if missing)."""
+    client = get_client()
+    if client is None:
+        return None
+    ws = get_workspace()
+    gz = client.download_object(SNAPSHOT_BUCKET, f"{ws}/{name}.db.gz")
+    if not gz:
+        return None
+    raw = _normalize_sqlite_bytes_for_memory(gzip.decompress(gz))
+    with _SNAPSHOT_LOCK:
+        _SNAPSHOT_HASHES[f"{ws}:{name}"] = hashlib.sha256(raw).hexdigest()
+    return raw
+
+
+def register_snapshot_serializer(name: str, serialize_fn: Callable[[], Optional[bytes]]) -> None:
+    with _SNAPSHOT_LOCK:
+        _SNAPSHOT_SERIALIZERS[name] = serialize_fn
+
+
+def schedule_snapshot_upload(
+    name: str,
+    serialize_fn: Optional[Callable[[], Optional[bytes]]] = None,
+    delay_sec: float = 1.5,
+) -> None:
+    """Schedule a debounced background snapshot upload to Supabase Storage."""
+    def _run():
+        with _SNAPSHOT_LOCK:
+            _SNAPSHOT_TIMERS.pop(name, None)
+            _SNAPSHOT_DIRTY.discard(name)
+            fn = _SNAPSHOT_SERIALIZERS.get(name)
+        if fn is None:
+            return
+        try:
+            raw = fn()
+            if raw:
+                upload_sqlite_bytes(name, raw)
+        except Exception:
+            with _SNAPSHOT_LOCK:
+                _SNAPSHOT_DIRTY.add(name)
+
+    with _SNAPSHOT_LOCK:
+        if serialize_fn is not None:
+            _SNAPSHOT_SERIALIZERS[name] = serialize_fn
+        _SNAPSHOT_DIRTY.add(name)
+        prev = _SNAPSHOT_TIMERS.pop(name, None)
+        if prev is not None:
+            prev.cancel()
+        t = threading.Timer(max(0.1, float(delay_sec)), _run)
+        t.daemon = True
+        _SNAPSHOT_TIMERS[name] = t
+        t.start()
+
+
+def flush_snapshot(name: str, *, force: bool = False) -> bool:
+    """Immediately serialize and upload a registered snapshot."""
+    with _SNAPSHOT_LOCK:
+        t = _SNAPSHOT_TIMERS.pop(name, None)
+        if t is not None:
+            t.cancel()
+        is_dirty = name in _SNAPSHOT_DIRTY
+        _SNAPSHOT_DIRTY.discard(name)
+        fn = _SNAPSHOT_SERIALIZERS.get(name)
+    if fn is None or (not force and not is_dirty):
+        return False
+    raw = fn()
+    if not raw:
+        return False
+    return upload_sqlite_bytes(name, raw)
+
+
+def flush_all_snapshots(*, force: bool = False) -> Dict[str, bool]:
+    with _SNAPSHOT_LOCK:
+        names = list(_SNAPSHOT_SERIALIZERS.keys())
+    results: Dict[str, bool] = {}
+    for n in names:
+        try:
+            results[n] = flush_snapshot(n, force=force)
+        except Exception:
+            results[n] = False
+    return results
+
+
+atexit.register(flush_all_snapshots)
+
 
 def get_client() -> Optional[SupabaseRestClient]:
     cfg = get_supabase_config()
@@ -523,6 +718,9 @@ def push_local_to_supabase() -> Dict[str, Any]:
         "market_items": 0,
         "market_reports": 0,
     }
+
+    # 0. Flush any active in-memory SQLite snapshots to Supabase Storage
+    flush_all_snapshots(force=True)
 
     # 1. config/studio_config.db
     studio_db = BASE_DIR / "config" / "studio_config.db"

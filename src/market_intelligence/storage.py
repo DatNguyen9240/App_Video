@@ -57,28 +57,108 @@ def _safe_filename(name: str) -> str:
     return cleaned or "data.json"
 
 
+def _should_use_supabase_memory(data_dir: Optional[str]) -> bool:
+    if data_dir is not None:
+        return False
+    if os.environ.get("APP_VIDEO_DISABLE_SUPABASE", "").strip() == "1":
+        return False
+    if os.environ.get("MARKET_INTEL_LOCAL_DB", "").strip() == "1":
+        return False
+    try:
+        import supabase_store
+        return supabase_store.is_configured()
+    except Exception:
+        return False
+
+
+class _ObservableSqliteConn:
+    """Thin proxy over sqlite3.Connection that schedules a Supabase snapshot upload on committed writes."""
+
+    def __init__(self, raw_conn: sqlite3.Connection, lock: threading.RLock, on_write):
+        self._raw = raw_conn
+        self._lock = lock
+        self._on_write = on_write
+        self._last_commit_changes = raw_conn.total_changes
+
+    def mark_clean(self) -> None:
+        self._last_commit_changes = self._raw.total_changes
+
+    def __getattr__(self, name: str):
+        return getattr(self._raw, name)
+
+    def commit(self):
+        self._raw.commit()
+        cur = self._raw.total_changes
+        if cur > self._last_commit_changes:
+            self._last_commit_changes = cur
+            self._on_write()
+
+    def __enter__(self):
+        self._raw.__enter__()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        res = self._raw.__exit__(exc_type, exc_val, exc_tb)
+        if exc_type is None:
+            cur = self._raw.total_changes
+            if cur > self._last_commit_changes:
+                self._last_commit_changes = cur
+                self._on_write()
+        return res
+
+    def serialize(self) -> bytes:
+        with self._lock:
+            return self._raw.serialize()
+
+    def close(self):
+        self._raw.close()
+
+
 class MarketIntelligenceStore:
     """Thread-safe local storage managing raw JSON archives and normalized SQLite items."""
 
     def __init__(self, data_dir: Optional[str] = None):
+        explicit_dir = data_dir
         if data_dir is None:
             base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
             data_dir = os.path.join(base_dir, "data", "market_intelligence")
 
         self.data_dir = os.path.abspath(data_dir)
         self.raw_dir = os.path.join(self.data_dir, "raw")
-        self.db_path = os.path.join(self.data_dir, "market_intel.db")
-        os.makedirs(self.raw_dir, exist_ok=True)
-
         self._lock = threading.RLock()
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0)
-        self._conn.row_factory = sqlite3.Row
-        with self._lock:
-            self._conn.execute("PRAGMA journal_mode=WAL;")
-            self._conn.execute("PRAGMA busy_timeout=10000;")
-            self._conn.execute("PRAGMA foreign_keys=ON;")
-            self._init_schema()
-            self._cleanup_orphaned_running_syncs()
+        self._in_memory = _should_use_supabase_memory(explicit_dir)
+
+        if self._in_memory:
+            os.makedirs(self.raw_dir, exist_ok=True)
+            self.db_path = ":memory:"
+            raw_conn = sqlite3.connect(":memory:", check_same_thread=False, timeout=30.0)
+            raw_conn.row_factory = sqlite3.Row
+            self._hydrate_memory_conn(raw_conn)
+            self._raw_conn = raw_conn
+            self._conn = _ObservableSqliteConn(raw_conn, self._lock, self._schedule_cloud_upload)
+            try:
+                import supabase_store
+                supabase_store.register_snapshot_serializer("market_intel", self._serialize_snapshot)
+            except Exception:
+                pass
+            with self._lock:
+                self._conn.execute("PRAGMA foreign_keys=ON;")
+                self._init_schema()
+                self._cleanup_orphaned_running_syncs()
+                self._conn.mark_clean()
+        else:
+            self.db_path = os.path.join(self.data_dir, "market_intel.db")
+            os.makedirs(self.raw_dir, exist_ok=True)
+            self._raw_conn = None
+            self._conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0)
+            self._conn.row_factory = sqlite3.Row
+            with self._lock:
+                self._conn.execute("PRAGMA journal_mode=WAL;")
+                self._conn.execute("PRAGMA busy_timeout=10000;")
+                self._conn.execute("PRAGMA foreign_keys=ON;")
+                self._init_schema()
+                self._cleanup_orphaned_running_syncs()
+
         self._ensure_run_centric_backfill()
         if not self.get_state("metrics_cache_repaired_v1"):
             try:
@@ -87,11 +167,55 @@ class MarketIntelligenceStore:
             except Exception:
                 pass
 
+    def _serialize_snapshot(self) -> Optional[bytes]:
+        with self._lock:
+            if self._raw_conn is None:
+                return None
+            return self._raw_conn.serialize()
+
+    def _schedule_cloud_upload(self) -> None:
+        try:
+            import supabase_store
+            supabase_store.schedule_snapshot_upload("market_intel", self._serialize_snapshot)
+        except Exception:
+            pass
+
+    def _hydrate_memory_conn(self, raw_conn: sqlite3.Connection) -> None:
+        raw: Optional[bytes] = None
+        try:
+            import supabase_store
+            raw = supabase_store.download_sqlite_bytes("market_intel")
+        except Exception:
+            raw = None
+
+        legacy_disk = os.path.join(self.data_dir, "market_intel.db")
+        if raw is None and os.path.exists(legacy_disk):
+            disk_conn = sqlite3.connect(legacy_disk, timeout=15.0)
+            try:
+                disk_conn.backup(raw_conn)
+                raw_conn.row_factory = sqlite3.Row
+                raw_conn.execute("PRAGMA foreign_keys=ON;")
+                return
+            finally:
+                disk_conn.close()
+
+        if raw:
+            raw_conn.deserialize(raw)
+            raw_conn.row_factory = sqlite3.Row
+            raw_conn.execute("PRAGMA foreign_keys=ON;")
+
     def close(self):
+        if self._in_memory:
+            try:
+                import supabase_store
+                supabase_store.flush_snapshot("market_intel")
+            except Exception:
+                pass
         with self._lock:
             if self._conn:
                 self._conn.close()
                 self._conn = None
+            self._raw_conn = None
 
     def _add_column_if_missing(self, table: str, column: str, ddl_type: str):
         cols = {r[1] for r in self._conn.execute(f"PRAGMA table_info({table})").fetchall()}
