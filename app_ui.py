@@ -2858,7 +2858,7 @@ HTML_TEMPLATE = """
             <!-- Avatar & Meme Picker Row for Author -->
             <div class="flex items-center gap-3 p-3 rounded-xl bg-slate-950/50 border border-slate-800/80 flex-wrap">
               <img :src="getAvatarThumb(post.avatar_url || post.avatar_path)" referrerpolicy="no-referrer"
-                @error="$event.target.src='/api/avatar_file/female_office_1.jpg'" alt="Author Avatar"
+                @error="onAvatarImgError($event)" alt="Author Avatar"
                 class="w-10 h-10 rounded-full border-2 border-indigo-500/60 object-cover shadow-md bg-slate-800 flex-shrink-0">
               <div class="flex-1 min-w-[180px]">
                 <input v-model="post.avatar_url" type="text" placeholder="Link Avatar thật (tự nạp từ Muse) hoặc để trống dùng kho"
@@ -3125,7 +3125,7 @@ HTML_TEMPLATE = """
                   <span>Dùng</span>
                 </label>
                 <img :src="getAvatarThumb(cmt.avatar_url || cmt.avatar_path)" referrerpolicy="no-referrer"
-                  @error="$event.target.src='/api/avatar_file/female_office_1.jpg'" alt="Comment Avatar"
+                  @error="onAvatarImgError($event)" alt="Comment Avatar"
                   class="w-8 h-8 rounded-full border border-slate-700 object-cover bg-slate-800 flex-shrink-0">
                 <div class="flex-1 min-w-[160px]">
                   <input v-model="cmt.avatar_url" type="text" placeholder="Link avatar thật hoặc để trống dùng kho"
@@ -3710,7 +3710,7 @@ HTML_TEMPLATE = """
                   <div class="flex items-center justify-between">
                     <div class="flex items-center gap-2 min-w-0">
                       <img :src="getAvatarThumb(previewCardIndex === -1 ? (post.avatar_url || post.avatar_path) : ((post.comments.filter(c => c.selected !== false)[previewCardIndex] || {}).avatar_url || ''))"
-                        referrerpolicy="no-referrer" @error="$event.target.src='/api/avatar_file/female_office_1.jpg'"
+                        referrerpolicy="no-referrer" @error="onAvatarImgError($event)"
                         class="w-7 h-7 rounded-full object-cover bg-slate-200 shrink-0">
                       <span class="font-bold text-xs truncate text-slate-900">
                         {{ previewCardIndex === -1 ? (post.username || 'threads_user') : ((post.comments.filter(c => c.selected !== false)[previewCardIndex] || {}).username || 'commenter') }}
@@ -7196,6 +7196,44 @@ HTML_TEMPLATE = """
               last_sync_status: 'idle'
             },
             form: {
+              platform: 'auto',
+              profileUrl: '',
+              requestedCount: 20,
+              driveFolderId: '',
+              cookiesText: ''
+            },
+            isRunningCookieCrawl: false,
+            filters: {
+              douyin: { min_likes: 5000, old_video_exception_min_likes: 50000 },
+              bilibili: { min_views: 50000, min_likes: 5000, old_video_exception_min_views: 1000000, old_video_exception_min_likes: 50000 },
+              common: { max_duration_seconds: 300, max_age_days: 365 }
+            },
+            query: {
+              platform: 'all',
+              crawlId: 'all',
+              creatorId: '',
+              filterStatus: 'all',
+              rightsStatus: 'all',
+              sortBy: 'likes_desc',
+              search: '',
+              page: 1,
+              pageSize: 24
+            },
+            facets: { crawl_runs: [], creators: [] },
+            pagination: { total: 0, page: 1, total_pages: 1 },
+            showFiltersConfig: false,
+            showManualImport: false,
+            isCreatingRequest: false,
+            isSyncing: false,
+            isImporting: false,
+            activePrompt: null,
+            museWebUrl: 'https://muse.ai/',
+            manualJsonText: '',
+            manualFileName: 'manual_import.json',
+            manualImportRequestId: '',
+            requests: [],
+            profiles: [],
+            videos: [],
             driveSyncBlocker: 'Endpoint Market (/api/app/market/files) chỉ đọc 01_Market_Data; file Creator ngoài 01_Market_Data vui lòng dùng Import JSON thủ công.',
             jobs: [],
             selectedKeys: [],
@@ -8057,6 +8095,18 @@ HTML_TEMPLATE = """
           } catch(e) {
             alert('Lỗi: ' + e);
           }
+        },
+        onAvatarImgError(e) {
+          const img = e && e.target;
+          if (!img) return;
+          if (img.dataset.fb) {
+            img.src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23334155'/%3E%3Ccircle cx='20' cy='15' r='7' fill='%2394a3b8'/%3E%3Cpath d='M8 34c2.5-6.5 7-9.5 12-9.5s9.5 3 12 9.5' fill='%2394a3b8'/%3E%3C/svg%3E";
+            return;
+          }
+          img.dataset.fb = '1';
+          img.src = typeof this.resolveStudioUrl === 'function'
+            ? this.resolveStudioUrl('/api/avatar_file/female_office_1.jpg')
+            : '/api/avatar_file/female_office_1.jpg';
         },
         getAvatarThumb(av) {
           if (!av) return '/api/avatar_file/female_office_1.jpg';
@@ -9713,6 +9763,11 @@ HTML_TEMPLATE = """
             media: (meta.media || []).filter(m => m && m.type !== 'video').map(m => ({ ...m, selected: true })),
             sentence_reveal_mode: 'standard_full',
             enable_illustration: false,
+            has_visual_proof: false,
+            visual_proof_placement: 'none',
+            illustration_path: '',
+            illustration_prompt: '',
+            illustration_caption: '',
             cta_question: '',
             comments: rawComments.map((c, idx) => ({
               username: String(c.username || `user_${idx + 1}`).replace(/^@/, ''),
@@ -11518,6 +11573,10 @@ def api_create_video_one_click():
                             for c in post_cmts
                         ]
                     )
+                    post.media = [
+                        m for m in (post_data.get("media") or [])
+                        if isinstance(m, dict) and m.get("selected") is not False and str(m.get("type") or "photo").lower() != "video"
+                    ]
                 else:
                     # BƯỚC 1: KỊCH BẢN & CÀO AVATAR THẬT TỪ THREADS
                     tracker.start_step("script", f"AI đang sáng tạo kịch bản & phân tích Threads về: '{topic or 'thịnh hành'}'...", 15)

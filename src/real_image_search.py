@@ -551,7 +551,7 @@ def search_and_download_real_image(
 
         for q in en_queries:
             print(f"  🔍 [Wikimedia Commons] Tìm ảnh tư liệu: '{q}'...")
-            res = _try_candidates(search_wikimedia_images(q, limit=8), "WIKIMEDIA", vision_fail_open=True)
+            res = _try_candidates(search_wikimedia_images(q, limit=8), "WIKIMEDIA", vision_fail_open=False)
             if res:
                 return res
     else:
