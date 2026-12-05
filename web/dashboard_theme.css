@@ -1,0 +1,387 @@
+/* Datta Able Sidebar Dashboard Theme (Light Default + Dark Toggle) */
+
+:root {
+  --datta-sidebar-bg: #3F4D67;
+  --datta-sidebar-hover: #364259;
+  --datta-sidebar-active: #333F54;
+  --datta-sidebar-accent: #04A9F5;
+  --datta-sidebar-text: #A9B7D0;
+  --datta-canvas-bg: #F4F7FA;
+  --datta-card-bg: #FFFFFF;
+  --datta-card-border: #E5E9F0;
+  --datta-text-main: #1E293B;
+  --datta-text-muted: #64748B;
+  --datta-input-bg: #FFFFFF;
+  --datta-input-border: #CBD5E1;
+  --datta-topbar-bg: #FFFFFF;
+}
+
+.theme-dark {
+  --datta-canvas-bg: #0B1120;
+  --datta-card-bg: #111827;
+  --datta-card-border: #1F2937;
+  --datta-text-main: #F1F5F9;
+  --datta-text-muted: #94A3B8;
+  --datta-input-bg: #0F172A;
+  --datta-input-border: #334155;
+  --datta-topbar-bg: #0F172A;
+}
+
+html, body, #app {
+  width: 100%;
+  min-height: 100vh;
+  margin: 0;
+  padding: 0;
+  overflow-x: hidden;
+}
+
+.datta-body {
+  background-color: var(--datta-canvas-bg) !important;
+  background-image: none !important;
+  color: var(--datta-text-main) !important;
+  margin: 0;
+  min-height: 100vh;
+  width: 100%;
+  font-family: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif;
+}
+
+.datta-shell {
+  display: flex;
+  min-height: 100vh;
+  width: 100%;
+}
+
+/* Global Grid/Flex Select & Input Overflow Prevention */
+.datta-content .grid > *,
+.datta-content .flex > * {
+  min-width: 0;
+}
+
+.datta-content select.glass-input,
+.datta-content input.glass-input,
+.datta-content textarea.glass-input {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Sidebar (Fixed so scrolling never detaches it) */
+.datta-sidebar {
+  width: 256px;
+  min-width: 256px;
+  background: var(--datta-sidebar-bg);
+  color: var(--datta-sidebar-text);
+  display: flex;
+  flex-direction: column;
+  position: fixed;
+  top: 0;
+  left: 0;
+  height: 100vh;
+  overflow-y: auto;
+  transition: width 0.2s ease, min-width 0.2s ease;
+  z-index: 40;
+  box-shadow: 2px 0 14px rgba(15, 23, 42, 0.12);
+}
+
+.datta-sidebar.collapsed {
+  width: 72px;
+  min-width: 72px;
+}
+
+.datta-brand {
+  height: 62px;
+  padding: 0 18px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  color: #FFFFFF;
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: -0.01em;
+}
+
+.datta-brand-badge {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #1DE9B6 0%, #1DC4E9 100%);
+  color: #0F172A;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.datta-nav-group {
+  padding: 16px 18px 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #7D8DA8;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.datta-sidebar.collapsed .datta-nav-group,
+.datta-sidebar.collapsed .datta-nav-label,
+.datta-sidebar.collapsed .datta-brand-text,
+.datta-sidebar.collapsed .datta-nav-badge {
+  display: none;
+}
+
+.datta-nav-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 18px;
+  color: var(--datta-sidebar-text);
+  font-size: 13px;
+  font-weight: 500;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  position: relative;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.datta-nav-item:hover {
+  background: var(--datta-sidebar-hover);
+  color: #FFFFFF;
+}
+
+.datta-nav-item.active {
+  background: var(--datta-sidebar-active);
+  color: #FFFFFF;
+  font-weight: 600;
+}
+
+.datta-nav-item.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3.5px;
+  background: var(--datta-sidebar-accent);
+}
+
+.datta-nav-icon {
+  width: 20px;
+  text-align: center;
+  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.datta-nav-badge {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(4, 169, 245, 0.22);
+  color: #7DD3FC;
+}
+
+/* Main Content Area */
+.datta-main-wrap {
+  flex: 1;
+  min-width: 0;
+  margin-left: 256px;
+  width: calc(100% - 256px);
+  display: flex;
+  flex-direction: column;
+  transition: margin-left 0.2s ease, width 0.2s ease;
+}
+
+.datta-sidebar.collapsed + .datta-main-wrap {
+  margin-left: 72px;
+  width: calc(100% - 72px);
+}
+
+.datta-topbar {
+  height: 62px;
+  background: var(--datta-topbar-bg);
+  border-bottom: 1px solid var(--datta-card-border);
+  padding: 0 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  position: sticky;
+  top: 0;
+  z-index: 30;
+}
+
+.datta-content {
+  padding: 22px 24px 36px;
+  max-width: none;
+  width: 100%;
+  margin: 0;
+  box-sizing: border-box;
+}
+
+.datta-card {
+  background: var(--datta-card-bg);
+  border: 1px solid var(--datta-card-border);
+  border-radius: 8px;
+  box-shadow: 0 1px 20px 0 rgba(69, 90, 100, 0.08);
+}
+
+/* Datta Able Progress Bars */
+.datta-progress-track {
+  height: 6px;
+  width: 100%;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.22);
+  overflow: hidden;
+}
+
+.datta-progress-teal {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #1DE9B6 0%, #1DC4E9 100%);
+}
+
+.datta-progress-purple {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #899FD4 0%, #A389D4 100%);
+}
+
+/* ============================================================================
+   Light Mode Complete Overrides (Covers ALL dark slate backgrounds & pastels)
+   ============================================================================ */
+.theme-light .datta-content .glass-panel {
+  background: #FFFFFF !important;
+  border: 1px solid #E5E9F0 !important;
+  box-shadow: 0 1px 20px 0 rgba(69, 90, 100, 0.08) !important;
+  color: #1E293B !important;
+}
+
+.theme-light .datta-content .glass-input {
+  background: #FFFFFF !important;
+  border: 1px solid #CBD5E1 !important;
+  color: #0F172A !important;
+}
+
+.theme-light .datta-content [class*="bg-slate-950"],
+.theme-light .datta-content [class*="bg-slate-900"] {
+  background-color: #F8FAFC !important;
+  border-color: #E2E8F0 !important;
+}
+
+.theme-light .datta-content [class*="bg-slate-800"] {
+  background-color: #EEF2F7 !important;
+  border-color: #CBD5E1 !important;
+  color: #1E293B !important;
+}
+
+.theme-light .datta-content .bg-black\/80 {
+  background-color: #0F172A !important;
+  color: #F8FAFC !important;
+}
+
+.theme-light .datta-content .bg-black\/80 * {
+  color: #F8FAFC !important;
+}
+
+.theme-light .datta-content .text-slate-100,
+.theme-light .datta-content .text-slate-200 {
+  color: #1E293B !important;
+}
+
+.theme-light .datta-content .text-slate-300 {
+  color: #334155 !important;
+}
+
+.theme-light .datta-content .text-slate-400,
+.theme-light .datta-content .text-slate-500 {
+  color: #475569 !important;
+}
+
+.theme-light .datta-content .text-white:not(button):not(a):not(.keep-white):not(.bg-black\/80) {
+  color: #1E293B !important;
+}
+
+.theme-light .datta-content button[class*="bg-slate-800"],
+.theme-light .datta-content button[class*="bg-slate-900"] {
+  color: #1E293B !important;
+}
+
+/* Pastel Accents -> High-contrast readable shades in Light Mode */
+.theme-light .datta-content .text-indigo-200,
+.theme-light .datta-content .text-indigo-300,
+.theme-light .datta-content .text-indigo-400 { color: #4338CA !important; }
+
+.theme-light .datta-content .text-amber-200,
+.theme-light .datta-content .text-amber-300,
+.theme-light .datta-content .text-amber-400,
+.theme-light .datta-content .text-amber-600 { color: #B45309 !important; }
+
+.theme-light .datta-content .text-emerald-200,
+.theme-light .datta-content .text-emerald-300,
+.theme-light .datta-content .text-emerald-400,
+.theme-light .datta-content .text-emerald-600 { color: #047857 !important; }
+
+.theme-light .datta-content .text-teal-200,
+.theme-light .datta-content .text-teal-300,
+.theme-light .datta-content .text-teal-400 { color: #0F766E !important; }
+
+.theme-light .datta-content .text-cyan-200,
+.theme-light .datta-content .text-cyan-300,
+.theme-light .datta-content .text-cyan-400 { color: #0E7490 !important; }
+
+.theme-light .datta-content .text-rose-200,
+.theme-light .datta-content .text-rose-300,
+.theme-light .datta-content .text-rose-400 { color: #BE123C !important; }
+
+.theme-light .datta-content .text-pink-300,
+.theme-light .datta-content .text-pink-400 { color: #BE185D !important; }
+
+.theme-light .datta-content .text-violet-200,
+.theme-light .datta-content .text-fuchsia-200 { color: #6D28D9 !important; }
+
+.theme-light .datta-content .text-yellow-300,
+.theme-light .datta-content .text-yellow-400 { color: #A16207 !important; }
+
+.theme-light .datta-content .text-red-400 { color: #B91C1C !important; }
+.theme-light .datta-content .text-purple-300,
+.theme-light .datta-content .text-purple-400 { color: #6D28D9 !important; }
+.theme-light .datta-content .text-sky-300 { color: #0369A1 !important; }
+.theme-light .datta-content .text-orange-300 { color: #C2410C !important; }
+.theme-light .datta-content [class*="text-amber-300"] { color: #B45309 !important; }
+.theme-light .datta-content [class*="text-emerald-300"] { color: #047857 !important; }
+
+.theme-light .datta-content [class*="-950"],
+.theme-light .datta-content .bg-black\/30 {
+  background-color: #F1F5F9 !important;
+  border-color: #CBD5E1 !important;
+}
+
+/* Dark Mode Contrast Overrides for -600 / -700 headings & pills */
+.theme-dark .datta-content .text-indigo-600 { color: #818CF8 !important; }
+.theme-dark .datta-content .text-rose-600 { color: #FB7185 !important; }
+.theme-dark .datta-content .text-amber-600,
+.theme-dark .datta-content .text-amber-700 { color: #FCD34D !important; }
+.theme-dark .datta-content .text-emerald-600,
+.theme-dark .datta-content .text-emerald-700 { color: #6EE7B7 !important; }
+.theme-dark .datta-content .text-sky-600,
+.theme-dark .datta-content .text-sky-700 { color: #7DD3FC !important; }
+.theme-dark .datta-content .text-cyan-700 { color: #67E8F9 !important; }
+.theme-dark .datta-content .text-slate-600 { color: #94A3B8 !important; }
+
+/* Action Badges matching Datta Able table */
+.datta-btn-teal {
+  background: linear-gradient(90deg, #1DE9B6 0%, #1DC4E9 100%);
+  color: #0F172A !important;
+  font-weight: 700;
+}
+
+.datta-btn-purple {
+  background: linear-gradient(90deg, #899FD4 0%, #A389D4 100%);
+  color: #FFFFFF !important;
+  font-weight: 600;
+}

@@ -7,6 +7,32 @@
 (function () {
   const DEMO_USER_ID = 'demo-user-id-00000000-0000-0000';
 
+  function getStandaloneConfig() {
+    if (typeof window !== 'undefined' && window.__AUTOPUB_CONFIG__ && window.__AUTOPUB_CONFIG__.apiUrl) {
+      return window.__AUTOPUB_CONFIG__;
+    }
+    return null;
+  }
+
+  function readConfiguredApiUrl() {
+    try {
+      if (typeof window !== 'undefined') {
+        const params = new URLSearchParams(window.location.search || '');
+        const qp = params.get('api');
+        if (qp && /^https?:\/\//i.test(qp)) {
+          localStorage.setItem('autopub_api_url', qp.replace(/\/+$/, ''));
+        }
+      }
+      const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('autopub_api_url') : '';
+      const cfg = getStandaloneConfig();
+      if (cfg) {
+        return (saved || cfg.apiUrl || 'http://127.0.0.1:3000/api').replace(/\/+$/, '');
+      }
+    } catch (e) {}
+    const cfg = getStandaloneConfig();
+    return ((cfg && cfg.apiUrl) || 'http://127.0.0.1:3000/api').replace(/\/+$/, '');
+  }
+
   function readStoredUser() {
     try {
       const raw = localStorage.getItem('autopub_user');
@@ -21,10 +47,11 @@
       return {
         autopub: {
           subtab: 'accounts',
+          standalone: Boolean(getStandaloneConfig()),
           online: false,
           dbReady: false,
           healthError: '',
-          apiUrl: 'http://127.0.0.1:3000/api',
+          apiUrl: readConfiguredApiUrl(),
           loading: false,
 
           // Auth
@@ -100,6 +127,7 @@
           // Media Library
           mediaItems: [],
           mediaUploading: false,
+          mediaPickerOpen: false,
 
           // Publishing Queue & Calendar & History
           queueTasks: [],
@@ -173,11 +201,30 @@
     },
 
     methods: {
+      apOriginBase() {
+        const base = String(this.autopub.apiUrl || 'http://127.0.0.1:3000/api').replace(/\/+$/, '');
+        return base.endsWith('/api') ? base.slice(0, -4) : base;
+      },
+
+      apResolveMediaUrl(url) {
+        const s = String(url || '').trim();
+        if (!s) return '';
+        if (/^https?:\/\//i.test(s) || s.startsWith('blob:') || s.startsWith('data:')) return s;
+        if (this.autopub.standalone && (s.startsWith('/uploads/') || s.startsWith('/api/'))) {
+          return this.apOriginBase() + s;
+        }
+        return s;
+      },
+
       async apFetch(path, options = {}) {
         const cleanPath = String(path || '').replace(/^\/+/, '');
-        const url = `/api/autopub/proxy/${cleanPath}`;
+        const url = this.autopub.standalone
+          ? `${String(this.autopub.apiUrl || '').replace(/\/+$/, '')}/${cleanPath}`
+          : `/api/autopub/proxy/${cleanPath}`;
         const headers = Object.assign({}, options.headers || {});
-        headers['x-user-id'] = DEMO_USER_ID;
+        if (!this.autopub.standalone) {
+          headers['x-user-id'] = DEMO_USER_ID;
+        }
         if (this.autopub.token) {
           headers['Authorization'] = `Bearer ${this.autopub.token}`;
         }
@@ -194,7 +241,19 @@
         }
         if (!res.ok) {
           const msg = (data && (data.message || data.error)) || `HTTP ${res.status}`;
-          throw new Error(Array.isArray(msg) ? msg.join(', ') : String(msg));
+          const finalMsg = Array.isArray(msg) ? msg.join(', ') : String(msg);
+          if (res.status === 401 && !cleanPath.startsWith('auth/')) {
+            if (this.autopub.token && typeof localStorage !== 'undefined') {
+              localStorage.removeItem('autopub_token');
+              localStorage.removeItem('autopub_user');
+              this.autopub.token = '';
+              this.autopub.user = null;
+            }
+            this.autopub.authMode = 'login';
+            this.autopub.authError = 'Phiên đăng nhập chưa có hoặc đã hết hạn. Vui lòng đăng nhập tài khoản AutoPub.';
+            this.autopub.authModalOpen = true;
+          }
+          throw new Error(finalMsg);
         }
         return data;
       },
@@ -289,6 +348,15 @@
 
       async checkAutopubHealth() {
         try {
+          if (this.autopub.standalone) {
+            const base = String(this.autopub.apiUrl || '').replace(/\/+$/, '');
+            const r = await fetch(`${base}/health`);
+            const d = await r.json().catch(() => ({}));
+            this.autopub.online = r.ok;
+            this.autopub.dbReady = Boolean(d.db_ready !== undefined ? d.db_ready : r.ok);
+            this.autopub.healthError = d.db_error || d.error || '';
+            return;
+          }
           const r = await fetch('/api/autopub/health');
           const d = await r.json();
           this.autopub.online = Boolean(d.online);
@@ -298,6 +366,7 @@
         } catch (e) {
           this.autopub.online = false;
           this.autopub.dbReady = false;
+          this.autopub.healthError = e && e.message ? e.message : 'Network error';
         }
       },
 
@@ -317,6 +386,12 @@
           await this.checkAutopubHealth();
           await this.apLoadLocalDrivePrefs();
           if (!this.autopub.online || !this.autopub.dbReady) return;
+          if (this.autopub.standalone && !this.autopub.token) {
+            this.autopub.authMode = 'login';
+            this.autopub.authError = '';
+            this.autopub.authModalOpen = true;
+            return;
+          }
           await this.apLoadGdriveStatus();
           if (subtab === 'overview') {
             await Promise.all([
@@ -328,7 +403,7 @@
           } else if (subtab === 'create') {
             await Promise.all([
               this.loadAutopubAccounts(),
-              this.loadAutopubStudioVideos(true)
+              this.autopub.standalone ? this.loadAutopubMedia() : this.loadAutopubStudioVideos(true)
             ]);
           } else if (subtab === 'content') {
             await this.loadAutopubContents();
@@ -404,6 +479,22 @@
         localStorage.removeItem('autopub_user');
         this.autopub.token = '';
         this.autopub.user = null;
+        if (this.autopub.standalone) {
+          this.autopub.accounts = [];
+          this.autopub.contents = [];
+          this.autopub.mediaItems = [];
+          this.autopub.queueTasks = [];
+          this.autopub.calendarTasks = [];
+          this.autopub.historyTasks = [];
+          this.autopub.recentActivity = [];
+          this.autopub.upcomingQueue = [];
+          this.autopub.gdriveStatus = Object.assign({}, this.autopub.gdriveStatus, { connected: false, email: null });
+          this.autopub.authMode = 'login';
+          this.autopub.authError = '';
+          this.autopub.authModalOpen = true;
+          this.notify('Đã đăng xuất khỏi AutoPub Workspace.', 'success');
+          return;
+        }
         this.autopub.authModalOpen = false;
         this.apSaveLocalDrivePrefs();
         this.notify('Đang sử dụng Demo Workspace (không cần đăng nhập).', 'success');
@@ -451,6 +542,7 @@
       },
 
       async apLoadLocalDrivePrefs() {
+        if (this.autopub.standalone) return;
         try {
           const r = await fetch('/api/autopub/local-drive-prefs');
           const d = await r.json();
@@ -463,6 +555,7 @@
       },
 
       async apSaveLocalDrivePrefs() {
+        if (this.autopub.standalone) return;
         try {
           await fetch('/api/autopub/local-drive-prefs', {
             method: 'POST',
@@ -578,6 +671,10 @@
 
       // --- Studio Videos & Create Post ---
       async loadAutopubStudioVideos(autoLoadFirst = false) {
+        if (this.autopub.standalone) {
+          this.autopub.studioVideos = [];
+          return;
+        }
         this.autopub.studioLoading = true;
         try {
           const headers = { 'x-user-id': DEMO_USER_ID };
@@ -760,6 +857,7 @@
           const fd = new FormData();
           fd.append('file', file);
           const media = await this.apFetch('/media/upload', { method: 'POST', body: fd });
+          if (media && media.url) media.url = this.apResolveMediaUrl(media.url);
           this.autopub.createForm.uploadedMedia.push(media);
           this.notify(`Đã tải lên ${file.name}!`, 'success');
         } catch (e) {
@@ -862,7 +960,29 @@
       // --- Media Library ---
       async loadAutopubMedia() {
         const res = await this.apFetch('/media');
-        this.autopub.mediaItems = Array.isArray(res) ? res : (res?.data || []);
+        const list = Array.isArray(res) ? res : (res?.data || []);
+        this.autopub.mediaItems = list.map(m => ({
+          ...m,
+          url: this.apResolveMediaUrl(m.url)
+        }));
+      },
+
+      apSelectLibraryMedia(item) {
+        if (!item || !item.id) return;
+        const cf = this.autopub.createForm;
+        cf.uploadedMedia = [{
+          ...item,
+          url: this.apResolveMediaUrl(item.url),
+          isPendingImport: false
+        }];
+        if (!cf.title && item.originalName) {
+          cf.title = String(item.originalName)
+            .replace(/\.[^.]+$/, '')
+            .replace(/[_-]+/g, ' ')
+            .slice(0, 100);
+        }
+        this.autopub.mediaPickerOpen = false;
+        this.notify(`Đã chọn ${item.originalName} từ Thư viện Media!`, 'success');
       },
 
       async apUploadLibraryMedia(event) {

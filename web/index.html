@@ -1,0 +1,1137 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AutoPub Studio · Đăng &amp; Quản Lý Đa Kênh</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <link rel="stylesheet" href="/dashboard_theme.css">
+  <script src="/config.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/vue/3.4.21/vue.global.prod.js"></script>
+  <script>
+    if (typeof Vue === 'undefined') {
+      document.write('<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"><\\/script>');
+    }
+  </script>
+  <script src="/autopub_mixin.js"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            brand: { 500: '#6366f1', 600: '#4f46e5', 700: '#4338ca' },
+            dark: { 900: '#090d16', 800: '#0f172a', 700: '#1e293b', 600: '#334155' }
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
+    [v-cloak] { display: none !important; }
+    .font-mono { font-family: 'JetBrains Mono', monospace; }
+    .glass-input {
+      background: var(--datta-input-bg);
+      border: 1px solid var(--datta-input-border);
+      color: var(--datta-text-main);
+      transition: all 0.2s ease;
+    }
+    .glass-input:focus {
+      outline: none;
+      border-color: #6366f1;
+    }
+    @media (max-width: 900px) {
+      .datta-sidebar { transform: translateX(-100%); }
+      .datta-sidebar.mobile-open { transform: translateX(0); }
+      .datta-main-wrap { margin-left: 0 !important; width: 100% !important; }
+    }
+  </style>
+</head>
+<body class="datta-body">
+  <div id="app" v-cloak :class="['datta-shell', uiTheme === 'dark' ? 'theme-dark dark' : 'theme-light']">
+    <!-- Sidebar -->
+    <aside :class="['datta-sidebar', sidebarCollapsed ? 'collapsed' : '', mobileMenuOpen ? 'mobile-open' : '']">
+      <div class="datta-brand">
+        <div class="datta-brand-badge"><i class="fa-solid fa-share-nodes"></i></div>
+        <div class="datta-brand-text leading-tight">
+          <div>AutoPub Studio</div>
+          <div class="text-[10px] font-normal opacity-70">Railway Cloud · Vercel UI</div>
+        </div>
+      </div>
+
+      <div class="datta-nav-group">Luồng 3 · Đăng Đa Kênh</div>
+      <button v-for="st in subtabItems" :key="'nav-' + st.id" type="button"
+        @click="switchAutopubSubtab(st.id); mobileMenuOpen = false"
+        :class="['datta-nav-item', autopub.subtab === st.id ? 'active' : '']">
+        <i :class="['fa-solid datta-nav-icon', st.icon]"></i>
+        <span class="datta-nav-label">{{ st.label }}</span>
+        <span v-if="st.id === 'accounts'" class="datta-nav-badge">{{ (autopub.accounts || []).length }}</span>
+        <span v-if="st.id === 'queue' && autopub.overview && autopub.overview.publishing && autopub.overview.publishing.scheduled > 0" class="datta-nav-badge">{{ autopub.overview.publishing.scheduled }}</span>
+      </button>
+
+      <div class="mt-auto p-4 border-t border-white/10 text-[11px] space-y-2 datta-brand-text">
+        <div class="flex items-center justify-between">
+          <span class="opacity-70">Backend</span>
+          <span :class="autopub.online && autopub.dbReady ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'">
+            {{ autopub.online && autopub.dbReady ? 'Online' : 'Offline' }}
+          </span>
+        </div>
+        <div class="truncate opacity-80" :title="autopub.user ? autopub.user.email : 'Chưa đăng nhập'">
+          <i class="fa-solid fa-user mr-1"></i>{{ autopub.user ? (autopub.user.name || autopub.user.email) : 'Chưa đăng nhập' }}
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Wrap -->
+    <div class="datta-main-wrap">
+      <!-- Topbar -->
+      <header class="datta-topbar">
+        <div class="flex items-center gap-3 min-w-0">
+          <button type="button" @click="toggleSidebar()" class="px-2.5 py-1.5 rounded-lg border border-slate-500/25 text-xs cursor-pointer">
+            <i class="fa-solid fa-bars"></i>
+          </button>
+          <div class="min-w-0">
+            <div class="text-sm font-bold truncate">{{ currentSubtabMeta.label }}</div>
+            <div class="text-[11px] opacity-65 truncate">AutoPub Studio · Kết nối trực tiếp Railway Backend</div>
+          </div>
+        </div>
+        <div class="flex items-center gap-2 shrink-0 text-xs">
+          <button type="button" @click="openApiConfigModal()" class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-500/25 font-mono text-[11px] cursor-pointer" title="Đổi URL Railway API">
+            <span :class="['w-2 h-2 rounded-full', autopub.online && autopub.dbReady ? 'bg-emerald-500' : 'bg-rose-500']"></span>
+            <span>API Server</span>
+          </button>
+          <button type="button" @click="toggleTheme()" class="px-2.5 py-1.5 rounded-lg border border-slate-500/25 cursor-pointer" title="Đổi giao diện Sáng / Tối">
+            <i :class="uiTheme === 'dark' ? 'fa-solid fa-sun text-amber-400' : 'fa-solid fa-moon text-indigo-500'"></i>
+          </button>
+          <button v-if="!autopub.user" type="button" @click="openAutopubAuthModal('login')" class="px-3 py-1.5 rounded-lg datta-btn-purple font-bold cursor-pointer">
+            <i class="fa-solid fa-right-to-bracket mr-1"></i>Đăng nhập
+          </button>
+          <button v-else type="button" @click="switchAutopubDemoMode()" class="px-3 py-1.5 rounded-lg border border-rose-500/40 text-rose-500 font-semibold cursor-pointer">
+            <i class="fa-solid fa-right-from-bracket mr-1"></i>Đăng xuất
+          </button>
+        </div>
+      </header>
+
+      <!-- Main Content -->
+      <main class="datta-content space-y-4">
+        <!-- Header Status Card -->
+        <div class="datta-card p-4 space-y-3 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-base font-bold flex items-center gap-2">
+                <i class="fa-solid fa-share-nodes text-indigo-500"></i>
+                <span>AutoPub Studio · Đăng &amp; Quản Lý Đa Kênh</span>
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/15 text-indigo-500">CLOUD</span>
+              </h2>
+              <p class="opacity-75 mt-0.5">
+                Engine: <code>{{ autopub.apiUrl }}</code> •
+                <strong :class="autopub.online && autopub.dbReady ? 'text-emerald-500' : (autopub.online ? 'text-amber-500' : 'text-rose-500')">
+                  {{ autopub.online && autopub.dbReady ? '✅ Online & DB Sẵn sàng' : (autopub.online ? '⚠️ Server Online · DB Chưa Sẵn sàng' : '⛔ Chưa kết nối được Railway Server') }}
+                </strong>
+                • Workspace:
+                <strong>{{ autopub.user ? (autopub.user.name || autopub.user.email) : 'Chưa đăng nhập' }}</strong>
+                • Google Drive:
+                <strong :class="autopub.gdriveStatus?.connected ? 'text-emerald-500' : 'text-amber-500'">
+                  {{ autopub.gdriveStatus?.connected ? ('☁️ ' + (autopub.gdriveStatus.email || 'Đã kết nối')) : '☁️ Chưa kết nối' }}
+                </strong>
+              </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" @click="loadAutopubAll()" class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">
+                <i class="fa-solid fa-rotate mr-1" :class="autopub.loading ? 'fa-spin' : ''"></i>Làm mới
+              </button>
+              <a :href="(autopub.apiUrl || '') + '/docs'" target="_blank" rel="noreferrer" class="px-3 py-1.5 rounded-lg border font-semibold">
+                <i class="fa-solid fa-book mr-1"></i>Swagger API ↗
+              </a>
+              <button v-if="!autopub.gdriveStatus?.connected" type="button" @click="apConnectGdrive()"
+                :disabled="autopub.gdriveStatus?.loading"
+                class="px-3 py-1.5 rounded-lg border border-emerald-500/40 text-emerald-500 font-semibold cursor-pointer">
+                <i class="fa-brands fa-google-drive mr-1"></i>{{ autopub.gdriveStatus?.loading ? 'Đang mở...' : 'Kết nối Drive' }}
+              </button>
+              <button v-else type="button" @click="apDisconnectGdrive()"
+                title="Ngắt kết nối Google Drive"
+                class="px-3 py-1.5 rounded-lg border border-emerald-500/40 text-emerald-500 font-semibold cursor-pointer">
+                <i class="fa-brands fa-google-drive mr-1"></i>Drive OK
+              </button>
+              <button type="button" @click="switchAutopubSubtab('create')" class="px-3 py-1.5 rounded-lg datta-btn-purple cursor-pointer">
+                <i class="fa-solid fa-plus mr-1"></i>Soạn bài mới
+              </button>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap gap-1.5 pt-2 border-t border-slate-500/20">
+            <button v-for="st in subtabItems" :key="'ap-sub-' + st.id" type="button"
+              @click="switchAutopubSubtab(st.id)"
+              :class="[
+                'px-3 py-1.5 rounded-lg font-semibold transition cursor-pointer flex items-center gap-1.5',
+                autopub.subtab === st.id ? 'bg-indigo-600 text-white shadow-sm' : 'border border-slate-500/25 opacity-80 hover:opacity-100'
+              ]">
+              <i :class="['fa-solid', st.icon]"></i>
+              <span>{{ st.id === 'accounts' ? ('Account Pool (' + (autopub.accounts || []).length + ')') : st.label }}</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Connection Warning -->
+        <div v-if="!autopub.online || !autopub.dbReady" class="datta-card p-4 border-amber-500/40 bg-amber-500/10 text-xs flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <template v-if="!autopub.online">
+              <strong>Chưa kết nối được Railway Backend (<code>{{ autopub.apiUrl }}</code>):</strong>
+              Kiểm tra service Railway hoặc cập nhật lại URL API.
+            </template>
+            <template v-else>
+              <strong>Railway đang chạy nhưng Database chưa sẵn sàng:</strong>
+              <code>{{ autopub.healthError || 'Kiểm tra Prisma / SQLite Volume trên Railway' }}</code>
+            </template>
+          </div>
+          <button type="button" @click="openApiConfigModal()" class="px-3 py-1 rounded border font-semibold cursor-pointer">Đổi URL API</button>
+        </div>
+
+        <!-- Login Prompt Banner -->
+        <div v-if="autopub.online && autopub.dbReady && !autopub.user" class="datta-card p-4 border-indigo-500/40 bg-indigo-500/10 text-xs flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <strong>Chưa đăng nhập AutoPub Workspace:</strong> Đăng nhập bằng tài khoản dùng chung để xem kênh Social, Google Drive, Media và lịch đăng trên Railway.
+          </div>
+          <button type="button" @click="openAutopubAuthModal('login')" class="px-3 py-1.5 rounded-lg datta-btn-purple font-bold cursor-pointer">
+            Đăng nhập / Đăng ký ngay
+          </button>
+        </div>
+
+        <!-- OAuth Callback Banner -->
+        <div v-if="autopub.oauthBanner"
+          :class="['datta-card p-4 text-xs flex items-start justify-between gap-3', autopub.oauthBanner.type === 'error' ? 'border-rose-500/50 bg-rose-500/10 text-rose-500' : 'border-emerald-500/50 bg-emerald-500/10 text-emerald-500']">
+          <div>
+            <div class="font-bold">{{ autopub.oauthBanner.title }}</div>
+            <div class="mt-0.5">{{ autopub.oauthBanner.message }}</div>
+          </div>
+          <button type="button" @click="autopub.oauthBanner = null" class="px-2 py-0.5 rounded border cursor-pointer">✕</button>
+        </div>
+
+        <!-- SUBTAB: OVERVIEW -->
+        <section v-if="autopub.subtab === 'overview'" class="space-y-4 text-xs">
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div class="datta-card p-4">
+              <div class="opacity-70 font-semibold">Tài khoản đã kết nối</div>
+              <div class="text-2xl font-extrabold mt-1 text-indigo-500">{{ autopub.overview.connectedAccounts?.total || 0 }}</div>
+              <div class="text-[11px] opacity-70 mt-1">
+                {{ autopub.overview.connectedAccounts?.facebook || 0 }} FB ·
+                {{ autopub.overview.connectedAccounts?.youtube || 0 }} YT ·
+                {{ autopub.overview.connectedAccounts?.threads || 0 }} Threads ·
+                {{ autopub.overview.connectedAccounts?.tiktok || 0 }} TikTok
+              </div>
+            </div>
+            <div class="datta-card p-4">
+              <div class="opacity-70 font-semibold">Đã đăng thành công</div>
+              <div class="text-2xl font-extrabold mt-1 text-emerald-500">{{ autopub.overview.publishing?.totalPublished || 0 }}</div>
+              <div class="text-[11px] opacity-70 mt-1">Qua Official Platform APIs</div>
+            </div>
+            <div class="datta-card p-4">
+              <div class="opacity-70 font-semibold">Đang chờ trong hàng đợi</div>
+              <div class="text-2xl font-extrabold mt-1 text-amber-500">{{ autopub.overview.publishing?.scheduled || 0 }}</div>
+              <div class="text-[11px] opacity-70 mt-1">Redis BullMQ bền vững</div>
+            </div>
+            <div class="datta-card p-4">
+              <div class="opacity-70 font-semibold">Thất bại (Cần thử lại)</div>
+              <div class="text-2xl font-extrabold mt-1 text-rose-500">{{ autopub.overview.publishing?.failed || 0 }}</div>
+              <div class="text-[11px] opacity-70 mt-1">Có thể bấm Retry từng kênh</div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div class="lg:col-span-8 datta-card p-4 space-y-3">
+              <div class="flex items-center justify-between border-b border-slate-500/20 pb-2">
+                <h3 class="text-sm font-bold">Hoạt động đăng gần đây</h3>
+                <button type="button" @click="switchAutopubSubtab('history')" class="text-indigo-500 font-semibold hover:underline cursor-pointer">Xem tất cả &rarr;</button>
+              </div>
+              <div v-if="!autopub.recentActivity.length" class="py-8 text-center opacity-70">
+                Chưa có lịch sử đăng bài nào. Bấm <strong>Soạn &amp; Đăng bài</strong> để bắt đầu!
+              </div>
+              <div v-else class="divide-y divide-slate-500/15">
+                <div v-for="task in autopub.recentActivity" :key="'act-' + task.id" class="py-2.5 flex items-center justify-between gap-3">
+                  <div class="flex items-center gap-2.5 min-w-0">
+                    <span :class="['w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs shrink-0', apPlatformMeta(task.platform).bg]">
+                      {{ apPlatformMeta(task.platform).icon }}
+                    </span>
+                    <div class="min-w-0">
+                      <div class="font-bold truncate">{{ task.content?.title || task.content?.caption || 'Untitled Post' }}</div>
+                      <div class="text-[11px] opacity-70">{{ task.socialAccount?.accountName || task.platform }} • {{ apFormatDate(task.updatedAt) }}</div>
+                    </div>
+                  </div>
+                  <div class="flex items-center gap-2 shrink-0">
+                    <span :class="['px-2 py-0.5 rounded-full text-[10px] font-bold', apStatusBadge(task.status)]">{{ task.status }}</span>
+                    <a v-if="task.externalPostUrl" :href="task.externalPostUrl" target="_blank" rel="noreferrer" class="text-indigo-500 hover:underline">Mở ↗</a>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="lg:col-span-4 datta-card p-4 space-y-3">
+              <div class="flex items-center justify-between border-b border-slate-500/20 pb-2">
+                <h3 class="text-sm font-bold">Hàng đợi sắp tới</h3>
+                <button type="button" @click="switchAutopubSubtab('queue')" class="text-indigo-500 font-semibold hover:underline cursor-pointer">Hàng đợi &rarr;</button>
+              </div>
+              <div v-if="!autopub.upcomingQueue.length" class="py-8 text-center opacity-70">Không có bài nào đang hẹn giờ.</div>
+              <div v-else class="space-y-2">
+                <div v-for="item in autopub.upcomingQueue" :key="'upc-' + item.id" class="p-2.5 rounded-xl border border-slate-500/20">
+                  <div class="flex items-center justify-between text-[11px]">
+                    <span :class="['px-1.5 py-0.5 rounded font-bold', apPlatformMeta(item.platform).badge]">{{ item.platform }}</span>
+                    <span class="opacity-70">{{ item.scheduledAt ? apFormatDate(item.scheduledAt) : 'Pending' }}</span>
+                  </div>
+                  <div class="font-bold truncate mt-1">{{ item.content?.title || item.content?.caption || 'Untitled' }}</div>
+                  <div class="text-[11px] opacity-70">Kênh: {{ item.socialAccount?.accountName || '—' }}</div>
+                </div>
+              </div>
+              <button type="button" @click="switchAutopubSubtab('calendar')" class="w-full py-2 rounded-lg border font-semibold cursor-pointer">
+                <i class="fa-solid fa-calendar-days mr-1"></i>Mở Lịch Đăng Bài
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- SUBTAB: CREATE POST -->
+        <section v-if="autopub.subtab === 'create'" class="grid grid-cols-1 lg:grid-cols-12 gap-5 text-xs">
+          <div class="lg:col-span-7 datta-card p-5 space-y-4">
+            <div class="p-3 rounded-xl bg-indigo-500/10 border border-indigo-500/30 flex flex-wrap items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="font-bold flex items-center gap-2">
+                  <span>☁️ {{ autopub.createForm.uploadedMedia[0]?.originalName || 'Chọn video từ Thư viện Media / Google Drive' }}</span>
+                </div>
+                <div class="text-[11px] opacity-75 truncate mt-0.5">
+                  Video render từ máy Studio tự đẩy lên Drive sẽ xuất hiện tại đây ({{ (autopub.mediaItems || []).length }} file sẵn có)
+                </div>
+              </div>
+              <button type="button" @click="autopub.mediaPickerOpen = true; loadAutopubMedia();"
+                class="px-3 py-1.5 rounded-lg datta-btn-purple cursor-pointer shrink-0">
+                Chọn từ Drive / Media ({{ (autopub.mediaItems || []).length }})
+              </button>
+            </div>
+
+            <div>
+              <label class="block font-bold mb-1.5">1. Nền tảng muốn đăng</label>
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <button v-for="plat in ['FACEBOOK', 'THREADS', 'TIKTOK', 'YOUTUBE']" :key="'cp-plat-' + plat"
+                  type="button" @click="apTogglePlatform(plat)"
+                  :class="[
+                    'p-2.5 rounded-xl border flex items-center justify-between font-bold cursor-pointer transition',
+                    autopub.createForm.selectedPlatforms.includes(plat) ? 'border-indigo-500 bg-indigo-500/15 text-indigo-400' : 'border-slate-500/25 opacity-75'
+                  ]">
+                  <span class="flex items-center gap-2">
+                    <span :class="['w-6 h-6 rounded-md flex items-center justify-center text-[11px]', apPlatformMeta(plat).bg]">{{ apPlatformMeta(plat).icon }}</span>
+                    <span>{{ apPlatformMeta(plat).label }}</span>
+                  </span>
+                  <i v-if="autopub.createForm.selectedPlatforms.includes(plat)" class="fa-solid fa-check text-indigo-500"></i>
+                </button>
+              </div>
+            </div>
+
+            <div v-if="apAvailableTargetAccounts.length">
+              <div class="flex items-center justify-between mb-1.5">
+                <label class="font-bold">Tài khoản nhận bài ({{ apAvailableTargetAccounts.length }} khả dụng)</label>
+                <span class="text-[11px] opacity-70">{{ autopub.createForm.selectedAccountIds.length ? ('Đã chọn ' + autopub.createForm.selectedAccountIds.length) : 'Để trống = Đăng tất cả tài khoản thuộc nền tảng đã chọn' }}</span>
+              </div>
+              <div class="flex flex-wrap gap-2">
+                <button v-for="acc in apAvailableTargetAccounts" :key="'cp-acc-' + acc.id"
+                  type="button" @click="apToggleTargetAccount(acc.id)"
+                  :class="[
+                    'px-2.5 py-1.5 rounded-xl border flex items-center gap-2 cursor-pointer transition',
+                    (!autopub.createForm.selectedAccountIds.length || autopub.createForm.selectedAccountIds.includes(acc.id))
+                      ? 'border-indigo-500 bg-indigo-500/15'
+                      : 'border-slate-500/25 opacity-55'
+                  ]">
+                  <span :class="['w-5 h-5 rounded flex items-center justify-center text-[10px] font-bold', apPlatformMeta(acc.platform).bg]">{{ apPlatformMeta(acc.platform).icon }}</span>
+                  <span class="font-semibold">{{ acc.accountName }}</span>
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <div class="flex items-center justify-between mb-1">
+                <label class="font-bold">Tiêu đề bài viết (YouTube Shorts &amp; FB Video Header)</label>
+                <span class="opacity-70">{{ (autopub.createForm.title || '').length }}/100</span>
+              </div>
+              <input v-model="autopub.createForm.title" maxlength="100" type="text"
+                placeholder="Ví dụ: 5 Bí Mật Viral Bạn Phải Biết #Shorts"
+                class="w-full glass-input rounded-lg px-3 py-2 text-xs">
+            </div>
+
+            <div>
+              <label class="block font-bold mb-1">Caption / Nội dung chính</label>
+              <textarea v-model="autopub.createForm.caption"
+                @input="autopub.createForm.syncDescriptionWithCaption && (autopub.createForm.description = autopub.createForm.caption)"
+                rows="4" placeholder="Nhập nội dung bài đăng..." class="w-full glass-input rounded-lg p-3 text-xs"></textarea>
+            </div>
+
+            <div v-if="autopub.createForm.selectedPlatforms.includes('YOUTUBE')">
+              <div class="flex items-center justify-between mb-1">
+                <label class="font-bold">Mô tả YouTube (Tối đa 5.000 ký tự)</label>
+                <label class="flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" v-model="autopub.createForm.syncDescriptionWithCaption"
+                    @change="autopub.createForm.syncDescriptionWithCaption && (autopub.createForm.description = autopub.createForm.caption)">
+                  <span>Đồng bộ với Caption</span>
+                </label>
+              </div>
+              <textarea v-model="autopub.createForm.description" :disabled="autopub.createForm.syncDescriptionWithCaption"
+                rows="3" placeholder="Mô tả chi tiết trên YouTube..."
+                class="w-full glass-input rounded-lg p-3 text-xs disabled:opacity-60"></textarea>
+            </div>
+
+            <div>
+              <label class="block font-bold mb-1">Hashtags / Video Tags</label>
+              <input v-model="autopub.createForm.hashtags" type="text" placeholder="#viral #trending #reels #shorts"
+                class="w-full glass-input rounded-lg px-3 py-2 text-xs">
+            </div>
+
+            <div>
+              <label class="block font-bold mb-1.5">Đính kèm Video / Ảnh (Upload mới hoặc chọn từ Drive)</label>
+              <div v-if="!(autopub.createForm.uploadedMedia || []).length" class="space-y-2">
+                <label class="block border-2 border-dashed border-slate-500/40 rounded-xl p-5 text-center cursor-pointer hover:border-indigo-500 transition">
+                  <input type="file" accept="image/*,video/*" class="hidden" @change="apUploadCreateMedia">
+                  <i class="fa-solid fa-cloud-arrow-up text-xl text-indigo-500 mb-1"></i>
+                  <div class="font-bold">{{ autopub.createForm.uploading ? 'Đang tải lên Server...' : 'Bấm để chọn Video / Ảnh từ máy tính' }}</div>
+                  <div class="text-[11px] opacity-70 mt-0.5">Hỗ trợ MP4, MOV, WebM &amp; JPEG, PNG</div>
+                </label>
+              </div>
+              <div v-else class="space-y-2">
+                <div v-for="(m, idx) in autopub.createForm.uploadedMedia" :key="'um-' + idx"
+                  class="p-3 rounded-xl border border-slate-500/25 flex items-center justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="font-bold truncate">{{ m.originalName }}</div>
+                    <div class="text-[11px] opacity-70">{{ ((m.fileSize || 0) / 1024 / 1024).toFixed(2) }} MB • {{ m.mimeType }}</div>
+                  </div>
+                  <button type="button" @click="autopub.createForm.uploadedMedia.splice(idx, 1)" class="px-2 py-1 rounded border text-[11px] cursor-pointer">✕</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="p-3.5 rounded-xl border border-slate-500/25 space-y-3">
+              <label class="flex items-center justify-between cursor-pointer">
+                <div>
+                  <div class="font-bold">Hẹn giờ đăng tự động</div>
+                  <div class="text-[11px] opacity-70">Redis BullMQ tự động xuất bản đúng giờ đã chọn</div>
+                </div>
+                <input type="checkbox" v-model="autopub.createForm.isScheduled" class="w-4 h-4 accent-indigo-600">
+              </label>
+              <input v-if="autopub.createForm.isScheduled" v-model="autopub.createForm.scheduledAt" type="datetime-local"
+                class="w-full glass-input rounded-lg px-3 py-2 text-xs">
+            </div>
+
+            <div class="flex flex-wrap items-center justify-end gap-2 pt-2">
+              <button type="button" @click="apSubmitPost('draft')"
+                :disabled="autopub.createForm.submitting || !!autopub.createForm.importingFileName"
+                class="px-4 py-2 rounded-lg border font-bold cursor-pointer disabled:opacity-50">
+                💾 Lưu Nháp
+              </button>
+              <button v-if="autopub.createForm.isScheduled" type="button" @click="apSubmitPost('schedule')"
+                :disabled="autopub.createForm.submitting || !!autopub.createForm.importingFileName || !apValidCreateMedia.length"
+                class="px-5 py-2 rounded-lg bg-amber-600 text-white font-bold cursor-pointer disabled:opacity-50">
+                {{ autopub.createForm.importingFileName ? '⏳ Đang nạp video...' : '📅 Lên Lịch Đăng' }}
+              </button>
+              <button v-else type="button" @click="apSubmitPost('publish')"
+                :disabled="autopub.createForm.submitting || !!autopub.createForm.importingFileName || !apValidCreateMedia.length"
+                class="px-5 py-2 rounded-lg datta-btn-teal font-bold cursor-pointer disabled:opacity-50">
+                {{ autopub.createForm.importingFileName ? '⏳ Đang nạp video...' : (autopub.createForm.submitting ? '⏳ Đang gửi...' : '🚀 Đăng Ngay Đa Kênh') }}
+              </button>
+            </div>
+          </div>
+
+          <div class="lg:col-span-5 datta-card p-5 space-y-3">
+            <div class="flex items-center justify-between border-b border-slate-500/20 pb-2">
+              <h3 class="text-sm font-bold">Xem trước trực quan (Live Preview)</h3>
+              <div class="flex gap-1">
+                <button v-for="pt in ['FACEBOOK', 'YOUTUBE', 'TIKTOK', 'THREADS']" :key="'pv-tab-' + pt"
+                  type="button" @click="autopub.createForm.previewTab = pt"
+                  :class="['px-2 py-1 rounded text-[11px] font-bold cursor-pointer', autopub.createForm.previewTab === pt ? 'bg-indigo-600 text-white' : 'border opacity-70']">
+                  {{ apPlatformMeta(pt).short }}
+                </button>
+              </div>
+            </div>
+
+            <div v-if="autopub.createForm.previewTab === 'FACEBOOK'" class="rounded-xl border border-slate-500/25 p-3 space-y-2.5">
+              <div class="flex items-center gap-2">
+                <div class="w-9 h-9 rounded-full bg-[#1877F2] text-white flex items-center justify-center font-bold">f</div>
+                <div>
+                  <div class="font-bold">{{ apPreviewAccountFor('FACEBOOK')?.accountName || 'Your Facebook Page' }}</div>
+                  <div class="text-[11px] opacity-65">Vừa xong • 🌐 Công khai</div>
+                </div>
+              </div>
+              <div class="whitespace-pre-line">{{ autopub.createForm.caption || 'Nội dung bài viết Facebook...' }}</div>
+              <div class="text-blue-500 font-semibold">{{ autopub.createForm.hashtags }}</div>
+              <div v-if="autopub.createForm.uploadedMedia[0]?.url" class="rounded-lg overflow-hidden bg-black aspect-video flex items-center justify-center">
+                <video v-if="(autopub.createForm.uploadedMedia[0].mimeType || '').startsWith('video/')" :src="autopub.createForm.uploadedMedia[0].url" controls class="max-h-72 w-full"></video>
+                <img v-else :src="autopub.createForm.uploadedMedia[0].url" class="max-h-72 object-contain">
+              </div>
+              <div v-else class="rounded-lg border border-dashed border-slate-500/30 py-10 text-center opacity-60">Chưa có media đính kèm</div>
+            </div>
+
+            <div v-if="autopub.createForm.previewTab === 'YOUTUBE'" class="rounded-xl border border-slate-500/25 p-3 space-y-2.5">
+              <div v-if="autopub.createForm.uploadedMedia[0]?.url" class="rounded-lg overflow-hidden bg-black aspect-video flex items-center justify-center">
+                <video :src="autopub.createForm.uploadedMedia[0].url" controls class="max-h-72 w-full"></video>
+              </div>
+              <div v-else class="rounded-lg border border-dashed border-slate-500/30 py-10 text-center opacity-60">YouTube Video Player</div>
+              <div class="flex items-center gap-2">
+                <span v-if="(autopub.createForm.title || '').toLowerCase().includes('#shorts')" class="px-1.5 py-0.5 rounded bg-red-600 text-white text-[10px] font-bold">SHORTS</span>
+                <span class="font-bold text-sm">{{ autopub.createForm.title || 'Untitled YouTube Video' }}</span>
+              </div>
+              <div class="flex items-center justify-between">
+                <span class="font-semibold opacity-80">{{ apPreviewAccountFor('YOUTUBE')?.accountName || 'Your YouTube Channel' }}</span>
+                <span class="px-2.5 py-1 rounded-full bg-red-600 text-white text-[10px] font-bold">Subscribe</span>
+              </div>
+              <div class="p-2 rounded bg-slate-500/10 text-[11px] opacity-80 line-clamp-3">
+                {{ autopub.createForm.syncDescriptionWithCaption ? (autopub.createForm.caption || 'Không có mô tả') : (autopub.createForm.description || 'Không có mô tả') }}
+                {{ autopub.createForm.hashtags }}
+              </div>
+            </div>
+
+            <div v-if="autopub.createForm.previewTab === 'TIKTOK'" class="mx-auto max-w-[270px] rounded-2xl bg-black text-white p-3 relative overflow-hidden aspect-[9/16] flex flex-col justify-between">
+              <video v-if="autopub.createForm.uploadedMedia[0]?.url" :src="autopub.createForm.uploadedMedia[0].url" controls class="absolute inset-0 w-full h-full object-cover opacity-85"></video>
+              <div class="relative z-10 text-center text-[11px] font-semibold opacity-80">Following | <strong>For You</strong></div>
+              <div class="relative z-10 space-y-1 bg-gradient-to-t from-black/80 via-black/40 to-transparent -m-3 p-3 pt-8">
+                <div class="font-bold">@{{ (apPreviewAccountFor('TIKTOK')?.accountName || 'creator').replace(/^@/, '') }}</div>
+                <div class="text-[11px] line-clamp-3">{{ autopub.createForm.caption || autopub.createForm.title || 'Check out our new video!' }}</div>
+                <div class="text-[11px] text-cyan-300">{{ autopub.createForm.hashtags }}</div>
+              </div>
+            </div>
+
+            <div v-if="autopub.createForm.previewTab === 'THREADS'" class="rounded-xl border border-slate-500/25 p-3 space-y-2.5">
+              <div class="flex items-center gap-2">
+                <div class="w-8 h-8 rounded-full bg-slate-900 text-white flex items-center justify-center font-bold">@</div>
+                <div class="font-bold">{{ apPreviewAccountFor('THREADS')?.accountName || 'threads_account' }}</div>
+              </div>
+              <div class="whitespace-pre-line">{{ autopub.createForm.caption || 'Nội dung đăng lên Threads...' }}</div>
+              <div class="text-indigo-500">{{ autopub.createForm.hashtags }}</div>
+              <video v-if="autopub.createForm.uploadedMedia[0]?.url" :src="autopub.createForm.uploadedMedia[0].url" controls class="rounded-xl max-h-72 w-full bg-black"></video>
+            </div>
+          </div>
+        </section>
+
+        <!-- SUBTAB: ACCOUNTS -->
+        <section v-if="autopub.subtab === 'accounts'" class="datta-card p-5 space-y-4 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-500/20 pb-3">
+            <div>
+              <h3 class="text-sm font-bold">Account Pool ({{ (autopub.accounts || []).length }})</h3>
+              <p class="opacity-70">Token lưu trên Server được mã hóa AES-256-GCM. Hỗ trợ cả 1-click OAuth và dán Token trực tiếp.</p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button type="button" @click="connectAutopubPlatform('facebook')" class="px-3 py-1.5 rounded-lg bg-[#1877F2] text-white font-bold cursor-pointer">+ Facebook</button>
+              <button type="button" @click="connectAutopubPlatform('threads')" class="px-3 py-1.5 rounded-lg bg-slate-900 text-white font-bold cursor-pointer">@ Threads</button>
+              <button type="button" @click="connectAutopubPlatform('tiktok')" class="px-3 py-1.5 rounded-lg bg-black text-[#00f2fe] border border-pink-500/40 font-bold cursor-pointer">♪ TikTok</button>
+              <button type="button" @click="connectAutopubPlatform('youtube')" class="px-3 py-1.5 rounded-lg bg-[#FF0000] text-white font-bold cursor-pointer">▶ YouTube</button>
+            </div>
+          </div>
+
+          <div v-if="!(autopub.accounts || []).length" class="py-10 text-center space-y-2 opacity-75">
+            <div class="font-bold">Chưa có tài khoản mạng xã hội nào được kết nối</div>
+            <div>Bấm một trong 4 nút nền tảng ở trên để kết nối qua OAuth hoặc dán Access Token trực tiếp.</div>
+          </div>
+
+          <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div v-for="acc in autopub.accounts" :key="'acc-card-' + acc.id"
+              class="p-3.5 rounded-xl border border-slate-500/25 flex items-center justify-between gap-3">
+              <div class="flex items-center gap-3 min-w-0">
+                <div class="relative shrink-0">
+                  <img :src="acc.avatarUrl || 'https://via.placeholder.com/64?text=' + apPlatformMeta(acc.platform).short"
+                    class="w-11 h-11 rounded-full object-cover border border-slate-500/30">
+                  <span :class="['absolute -bottom-1 -right-1 w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold', apPlatformMeta(acc.platform).bg]">
+                    {{ apPlatformMeta(acc.platform).icon }}
+                  </span>
+                </div>
+                <div class="min-w-0">
+                  <div class="flex items-center gap-2">
+                    <span class="font-bold truncate">{{ acc.accountName }}</span>
+                    <span :class="['px-2 py-0.5 rounded-full text-[10px] font-bold', apStatusBadge(acc.status)]">{{ acc.status }}</span>
+                  </div>
+                  <div class="text-[11px] opacity-70 truncate">ID: <code>{{ acc.platformAccountId }}</code></div>
+                  <div v-if="acc.metadata?.subscriberCount" class="text-[11px] opacity-70">
+                    Subscribers: {{ Number(acc.metadata.subscriberCount).toLocaleString() }} • Videos: {{ acc.metadata.videoCount || 0 }}
+                  </div>
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button type="button" @click="refreshAutopubAccount(acc.id)" :disabled="autopub.refreshingAccountId === acc.id"
+                  title="Làm mới OAuth Token" class="px-2.5 py-1.5 rounded-lg border font-semibold cursor-pointer">
+                  <i :class="['fa-solid fa-rotate', autopub.refreshingAccountId === acc.id ? 'fa-spin' : '']"></i>
+                </button>
+                <button type="button" @click="disconnectAutopubAccount(acc.id, acc.accountName)"
+                  class="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white font-semibold cursor-pointer">Ngắt</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SUBTAB: CONTENT LIBRARY -->
+        <section v-if="autopub.subtab === 'content'" class="datta-card p-5 space-y-4 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-500/20 pb-3">
+            <h3 class="text-sm font-bold">Kho Nội Dung ({{ (autopub.contents || []).length }})</h3>
+            <div class="flex items-center gap-2">
+              <select v-model="autopub.contentStatusFilter" @change="loadAutopubContents()" class="glass-input rounded-lg px-3 py-1.5 text-xs">
+                <option value="">Tất cả trạng thái</option>
+                <option value="DRAFT">Drafts (Nháp)</option>
+                <option value="SCHEDULED">Scheduled (Hẹn giờ)</option>
+                <option value="PUBLISHED">Published (Đã đăng)</option>
+                <option value="PARTIALLY_PUBLISHED">Partially Published</option>
+                <option value="FAILED">Failed (Lỗi)</option>
+              </select>
+              <button type="button" @click="switchAutopubSubtab('create')" class="px-3 py-1.5 rounded-lg datta-btn-purple cursor-pointer">+ Tạo bài</button>
+            </div>
+          </div>
+          <div v-if="!(autopub.contents || []).length" class="py-8 text-center opacity-70">Không có bài viết nào phù hợp bộ lọc.</div>
+          <div v-else class="overflow-x-auto">
+            <table class="w-full text-left">
+              <thead class="border-b border-slate-500/20 opacity-70">
+                <tr>
+                  <th class="py-2 px-3">Nội dung</th>
+                  <th class="py-2 px-3">Nền tảng</th>
+                  <th class="py-2 px-3">Trạng thái</th>
+                  <th class="py-2 px-3">Lịch / Ngày tạo</th>
+                  <th class="py-2 px-3 text-right">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-500/15">
+                <tr v-for="post in autopub.contents" :key="'ct-' + post.id">
+                  <td class="py-2.5 px-3 max-w-md">
+                    <div class="font-bold truncate">{{ post.title || post.caption || 'Untitled Post' }}</div>
+                    <div class="text-[11px] opacity-70 truncate">{{ post.caption || post.description || 'No caption' }}</div>
+                    <div v-if="(post.mediaItems || []).length" class="text-[10px] text-indigo-500 mt-0.5">📎 {{ post.mediaItems.length }} media file(s)</div>
+                  </td>
+                  <td class="py-2.5 px-3">
+                    <div class="flex flex-wrap gap-1">
+                      <span v-for="pl in (post.targetPlatforms || [])" :key="post.id + '-' + pl"
+                        :class="['px-1.5 py-0.5 rounded text-[10px] font-bold', apPlatformMeta(pl).badge]">{{ pl }}</span>
+                    </div>
+                  </td>
+                  <td class="py-2.5 px-3"><span :class="['px-2 py-0.5 rounded-full text-[10px] font-bold', apStatusBadge(post.status)]">{{ post.status }}</span></td>
+                  <td class="py-2.5 px-3 font-mono text-[11px]">{{ post.scheduledAt ? ('📅 ' + apFormatDate(post.scheduledAt)) : apFormatDate(post.createdAt) }}</td>
+                  <td class="py-2.5 px-3 text-right space-x-1">
+                    <button v-if="post.status !== 'PUBLISHED'" type="button" @click="apPublishContentNow(post.id)"
+                      :disabled="autopub.publishingContentId === post.id"
+                      class="px-2.5 py-1 rounded datta-btn-teal text-[11px] cursor-pointer">Đăng ngay</button>
+                    <button type="button" @click="apDeleteContent(post.id)" class="px-2.5 py-1 rounded bg-rose-600 text-white text-[11px] cursor-pointer">Xóa</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- SUBTAB: MEDIA LIBRARY -->
+        <section v-if="autopub.subtab === 'media'" class="datta-card p-5 space-y-4 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-500/20 pb-3">
+            <div>
+              <h3 class="text-sm font-bold">Thư Viện Media ({{ (autopub.mediaItems || []).length }})</h3>
+              <p class="opacity-70">Lưu trữ video trên Google Drive / Storage và tái sử dụng khi đăng bài.</p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button v-if="!autopub.gdriveStatus?.connected" type="button" @click="apConnectGdrive()"
+                class="px-3 py-1.5 rounded-lg border border-emerald-500/40 text-emerald-500 font-semibold cursor-pointer">
+                ☁️ Kết nối Google Drive
+              </button>
+              <label class="px-3 py-1.5 rounded-lg datta-btn-purple cursor-pointer">
+                <input type="file" accept="image/*,video/*" class="hidden" @change="apUploadLibraryMedia">
+                {{ autopub.mediaUploading ? '⏳ Đang tải lên...' : '⬆ Upload Media' }}
+              </label>
+            </div>
+          </div>
+          <div v-if="!(autopub.mediaItems || []).length" class="py-10 text-center opacity-70">Chưa có file media nào trong thư viện.</div>
+          <div v-else class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div v-for="m in autopub.mediaItems" :key="'ml-' + m.id" class="rounded-xl border border-slate-500/25 overflow-hidden flex flex-col">
+              <div class="aspect-video bg-black flex items-center justify-center relative">
+                <video v-if="(m.mimeType || '').startsWith('video/')" :src="m.url" controls class="w-full h-full object-contain"></video>
+                <img v-else :src="m.url" class="w-full h-full object-cover">
+                <span class="absolute top-2 left-2 px-2 py-0.5 rounded bg-black/70 text-white text-[10px] font-bold">
+                  {{ (m.mimeType || '').startsWith('video/') ? 'Video' : 'Image' }}
+                </span>
+              </div>
+              <div class="p-3 space-y-1.5 flex-1 flex flex-col justify-between">
+                <div>
+                  <div class="font-bold truncate">{{ m.originalName }}</div>
+                  <div class="text-[11px] opacity-70">{{ ((m.fileSize || 0) / 1024 / 1024).toFixed(2) }} MB • {{ m.mimeType }}</div>
+                </div>
+                <div class="flex items-center justify-between pt-1 gap-2">
+                  <button type="button" @click="apSelectLibraryMedia(m); switchAutopubSubtab('create')" class="text-emerald-500 font-semibold hover:underline cursor-pointer">Dùng đăng bài</button>
+                  <div class="flex items-center gap-2">
+                    <a :href="m.url" target="_blank" rel="noreferrer" class="text-indigo-500 font-semibold hover:underline">Xem ↗</a>
+                    <button type="button" @click="apDeleteMedia(m)" class="px-2 py-0.5 rounded bg-rose-600 text-white text-[11px] cursor-pointer">Xóa</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SUBTAB: CALENDAR -->
+        <section v-if="autopub.subtab === 'calendar'" class="datta-card p-5 space-y-4 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-500/20 pb-3">
+            <div>
+              <h3 class="text-sm font-bold">Lịch Đăng Bài Đa Kênh (Theo giờ địa phương)</h3>
+              <p class="opacity-70">Timeline các chiến dịch đã hẹn lịch trên Facebook, YouTube, TikTok &amp; Threads.</p>
+            </div>
+            <button type="button" @click="switchAutopubSubtab('create')" class="px-3 py-1.5 rounded-lg datta-btn-purple cursor-pointer">+ Lên lịch mới</button>
+          </div>
+          <div v-if="!apCalendarGroups.length" class="py-10 text-center opacity-70">Chưa có bài viết nào được lên lịch.</div>
+          <div v-else class="space-y-4">
+            <div v-for="grp in apCalendarGroups" :key="'cal-' + grp.dateKey" class="border-l-4 border-indigo-500 pl-4 space-y-2">
+              <div class="font-bold text-sm text-indigo-400">{{ grp.label }}</div>
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                <div v-for="t in grp.tasks" :key="'calt-' + t.id" class="p-3 rounded-xl border border-slate-500/25 flex items-center justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-2">
+                      <span :class="['px-1.5 py-0.5 rounded text-[10px] font-bold', apPlatformMeta(t.platform).badge]">{{ t.platform }}</span>
+                      <span class="font-mono font-bold">{{ new Date(t.scheduledAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) }}</span>
+                      <span :class="['px-1.5 py-0.5 rounded-full text-[10px] font-bold', apStatusBadge(t.status)]">{{ t.status }}</span>
+                    </div>
+                    <div class="font-bold truncate mt-1">{{ t.content?.title || t.content?.caption || 'Untitled Post' }}</div>
+                    <div class="text-[11px] opacity-70">Kênh: {{ t.socialAccount?.accountName || '—' }}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SUBTAB: QUEUE -->
+        <section v-if="autopub.subtab === 'queue'" class="datta-card p-5 space-y-4 text-xs">
+          <div class="flex items-center justify-between border-b border-slate-500/20 pb-3">
+            <div>
+              <h3 class="text-sm font-bold">Hàng Đợi BullMQ ({{ (autopub.queueTasks || []).length }})</h3>
+              <p class="opacity-70">Các job nền trong Redis chờ đến giờ đăng tự động.</p>
+            </div>
+          </div>
+          <div v-if="!(autopub.queueTasks || []).length" class="py-10 text-center opacity-70">Không có task nào đang chờ trong hàng đợi.</div>
+          <div v-else class="overflow-x-auto">
+            <table class="w-full text-left">
+              <thead class="border-b border-slate-500/20 opacity-70">
+                <tr>
+                  <th class="py-2 px-3">Nội dung</th>
+                  <th class="py-2 px-3">Nền tảng &amp; Kênh</th>
+                  <th class="py-2 px-3">Giờ dự kiến</th>
+                  <th class="py-2 px-3">Idempotency Key</th>
+                  <th class="py-2 px-3 text-right">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-500/15">
+                <tr v-for="tk in autopub.queueTasks" :key="'q-' + tk.id">
+                  <td class="py-2.5 px-3 font-bold max-w-xs truncate">{{ tk.content?.title || tk.content?.caption || 'Untitled Post' }}</td>
+                  <td class="py-2.5 px-3">
+                    <span :class="['px-1.5 py-0.5 rounded text-[10px] font-bold mr-1.5', apPlatformMeta(tk.platform).badge]">{{ tk.platform }}</span>
+                    <span>{{ tk.socialAccount?.accountName || tk.socialAccountId }}</span>
+                  </td>
+                  <td class="py-2.5 px-3 font-mono">{{ tk.scheduledAt ? ('📅 ' + apFormatDate(tk.scheduledAt)) : 'Immediate' }}</td>
+                  <td class="py-2.5 px-3 font-mono text-[11px] opacity-70 max-w-[160px] truncate">{{ tk.idempotencyKey }}</td>
+                  <td class="py-2.5 px-3 text-right space-x-1">
+                    <button type="button" @click="apOpenRescheduleModal(tk)" class="px-2.5 py-1 rounded border font-semibold cursor-pointer">Đổi lịch</button>
+                    <button type="button" @click="cancelAutopubTask(tk.id)" :disabled="autopub.cancellingTaskId === tk.id"
+                      class="px-2.5 py-1 rounded bg-rose-600 text-white font-semibold cursor-pointer">Hủy</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- SUBTAB: HISTORY -->
+        <section v-if="autopub.subtab === 'history'" class="datta-card p-5 space-y-4 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-500/20 pb-3">
+            <h3 class="text-sm font-bold">Lịch Sử &amp; Nhật Ký Đăng ({{ (autopub.historyTasks || []).length }})</h3>
+            <div class="flex flex-wrap gap-2">
+              <select v-model="autopub.historyFilters.platform" @change="loadAutopubHistory()" class="glass-input rounded-lg px-3 py-1.5 text-xs">
+                <option value="">Tất cả nền tảng</option>
+                <option value="FACEBOOK">Facebook</option>
+                <option value="YOUTUBE">YouTube</option>
+                <option value="THREADS">Threads</option>
+                <option value="TIKTOK">TikTok</option>
+              </select>
+              <select v-model="autopub.historyFilters.status" @change="loadAutopubHistory()" class="glass-input rounded-lg px-3 py-1.5 text-xs">
+                <option value="">Tất cả trạng thái</option>
+                <option value="PUBLISHED">PUBLISHED</option>
+                <option value="FAILED">FAILED</option>
+                <option value="PENDING">PENDING</option>
+                <option value="CANCELLED">CANCELLED</option>
+              </select>
+            </div>
+          </div>
+          <div v-if="!(autopub.historyTasks || []).length" class="py-10 text-center opacity-70">Không có bản ghi lịch sử nào.</div>
+          <div v-else class="overflow-x-auto">
+            <table class="w-full text-left">
+              <thead class="border-b border-slate-500/20 opacity-70">
+                <tr>
+                  <th class="py-2 px-3">Tiêu đề</th>
+                  <th class="py-2 px-3">Nền tảng &amp; Kênh</th>
+                  <th class="py-2 px-3">Trạng thái</th>
+                  <th class="py-2 px-3">Ngày đăng / Link</th>
+                  <th class="py-2 px-3">Chi tiết / Lỗi</th>
+                  <th class="py-2 px-3 text-right">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-500/15">
+                <tr v-for="tk in autopub.historyTasks" :key="'hs-' + tk.id">
+                  <td class="py-2.5 px-3 max-w-xs">
+                    <div class="font-bold truncate">{{ tk.content?.title || tk.content?.caption || 'Untitled Post' }}</div>
+                    <div class="text-[10px] opacity-60 font-mono">ID: {{ String(tk.id || '').slice(0, 12) }}...</div>
+                  </td>
+                  <td class="py-2.5 px-3">
+                    <span :class="['px-1.5 py-0.5 rounded text-[10px] font-bold mr-1.5', apPlatformMeta(tk.platform).badge]">{{ tk.platform }}</span>
+                    <span>{{ tk.socialAccount?.accountName || '—' }}</span>
+                  </td>
+                  <td class="py-2.5 px-3"><span :class="['px-2 py-0.5 rounded-full text-[10px] font-bold', apStatusBadge(tk.status)]">{{ tk.status }}</span></td>
+                  <td class="py-2.5 px-3">
+                    <div v-if="tk.publishedAt" class="font-mono text-[11px]">{{ apFormatDate(tk.publishedAt) }}</div>
+                    <a v-if="tk.externalPostUrl" :href="tk.externalPostUrl" target="_blank" rel="noreferrer" class="text-indigo-500 font-semibold hover:underline">Mở bài đăng ↗</a>
+                    <span v-else-if="!tk.publishedAt">—</span>
+                  </td>
+                  <td class="py-2.5 px-3 max-w-xs">
+                    <div v-if="tk.errorMessage" :title="tk.errorMessage" class="text-rose-500 line-clamp-2">⚠️ {{ tk.errorMessage }}</div>
+                    <div v-else class="text-emerald-500">Success</div>
+                    <div v-if="tk.retryCount > 0" class="text-[10px] opacity-70">Đã thử lại: {{ tk.retryCount }} lần</div>
+                  </td>
+                  <td class="py-2.5 px-3 text-right">
+                    <button v-if="tk.status === 'FAILED'" type="button" @click="retryAutopubTask(tk.id)"
+                      :disabled="autopub.retryingTaskId === tk.id"
+                      class="px-2.5 py-1 rounded border border-amber-500/40 text-amber-500 font-semibold cursor-pointer">
+                      {{ autopub.retryingTaskId === tk.id ? '...' : 'Thử lại' }}
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- SUBTAB: SETTINGS -->
+        <section v-if="autopub.subtab === 'settings'" class="space-y-4 text-xs">
+          <div class="datta-card p-5 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-500/20 pb-3">
+              <div>
+                <h3 class="text-sm font-bold">Cấu Hình Nhiều Hồ Sơ OAuth App (DB AES-256-GCM + .env Fallback)</h3>
+                <p class="opacity-70">Lưu nhiều bộ App ID / Client ID cho mỗi nền tảng trong Database, chọn bộ đang kích hoạt hoặc chuyển về .env bất cứ lúc nào.</p>
+              </div>
+              <span class="px-2.5 py-1 rounded-full bg-indigo-500/15 text-indigo-500 font-bold">Multi-Profile DB + .env</span>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div v-for="cfg in autopub.platformConfigs" :key="'cfg-' + cfg.platform"
+                class="p-4 rounded-xl border border-slate-500/25 space-y-3">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2 font-bold text-sm">
+                    <span :class="['w-6 h-6 rounded flex items-center justify-center text-xs', apPlatformMeta(cfg.platform).bg]">{{ apPlatformMeta(cfg.platform).icon }}</span>
+                    <span>{{ cfg.platform }}</span>
+                    <span class="px-1.5 py-0.5 rounded bg-slate-500/15 text-[10px] font-semibold opacity-80">
+                      {{ (cfg.profiles || []).length }} hồ sơ DB
+                    </span>
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <span :class="['px-2 py-0.5 rounded-full text-[10px] font-bold', cfg.source === 'DATABASE' ? 'bg-emerald-500/15 text-emerald-500' : (cfg.source === 'ENV' ? 'bg-amber-500/15 text-amber-500' : 'bg-slate-500/15 text-slate-400')]">
+                      {{ cfg.source === 'DATABASE' ? ('DB: ' + (cfg.label || 'Active')) : (cfg.source === 'ENV' ? 'From .env' : 'Not Set') }}
+                    </span>
+                    <button type="button" @click="apNewPlatformProfile(cfg.platform)"
+                      class="px-2 py-0.5 rounded border border-indigo-500/40 text-indigo-500 text-[10px] font-bold cursor-pointer hover:bg-indigo-500/10">
+                      + Thêm bộ mới
+                    </button>
+                  </div>
+                </div>
+
+                <div class="space-y-1.5 max-h-40 overflow-y-auto pr-0.5">
+                  <div v-for="prof in (cfg.profiles || [])" :key="'prof-' + prof.id"
+                    :class="['p-2 rounded-lg border flex items-center justify-between gap-2', prof.isActive ? 'border-emerald-500/50 bg-emerald-500/10' : 'border-slate-500/20']">
+                    <div class="min-w-0 flex-1">
+                      <div class="flex items-center gap-1.5">
+                        <span class="font-bold truncate">{{ prof.label || 'Hồ sơ DB' }}</span>
+                        <span v-if="prof.isActive" class="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-500 text-[10px] font-bold">Đang dùng</span>
+                      </div>
+                      <div class="text-[10px] opacity-75 font-mono truncate">{{ prof.appId }}</div>
+                    </div>
+                    <div class="flex items-center gap-1 shrink-0">
+                      <button v-if="!prof.isActive" type="button" @click="apActivatePlatformConfig(cfg.platform, prof.id)"
+                        class="px-2 py-1 rounded bg-emerald-600 text-white text-[10px] font-bold cursor-pointer">Dùng</button>
+                      <button type="button" @click="apEditPlatformProfile(cfg.platform, prof)"
+                        class="px-2 py-1 rounded border text-[10px] font-semibold cursor-pointer">Sửa</button>
+                      <button type="button" @click="apDeletePlatformConfig(cfg.platform, prof.id)"
+                        class="px-2 py-1 rounded bg-rose-600/90 text-white text-[10px] font-bold cursor-pointer">Xóa</button>
+                    </div>
+                  </div>
+
+                  <div v-if="cfg.envFallback && cfg.envFallback.appId"
+                    :class="['p-2 rounded-lg border flex items-center justify-between gap-2', cfg.source === 'ENV' ? 'border-amber-500/50 bg-amber-500/10' : 'border-slate-500/20 opacity-80']">
+                    <div class="min-w-0 flex-1">
+                      <div class="flex items-center gap-1.5">
+                        <span class="font-bold">Mặc định (.env)</span>
+                        <span v-if="cfg.source === 'ENV'" class="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-500 text-[10px] font-bold">Đang dùng</span>
+                      </div>
+                      <div class="text-[10px] opacity-75 font-mono truncate">{{ cfg.envFallback.appId }}</div>
+                    </div>
+                    <button v-if="cfg.source === 'DATABASE'" type="button" @click="apUseEnvPlatformConfig(cfg.platform)"
+                      class="px-2 py-1 rounded border text-[10px] font-semibold cursor-pointer shrink-0">Dùng .env</button>
+                  </div>
+                </div>
+
+                <div v-if="autopub.configDrafts[cfg.platform]" class="pt-2 border-t border-slate-500/20">
+                  <div class="flex items-center justify-between mb-1.5">
+                    <span class="text-[11px] font-bold text-indigo-400">
+                      {{ autopub.configDrafts[cfg.platform].id ? '✏️ Đang sửa hồ sơ đã lưu' : '➕ Thêm hồ sơ OAuth mới' }}
+                    </span>
+                    <button v-if="autopub.configDrafts[cfg.platform].id" type="button" @click="apNewPlatformProfile(cfg.platform)"
+                      class="text-[10px] underline opacity-75 cursor-pointer">Hủy sửa</button>
+                  </div>
+
+                  <label class="block font-semibold mb-1">Tên gợi nhớ (tùy chọn)</label>
+                  <input v-model="autopub.configDrafts[cfg.platform].label" type="text"
+                    :placeholder="'VD: ' + cfg.platform + ' Project #2'" class="w-full glass-input rounded-lg px-3 py-1.5 text-xs mb-2">
+
+                  <label class="block font-semibold mb-1">{{ cfg.platform === 'TIKTOK' ? 'Client Key' : (cfg.platform === 'YOUTUBE' ? 'Client ID' : 'App ID') }}</label>
+                  <input v-model="autopub.configDrafts[cfg.platform].appId" type="text" placeholder="Nhập App ID / Client Key" class="w-full glass-input rounded-lg px-3 py-1.5 text-xs mb-2">
+
+                  <label class="block font-semibold mb-1">
+                    App Secret <span v-if="autopub.configDrafts[cfg.platform].id" class="text-emerald-500 font-normal">(bỏ trống để giữ secret cũ)</span>
+                  </label>
+                  <input v-model="autopub.configDrafts[cfg.platform].appSecret" type="password"
+                    :placeholder="autopub.configDrafts[cfg.platform].id ? '•••••••• (giữ nguyên)' : 'Nhập App Secret'"
+                    class="w-full glass-input rounded-lg px-3 py-1.5 text-xs mb-2">
+
+                  <label class="block font-semibold mb-1">OAuth Redirect URI</label>
+                  <input v-model="autopub.configDrafts[cfg.platform].redirectUri" type="text"
+                    :placeholder="apOriginBase() + '/api/social-accounts/' + cfg.platform.toLowerCase() + '/callback'"
+                    class="w-full glass-input rounded-lg px-3 py-1.5 text-xs mb-3">
+
+                  <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" @click="apSavePlatformConfig(cfg.platform)"
+                      :disabled="autopub.savingConfigPlatform === cfg.platform"
+                      class="px-3 py-1.5 rounded-lg datta-btn-purple font-bold cursor-pointer">
+                      {{ autopub.savedConfigPlatform === cfg.platform ? '✓ Đã lưu!' : (autopub.savingConfigPlatform === cfg.platform ? 'Đang lưu...' : (autopub.configDrafts[cfg.platform].id ? 'Cập nhật hồ sơ' : 'Lưu thêm vào DB')) }}
+                    </button>
+                    <button v-if="cfg.source === 'DATABASE'" type="button" @click="apUseEnvPlatformConfig(cfg.platform)"
+                      class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">Chuyển về .env</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div class="datta-card p-4 space-y-2">
+              <h4 class="font-bold text-sm">Meta Graph API v21.0 (Facebook &amp; Threads)</h4>
+              <ul class="list-disc pl-4 space-y-1 opacity-80">
+                <li>Redirect URI Facebook: <code>{{ apOriginBase() }}/api/social-accounts/facebook/callback</code></li>
+                <li>Redirect URI Threads: <code>{{ apOriginBase() }}/api/social-accounts/threads/callback</code></li>
+              </ul>
+            </div>
+            <div class="datta-card p-4 space-y-2">
+              <h4 class="font-bold text-sm">Google Cloud &amp; YouTube Data API v3</h4>
+              <ul class="list-disc pl-4 space-y-1 opacity-80">
+                <li>Scopes: <code>youtube.upload</code>, <code>youtube.readonly</code>, <code>drive.file</code></li>
+                <li>Redirect URI: <code>{{ apOriginBase() }}/api/social-accounts/youtube/callback</code></li>
+              </ul>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Modal: Connect Social Account -->
+    <div v-if="autopub.connectModal.open" class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+      <div class="datta-card w-full max-w-lg p-5 space-y-4 text-xs">
+        <div class="flex items-center justify-between border-b border-slate-500/20 pb-2.5">
+          <h3 class="text-sm font-bold uppercase">Kết nối tài khoản {{ autopub.connectModal.platform }}</h3>
+          <button type="button" @click="autopub.connectModal.open = false" class="px-2 py-1 rounded border cursor-pointer">✕</button>
+        </div>
+        <div class="space-y-3">
+          <div class="p-3 rounded-xl border border-indigo-500/30 bg-indigo-500/10 space-y-2">
+            <div class="font-bold">Cách 1: Đăng nhập OAuth tự động</div>
+            <button type="button" @click="apStartOAuthRedirect(autopub.connectModal.platform)" :disabled="autopub.connectModal.busy"
+              class="px-4 py-2 rounded-lg datta-btn-purple font-bold cursor-pointer">
+              {{ autopub.connectModal.busy ? 'Đang chuyển hướng...' : '🔗 Mở trang đăng nhập ' + autopub.connectModal.platform.toUpperCase() }}
+            </button>
+          </div>
+          <div class="p-3 rounded-xl border border-slate-500/25 space-y-2">
+            <div class="font-bold">Cách 2: Dán Access Token trực tiếp</div>
+            <textarea v-model="autopub.connectModal.token" rows="3" placeholder="Dán Page / User Access Token vào đây..." class="w-full glass-input rounded-lg p-2.5 text-xs font-mono"></textarea>
+            <button type="button" @click="apSubmitManualToken()" :disabled="autopub.connectModal.busy"
+              class="px-4 py-2 rounded-lg datta-btn-teal font-bold cursor-pointer">
+              ✅ Kết nối bằng Token
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Cloud Media / Google Drive Picker -->
+    <div v-if="autopub.mediaPickerOpen" class="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+      <div class="datta-card w-full max-w-4xl max-h-[85vh] flex flex-col p-5 space-y-3 text-xs">
+        <div class="flex items-center justify-between border-b border-slate-500/20 pb-2.5">
+          <div>
+            <h3 class="text-sm font-bold">Chọn Video / Ảnh từ Thư Viện Media &amp; Google Drive ({{ (autopub.mediaItems || []).length }})</h3>
+            <p class="opacity-70">Bao gồm toàn bộ video đã đồng bộ từ máy Studio lên Google Drive hoặc upload lên Server.</p>
+          </div>
+          <button type="button" @click="autopub.mediaPickerOpen = false" class="px-2.5 py-1 rounded border cursor-pointer">✕</button>
+        </div>
+        <div v-if="!(autopub.mediaItems || []).length" class="py-12 text-center opacity-70">
+          Chưa có video/ảnh nào trong Thư viện Media trên Railway.
+        </div>
+        <div v-else class="flex-1 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pr-1">
+          <div v-for="m in autopub.mediaItems" :key="'mp-' + m.id" class="p-3 rounded-xl border border-slate-500/25 space-y-2 flex flex-col justify-between">
+            <div class="space-y-2">
+              <div class="aspect-video bg-black rounded-lg overflow-hidden flex items-center justify-center">
+                <video v-if="(m.mimeType || '').startsWith('video/')" :src="m.url" class="w-full h-full object-cover"></video>
+                <img v-else :src="m.url" class="w-full h-full object-cover">
+              </div>
+              <div class="font-bold truncate">{{ m.originalName }}</div>
+              <div class="text-[11px] opacity-70">{{ ((m.fileSize || 0) / 1024 / 1024).toFixed(2) }} MB • {{ m.mimeType }}</div>
+            </div>
+            <button type="button" @click="apSelectLibraryMedia(m)" class="w-full py-2 rounded-lg datta-btn-purple font-bold cursor-pointer">
+              Chọn file này
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Reschedule -->
+    <div v-if="autopub.rescheduleModal.open" class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+      <div class="datta-card w-full max-w-md p-5 space-y-4 text-xs">
+        <div class="flex items-center justify-between border-b border-slate-500/20 pb-2">
+          <h3 class="text-sm font-bold">Đổi lịch đăng bài</h3>
+          <button type="button" @click="autopub.rescheduleModal.open = false" class="px-2 py-1 rounded border cursor-pointer">✕</button>
+        </div>
+        <input v-model="autopub.rescheduleModal.scheduledAt" type="datetime-local" class="w-full glass-input rounded-lg px-3 py-2 text-xs">
+        <div class="flex justify-end gap-2">
+          <button type="button" @click="autopub.rescheduleModal.open = false" class="px-3 py-1.5 rounded-lg border cursor-pointer">Đóng</button>
+          <button type="button" @click="apSubmitReschedule()" :disabled="autopub.rescheduleModal.busy || !autopub.rescheduleModal.scheduledAt"
+            class="px-4 py-1.5 rounded-lg datta-btn-purple font-bold cursor-pointer">Xác nhận đổi lịch</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Auth Login / Register -->
+    <div v-if="autopub.authModalOpen" class="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+      <div class="datta-card w-full max-w-md p-5 space-y-4 text-xs">
+        <div class="flex items-center justify-between border-b border-slate-500/20 pb-2">
+          <h3 class="text-sm font-bold">AutoPub Workspace</h3>
+          <button type="button" @click="autopub.authModalOpen = false" class="px-2 py-1 rounded border cursor-pointer">✕</button>
+        </div>
+        <div class="flex gap-2">
+          <button type="button" @click="autopub.authMode = 'login'; autopub.authError = ''"
+            :class="['flex-1 py-1.5 rounded-lg font-bold cursor-pointer', autopub.authMode === 'login' ? 'bg-indigo-600 text-white' : 'border']">Đăng nhập</button>
+          <button type="button" @click="autopub.authMode = 'register'; autopub.authError = ''"
+            :class="['flex-1 py-1.5 rounded-lg font-bold cursor-pointer', autopub.authMode === 'register' ? 'bg-indigo-600 text-white' : 'border']">Đăng ký</button>
+        </div>
+        <div v-if="autopub.authError" class="p-2.5 rounded-lg bg-rose-500/15 text-rose-500 font-semibold">{{ autopub.authError }}</div>
+        <form @submit.prevent="submitAutopubAuth()" class="space-y-2.5">
+          <input v-if="autopub.authMode === 'register'" v-model="autopub.authForm.name" type="text" placeholder="Tên workspace (tuỳ chọn)" class="w-full glass-input rounded-lg px-3 py-2 text-xs">
+          <input v-model="autopub.authForm.email" type="email" required placeholder="you@example.com" class="w-full glass-input rounded-lg px-3 py-2 text-xs">
+          <input v-model="autopub.authForm.password" type="password" required placeholder="Mật khẩu (>= 6 ký tự)" class="w-full glass-input rounded-lg px-3 py-2 text-xs">
+          <button type="submit" :disabled="autopub.authLoading"
+            class="w-full py-2 rounded-lg datta-btn-purple font-bold cursor-pointer">
+            {{ autopub.authLoading ? 'Đang xử lý...' : (autopub.authMode === 'register' ? 'Tạo tài khoản' : 'Đăng nhập') }}
+          </button>
+        </form>
+      </div>
+    </div>
+
+    <!-- Modal: API URL Settings -->
+    <div v-if="apiConfigModal.open" class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+      <div class="datta-card w-full max-w-md p-5 space-y-4 text-xs">
+        <div class="flex items-center justify-between border-b border-slate-500/20 pb-2">
+          <h3 class="text-sm font-bold">Cấu hình Railway Backend API URL</h3>
+          <button type="button" @click="apiConfigModal.open = false" class="px-2 py-1 rounded border cursor-pointer">✕</button>
+        </div>
+        <input v-model="apiConfigModal.url" type="url" placeholder="https://your-service.up.railway.app/api" class="w-full glass-input rounded-lg px-3 py-2 text-xs font-mono">
+        <div class="flex justify-end gap-2">
+          <button type="button" @click="resetApiConfig()" class="px-3 py-1.5 rounded-lg border cursor-pointer">Mặc định</button>
+          <button type="button" @click="saveApiConfig()" class="px-4 py-1.5 rounded-lg datta-btn-purple font-bold cursor-pointer">Lưu &amp; Kết nối lại</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast Notifications -->
+    <div class="fixed bottom-4 right-4 z-[60] space-y-2 max-w-sm">
+      <div v-for="n in notifications" :key="n.id"
+        :class="['px-4 py-2.5 rounded-xl shadow-lg text-xs font-semibold flex items-center gap-2', n.type === 'error' ? 'bg-rose-600 text-white' : 'bg-emerald-600 text-white']">
+        <i :class="n.type === 'error' ? 'fa-solid fa-circle-exclamation' : 'fa-solid fa-circle-check'"></i>
+        <span>{{ n.message }}</span>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const { createApp } = Vue;
+      createApp({
+        mixins: [window.AutopubMixin],
+        data() {
+          return {
+            uiTheme: (typeof localStorage !== 'undefined' && localStorage.getItem('autopub_ui_theme')) || 'light',
+            sidebarCollapsed: false,
+            mobileMenuOpen: false,
+            currentTab: 'autopub',
+            notifications: [],
+            apiConfigModal: { open: false, url: '' },
+            subtabItems: [
+              { id: 'overview', icon: 'fa-chart-pie', label: 'Tổng quan' },
+              { id: 'create', icon: 'fa-pen-to-square', label: 'Soạn & Đăng bài' },
+              { id: 'accounts', icon: 'fa-users', label: 'Account Pool' },
+              { id: 'content', icon: 'fa-folder-open', label: 'Kho Nội dung' },
+              { id: 'media', icon: 'fa-photo-film', label: 'Thư viện Media' },
+              { id: 'calendar', icon: 'fa-calendar-days', label: 'Lịch đăng' },
+              { id: 'queue', icon: 'fa-list-check', label: 'Hàng đợi BullMQ' },
+              { id: 'history', icon: 'fa-clock-rotate-left', label: 'Lịch sử & Nhật ký' },
+              { id: 'settings', icon: 'fa-key', label: 'Cài đặt OAuth & DB' }
+            ]
+          };
+        },
+        computed: {
+          currentSubtabMeta() {
+            return this.subtabItems.find(s => s.id === this.autopub.subtab) || this.subtabItems[0];
+          }
+        },
+        methods: {
+          notify(message, type = 'success') {
+            const id = Date.now() + Math.random();
+            this.notifications.push({ id, message: String(message || ''), type });
+            setTimeout(() => {
+              this.notifications = this.notifications.filter(n => n.id !== id);
+            }, 4200);
+          },
+          toggleTheme() {
+            this.uiTheme = this.uiTheme === 'dark' ? 'light' : 'dark';
+            try { localStorage.setItem('autopub_ui_theme', this.uiTheme); } catch (e) {}
+          },
+          toggleSidebar() {
+            if (typeof window !== 'undefined' && window.innerWidth <= 900) {
+              this.mobileMenuOpen = !this.mobileMenuOpen;
+            } else {
+              this.sidebarCollapsed = !this.sidebarCollapsed;
+            }
+          },
+          openApiConfigModal() {
+            this.apiConfigModal = { open: true, url: this.autopub.apiUrl };
+          },
+          saveApiConfig() {
+            const clean = String(this.apiConfigModal.url || '').trim().replace(/\/+$/, '');
+            if (!/^https?:\/\//i.test(clean)) {
+              this.notify('URL API phải bắt đầu bằng http:// hoặc https://', 'error');
+              return;
+            }
+            try { localStorage.setItem('autopub_api_url', clean); } catch (e) {}
+            this.autopub.apiUrl = clean;
+            this.apiConfigModal.open = false;
+            this.loadAutopubAll();
+          },
+          resetApiConfig() {
+            try { localStorage.removeItem('autopub_api_url'); } catch (e) {}
+            const def = (window.__AUTOPUB_CONFIG__ && window.__AUTOPUB_CONFIG__.apiUrl) || 'http://127.0.0.1:3000/api';
+            this.autopub.apiUrl = def.replace(/\/+$/, '');
+            this.apiConfigModal.open = false;
+            this.loadAutopubAll();
+          }
+        },
+        mounted() {
+          this.initAutopubFromUrl();
+          if (!this.autopub.oauthBanner) {
+            this.loadAutopubAll();
+          }
+        }
+      }).mount('#app');
+    })();
+  </script>
+</body>
+</html>
