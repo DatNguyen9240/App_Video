@@ -129,7 +129,7 @@ Tất cả thông số được quản lý tập trung và có thể chỉnh s�
 }
 ```
 
----
+----
 
 ## 📁 Cấu trúc thư mục dự án
 
