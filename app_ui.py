@@ -2698,6 +2698,34 @@ HTML_TEMPLATE = """
           </button>
         </div>
 
+        <!-- Mở khóa bằng Mật khẩu Railway (Không cần lưu Supabase Key trên máy local) -->
+        <div class="p-3 rounded-lg bg-slate-500/5 border border-slate-300/30 space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-bold text-[11px]">
+              🔐 Mở khóa Supabase bằng Mật khẩu Railway (không lưu Supabase Key ở máy local)
+            </span>
+            <span v-if="supabaseStatus.source === 'railway_ram'" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/15 text-indigo-600">
+              🔓 Đang giữ key trong RAM từ Railway
+            </span>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-12 gap-2">
+            <input v-model="railwayBootstrapForm.railway_url" type="text"
+              placeholder="Railway URL (https://xxx.up.railway.app)"
+              class="md:col-span-5 glass-input rounded-lg px-3 py-1.5 text-xs font-mono">
+            <input v-model="railwayBootstrapForm.password" type="password"
+              :placeholder="supabaseStatus.has_bootstrap_password ? 'Đã lưu mật khẩu (nhập lại nếu đổi)' : 'Mật khẩu Railway (STUDIO_BOOTSTRAP_PASSWORD)'"
+              class="md:col-span-4 glass-input rounded-lg px-3 py-1.5 text-xs font-mono">
+            <button type="button" @click="unlockSupabaseFromRailway()" :disabled="supabaseSyncing"
+              class="md:col-span-3 px-3 py-1.5 rounded-lg datta-btn-purple text-xs font-bold cursor-pointer disabled:opacity-50">
+              🔓 Mở khóa qua Railway
+            </button>
+          </div>
+          <label class="flex items-center gap-2 text-[11px] opacity-80 cursor-pointer">
+            <input type="checkbox" v-model="railwayBootstrapForm.remember">
+            <span>Nhớ URL + Mật khẩu trong <code>.env</code> để tự mở khóa khi mở lại App (tự xóa <code>SUPABASE_SERVICE_ROLE_KEY</code> khỏi máy local)</span>
+          </label>
+        </div>
+
         <div v-if="supabaseStatus.error" class="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-600">
           ⚠️ {{ supabaseStatus.error }}
         </div>
@@ -7802,8 +7830,9 @@ HTML_TEMPLATE = """
           newProxyLabel: '',
           isTestingProxy: false,
           proxyTestResult: null,
-          supabaseStatus: { configured: false, connected: false, url: '', masked_key: '', workspace: 'default', counts: {}, error: '' },
+          supabaseStatus: { configured: false, connected: false, source: 'none', railway_url: '', has_bootstrap_password: false, url: '', masked_key: '', workspace: 'default', counts: {}, error: '' },
           supabaseForm: { url: '', key: '', workspace: 'default' },
+          railwayBootstrapForm: { railway_url: '', password: '', remember: true },
           supabaseSyncing: false,
           supabaseSyncResult: null,
           isCancellingPipeline: false,
@@ -8951,7 +8980,41 @@ HTML_TEMPLATE = """
             if (data && data.workspace) {
               this.supabaseForm.workspace = data.workspace;
             }
+            if (data && data.railway_url && !this.railwayBootstrapForm.railway_url) {
+              this.railwayBootstrapForm.railway_url = data.railway_url;
+            }
           } catch(e) {}
+        },
+        async unlockSupabaseFromRailway() {
+          this.supabaseSyncing = true;
+          try {
+            const res = await fetch('/api/supabase/unlock', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                railway_url: (this.railwayBootstrapForm.railway_url || '').trim(),
+                password: (this.railwayBootstrapForm.password || '').trim(),
+                remember: !!this.railwayBootstrapForm.remember,
+                strip_local_keys: true
+              })
+            });
+            const data = await res.json();
+            if (res.ok && data.success) {
+              this.railwayBootstrapForm.password = '';
+              this.supabaseStatus = data.status || this.supabaseStatus;
+              if (this.supabaseStatus.url) this.supabaseForm.url = this.supabaseStatus.url;
+              this.notify(this.supabaseStatus.connected ? '🔓 Đã mở khóa Supabase từ Railway (RAM) thành công!' : '⚠️ Đã mở khóa từ Railway, hãy kiểm tra SQL Schema.', this.supabaseStatus.connected ? 'success' : 'info');
+              await this.loadGeminiKeys();
+              await this.loadProxies();
+              await this.loadReupSettings();
+            } else {
+              this.notify(data.error || 'Không mở khóa được từ Railway', 'error');
+            }
+          } catch(e) {
+            this.notify('Lỗi kết nối Railway: ' + e, 'error');
+          } finally {
+            this.supabaseSyncing = false;
+          }
         },
         async saveSupabaseConfig() {
           this.supabaseSyncing = true;
@@ -11793,6 +11856,23 @@ def api_supabase_config():
         st = sb_mod.check_connection()
         return jsonify({"success": True, "status": st})
     except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+
+
+@app.route("/api/supabase/unlock", methods=["POST"])
+def api_supabase_unlock():
+    sb_mod = load_mod("supabase_store", "supabase_store.py")
+    data = request.get_json(silent=True) or {}
+    try:
+        sb_mod.unlock_from_railway(
+            railway_url=str(data.get("railway_url") or ""),
+            password=str(data.get("password") or ""),
+            remember_in_env=bool(data.get("remember", False)),
+            strip_local_supabase_keys=bool(data.get("strip_local_keys", True)),
+        )
+        st = sb_mod.check_connection()
+        return jsonify({"success": True, "status": st})
+    except (ValueError, RuntimeError) as exc:
         return jsonify({"success": False, "error": str(exc)}), 400
 
 

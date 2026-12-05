@@ -7,6 +7,7 @@ const PUBLIC_PATHS = new Set([
   '/api/health',
   '/api/auth/login',
   '/api/auth/register',
+  '/api/settings/supabase-bootstrap',
 ]);
 
 @Injectable()

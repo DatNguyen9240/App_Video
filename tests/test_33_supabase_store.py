@@ -130,6 +130,9 @@ class _EnvIsolationMixin:
         "SUPABASE_KEY",
         "SUPABASE_ANON_KEY",
         "SUPABASE_WORKSPACE",
+        "RAILWAY_BOOTSTRAP_URL",
+        "AUTOPUB_API_URL",
+        "STUDIO_BOOTSTRAP_PASSWORD",
         "APP_VIDEO_DISABLE_SUPABASE",
         "REUP_SETTINGS_PATH",
         "REUP_STUDIO_WORK_DIR",
@@ -139,8 +142,10 @@ class _EnvIsolationMixin:
         self._orig_env = {k: os.environ.get(k) for k in self._ENV_KEYS}
         for k in self._ENV_KEYS:
             os.environ.pop(k, None)
+        supabase_store.clear_runtime_supabase_config()
 
     def _restore_env(self):
+        supabase_store.clear_runtime_supabase_config()
         for k, v in self._orig_env.items():
             if v is None:
                 os.environ.pop(k, None)
@@ -211,6 +216,74 @@ class TestSupabaseConfig(_EnvIsolationMixin, unittest.TestCase):
         hdrs_jwt = c_jwt._headers()
         self.assertEqual(hdrs_jwt["apikey"], "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.test")
         self.assertEqual(hdrs_jwt["Authorization"], "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.test")
+
+    def test_unlock_from_railway_keeps_key_in_ram_and_strips_local_supabase_keys(self):
+        self.tmp_env.write_text(
+            "GEMINI_API_KEY=keep-me\n"
+            "SUPABASE_URL=https://old.supabase.co\n"
+            "SUPABASE_SERVICE_ROLE_KEY=old_secret\n",
+            encoding="utf-8",
+        )
+
+        class FakeResp:
+            status_code = 200
+            text = '{"success":true}'
+
+            @staticmethod
+            def json():
+                return {
+                    "success": True,
+                    "url": "https://ram-proj.supabase.co",
+                    "service_key": "sb_secret_from_railway_999",
+                    "workspace": "ws_ram",
+                }
+
+        class FakeSession:
+            def __init__(self):
+                self.calls = []
+
+            def post(self, url, json=None, headers=None, timeout=None):
+                self.calls.append((url, json, headers))
+                return FakeResp()
+
+        fake_sess = FakeSession()
+
+        def read_tmp_env(_p=None):
+            out = {}
+            if self.tmp_env.exists():
+                for line in self.tmp_env.read_text(encoding="utf-8").splitlines():
+                    s = line.strip()
+                    if s and not s.startswith("#") and "=" in s:
+                        k, _, v = s.partition("=")
+                        out[k.strip()] = v.strip()
+            return out
+
+        with patch.object(supabase_store, "ENV_PATH", self.tmp_env), patch.object(
+            supabase_store, "_read_env_file", side_effect=read_tmp_env
+        ), patch.object(supabase_store, "_get_session", return_value=fake_sess):
+            res = supabase_store.unlock_from_railway(
+                "https://my-app.up.railway.app/api",
+                "pass-123",
+                remember_in_env=True,
+                strip_local_supabase_keys=True,
+            )
+            self.assertTrue(res["configured"])
+            self.assertEqual(res["source"], "railway_ram")
+            self.assertEqual(fake_sess.calls[0][0], "https://my-app.up.railway.app/api/settings/supabase-bootstrap")
+
+            written = self.tmp_env.read_text(encoding="utf-8")
+            self.assertIn("RAILWAY_BOOTSTRAP_URL=https://my-app.up.railway.app", written)
+            self.assertIn("STUDIO_BOOTSTRAP_PASSWORD=pass-123", written)
+            self.assertNotIn("SUPABASE_URL=", written)
+            self.assertNotIn("SUPABASE_SERVICE_ROLE_KEY=", written)
+            self.assertIn("GEMINI_API_KEY=keep-me", written)
+
+            # Auto-unlock on fresh RAM from remembered Railway URL + password
+            supabase_store.clear_runtime_supabase_config()
+            cfg = supabase_store.get_supabase_config()
+            self.assertEqual(cfg["url"], "https://ram-proj.supabase.co")
+            self.assertEqual(cfg["key"], "sb_secret_from_railway_999")
+            self.assertEqual(cfg["workspace"], "ws_ram")
 
 
 class TestSupabaseRouting(_EnvIsolationMixin, unittest.TestCase):
@@ -356,11 +429,12 @@ class TestSupabaseFlaskApi(_EnvIsolationMixin, unittest.TestCase):
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
     def test_endpoints_and_ui_card(self):
-        # 1. HTML contains Supabase Cloud Storage card
+        # 1. HTML contains Supabase Cloud Storage card & Railway unlock UI
         home = self.client.get("/")
         self.assertEqual(home.status_code, 200)
         html = home.get_data(as_text=True)
         self.assertIn("Supabase Cloud Storage", html)
+        self.assertIn("Mở khóa qua Railway", html)
 
         # 2. Schema endpoint
         r_schema = self.client.get("/api/supabase/schema")
@@ -406,6 +480,22 @@ class TestSupabaseFlaskApi(_EnvIsolationMixin, unittest.TestCase):
             r_pull = self.client.post("/api/supabase/sync", json={"direction": "pull"})
             self.assertEqual(r_pull.status_code, 200)
             self.assertEqual(r_pull.get_json()["pulled"]["gemini_keys"], 2)
+
+        with patch.object(self.sb_mod, "unlock_from_railway", return_value={"configured": True}) as m_unlock, patch.object(
+            self.sb_mod, "check_connection", return_value=fake_status
+        ):
+            r_unlock = self.client.post(
+                "/api/supabase/unlock",
+                json={"railway_url": "https://demo.up.railway.app", "password": "pw", "remember": True},
+            )
+            self.assertEqual(r_unlock.status_code, 200)
+            self.assertTrue(r_unlock.get_json()["success"])
+            m_unlock.assert_called_once_with(
+                railway_url="https://demo.up.railway.app",
+                password="pw",
+                remember_in_env=True,
+                strip_local_supabase_keys=True,
+            )
 
         # Invalid URL returns 400
         with patch.object(self.sb_mod, "ENV_PATH", self.tmp_env):

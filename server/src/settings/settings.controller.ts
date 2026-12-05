@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Headers,
   Param,
@@ -9,7 +10,10 @@ import {
   Patch,
   Post,
   Put,
+  ServiceUnavailableException,
+  UnauthorizedException,
 } from '@nestjs/common';
+import * as crypto from 'crypto';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Platform } from '../common/enums';
 import { IsBoolean, IsOptional, IsString } from 'class-validator';
@@ -39,6 +43,12 @@ export class SavePlatformConfigBodyDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+}
+
+export class SupabaseBootstrapBodyDto {
+  @IsOptional()
+  @IsString()
+  password?: string;
 }
 
 @ApiTags('Settings')
@@ -145,5 +155,51 @@ export class SettingsController {
     @Headers('x-user-id') userIdHeader?: string,
   ) {
     return this.settingsService.saveDriveSyncConfig(userIdHeader || DEFAULT_USER_ID, body || {});
+  }
+
+  @Post('supabase-bootstrap')
+  @ApiOperation({ summary: 'Unlock Supabase credentials from Railway env using STUDIO_BOOTSTRAP_PASSWORD' })
+  unlockSupabaseBootstrap(
+    @Body() body: SupabaseBootstrapBodyDto,
+    @Headers('x-studio-password') headerPassword?: string,
+  ) {
+    const expected = (process.env.STUDIO_BOOTSTRAP_PASSWORD || '').trim();
+    if (!expected) {
+      throw new ForbiddenException(
+        'STUDIO_BOOTSTRAP_PASSWORD is not configured on Railway.',
+      );
+    }
+
+    const provided = (body?.password ?? headerPassword ?? '').trim();
+    const expectedBuf = Buffer.from(expected, 'utf8');
+    const providedBuf = Buffer.from(provided, 'utf8');
+    const matches =
+      providedBuf.length === expectedBuf.length &&
+      crypto.timingSafeEqual(providedBuf, expectedBuf);
+
+    if (!matches) {
+      throw new UnauthorizedException('Sai mật khẩu Studio Bootstrap.');
+    }
+
+    const url = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+    const serviceKey = (
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.SUPABASE_KEY ||
+      ''
+    ).trim();
+    const workspace = (process.env.SUPABASE_WORKSPACE || 'default').trim() || 'default';
+
+    if (!url || !serviceKey) {
+      throw new ServiceUnavailableException(
+        'SUPABASE_URL hoặc SUPABASE_SERVICE_ROLE_KEY chưa được cấu hình trên Railway.',
+      );
+    }
+
+    return {
+      success: true,
+      url,
+      service_key: serviceKey,
+      workspace,
+    };
   }
 }

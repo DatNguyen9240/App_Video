@@ -13,6 +13,7 @@ import json
 import os
 import sqlite3
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -25,6 +26,10 @@ SCHEMA_SQL_PATH = BASE_DIR / "supabase" / "studio_schema.sql"
 
 _ENV_LOCK = threading.Lock()
 _HTTP_LOCAL = threading.local()
+_RUNTIME_LOCK = threading.Lock()
+_RUNTIME_CONFIG: Optional[Dict[str, str]] = None
+_RUNTIME_LAST_FAIL_TS: float = 0.0
+_RUNTIME_LAST_ERROR: str = ""
 
 STUDIO_TABLES = (
     "studio_gemini_keys",
@@ -65,6 +70,156 @@ def _normalize_supabase_url(url: str) -> str:
     return clean
 
 
+def _normalize_railway_origin(url: str) -> str:
+    clean = (url or "").strip().rstrip("/")
+    if clean.lower().endswith("/api"):
+        clean = clean[:-4].rstrip("/")
+    return clean
+
+
+def _write_env_updates(updates: Dict[str, str], *, remove_keys: tuple = ()) -> None:
+    """Atomically update or remove keys in `.env` while preserving comments and other keys."""
+    remove_set = set(remove_keys)
+    with _ENV_LOCK:
+        existing_lines = ENV_PATH.read_text(encoding="utf-8", errors="ignore").splitlines() if ENV_PATH.exists() else []
+        seen = set()
+        new_lines: List[str] = []
+        for raw in existing_lines:
+            s = raw.strip()
+            if s and not s.startswith("#") and "=" in s:
+                k = s.split("=", 1)[0].strip()
+                if k in remove_set and k not in updates:
+                    os.environ.pop(k, None)
+                    continue
+                if k in updates:
+                    new_lines.append(f"{k}={updates[k]}")
+                    seen.add(k)
+                    continue
+            new_lines.append(raw)
+
+        for k, v in updates.items():
+            if k not in seen:
+                new_lines.append(f"{k}={v}")
+
+        ENV_PATH.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+        for k, v in updates.items():
+            os.environ[k] = v
+
+
+def set_runtime_supabase_config(url: str, service_key: str, workspace: str = "default") -> Dict[str, str]:
+    """Store Supabase credentials in process RAM only (never written to local `.env`)."""
+    global _RUNTIME_CONFIG, _RUNTIME_LAST_FAIL_TS, _RUNTIME_LAST_ERROR
+    clean_url = _normalize_supabase_url(url)
+    clean_key = (service_key or "").strip()
+    clean_ws = (workspace or "").strip() or "default"
+    with _RUNTIME_LOCK:
+        _RUNTIME_CONFIG = {"url": clean_url, "key": clean_key, "workspace": clean_ws}
+        _RUNTIME_LAST_FAIL_TS = 0.0
+        _RUNTIME_LAST_ERROR = ""
+        return dict(_RUNTIME_CONFIG)
+
+
+def clear_runtime_supabase_config() -> None:
+    global _RUNTIME_CONFIG, _RUNTIME_LAST_FAIL_TS, _RUNTIME_LAST_ERROR
+    with _RUNTIME_LOCK:
+        _RUNTIME_CONFIG = None
+        _RUNTIME_LAST_FAIL_TS = 0.0
+        _RUNTIME_LAST_ERROR = ""
+
+
+def _get_bootstrap_env() -> Dict[str, str]:
+    file_env = _read_env_file()
+    railway_url = _normalize_railway_origin(
+        os.environ.get("RAILWAY_BOOTSTRAP_URL")
+        or file_env.get("RAILWAY_BOOTSTRAP_URL")
+        or os.environ.get("AUTOPUB_API_URL")
+        or file_env.get("AUTOPUB_API_URL")
+        or ""
+    )
+    password = (
+        os.environ.get("STUDIO_BOOTSTRAP_PASSWORD")
+        or file_env.get("STUDIO_BOOTSTRAP_PASSWORD")
+        or ""
+    ).strip()
+    return {"railway_url": railway_url, "password": password}
+
+
+def unlock_from_railway(
+    railway_url: str = "",
+    password: str = "",
+    *,
+    remember_in_env: bool = False,
+    strip_local_supabase_keys: bool = False,
+) -> Dict[str, Any]:
+    """Fetch SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY into RAM from Railway using password."""
+    global _RUNTIME_LAST_FAIL_TS, _RUNTIME_LAST_ERROR
+
+    env_boot = _get_bootstrap_env()
+    origin = _normalize_railway_origin(railway_url or env_boot["railway_url"])
+    pwd = (password or env_boot["password"]).strip()
+    if not origin or not origin.startswith(("http://", "https://")):
+        raise ValueError("URL Railway không hợp lệ (phải bắt đầu bằng https:// hoặc http://).")
+    if not pwd:
+        raise ValueError("Vui lòng nhập mật khẩu Studio Bootstrap.")
+
+    endpoint = f"{origin}/api/settings/supabase-bootstrap"
+    try:
+        resp = _get_session().post(
+            endpoint,
+            json={"password": pwd},
+            headers={"Content-Type": "application/json", "x-studio-password": pwd},
+            timeout=8.0,
+        )
+    except Exception as exc:
+        with _RUNTIME_LOCK:
+            _RUNTIME_LAST_FAIL_TS = time.time()
+            _RUNTIME_LAST_ERROR = f"Không kết nối được tới Railway: {exc}"
+        raise RuntimeError(_RUNTIME_LAST_ERROR) from exc
+
+    if resp.status_code >= 400:
+        msg = resp.text[:240]
+        try:
+            err_json = resp.json()
+            msg = str(err_json.get("message") or err_json.get("error") or msg)
+        except Exception:
+            pass
+        with _RUNTIME_LOCK:
+            _RUNTIME_LAST_FAIL_TS = time.time()
+            _RUNTIME_LAST_ERROR = f"Railway ({resp.status_code}): {msg}"
+        raise ValueError(_RUNTIME_LAST_ERROR)
+
+    data = resp.json() if resp.text.strip() else {}
+    sb_url = _normalize_supabase_url(str(data.get("url") or ""))
+    sb_key = str(data.get("service_key") or data.get("key") or "").strip()
+    sb_ws = str(data.get("workspace") or "default").strip() or "default"
+    if not sb_url or not sb_key:
+        raise RuntimeError("Railway chưa cấu hình SUPABASE_URL hoặc SUPABASE_SERVICE_ROLE_KEY.")
+
+    set_runtime_supabase_config(sb_url, sb_key, sb_ws)
+    if remember_in_env:
+        _write_env_updates(
+            {
+                "RAILWAY_BOOTSTRAP_URL": origin,
+                "STUDIO_BOOTSTRAP_PASSWORD": pwd,
+            },
+            remove_keys=("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_KEY") if strip_local_supabase_keys else (),
+        )
+    elif strip_local_supabase_keys:
+        _write_env_updates(
+            {},
+            remove_keys=("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_KEY", "RAILWAY_BOOTSTRAP_URL", "STUDIO_BOOTSTRAP_PASSWORD"),
+        )
+
+    return {
+        "configured": True,
+        "source": "railway_ram",
+        "url": sb_url,
+        "masked_key": mask_secret(sb_key),
+        "workspace": sb_ws,
+        "railway_url": origin,
+    }
+
+
 def get_supabase_config() -> Dict[str, str]:
     if os.environ.get("APP_VIDEO_DISABLE_SUPABASE", "").strip() == "1":
         return {"url": "", "key": "", "workspace": "default"}
@@ -85,7 +240,25 @@ def get_supabase_config() -> Dict[str, str]:
         or file_env.get("SUPABASE_WORKSPACE")
         or "default"
     ).strip() or "default"
-    return {"url": url, "key": key, "workspace": workspace}
+    if url and key:
+        return {"url": url, "key": key, "workspace": workspace}
+
+    with _RUNTIME_LOCK:
+        if _RUNTIME_CONFIG and _RUNTIME_CONFIG.get("url") and _RUNTIME_CONFIG.get("key"):
+            return dict(_RUNTIME_CONFIG)
+        too_soon = (time.time() - _RUNTIME_LAST_FAIL_TS) < 15.0
+
+    boot = _get_bootstrap_env()
+    if boot["railway_url"] and boot["password"] and not too_soon:
+        try:
+            unlock_from_railway(boot["railway_url"], boot["password"], remember_in_env=False)
+            with _RUNTIME_LOCK:
+                if _RUNTIME_CONFIG:
+                    return dict(_RUNTIME_CONFIG)
+        except Exception:
+            pass
+
+    return {"url": "", "key": "", "workspace": workspace}
 
 
 def is_configured() -> bool:
@@ -111,7 +284,6 @@ def save_supabase_config(url: str, service_key: str = "", workspace: str = "defa
     clean_key = (service_key or "").strip()
 
     with _ENV_LOCK:
-        existing_lines = ENV_PATH.read_text(encoding="utf-8", errors="ignore").splitlines() if ENV_PATH.exists() else []
         cur_env = _read_env_file()
         final_key = clean_key or cur_env.get("SUPABASE_SERVICE_ROLE_KEY") or cur_env.get("SUPABASE_KEY") or ""
 
@@ -122,28 +294,8 @@ def save_supabase_config(url: str, service_key: str = "", workspace: str = "defa
         if final_key:
             updates["SUPABASE_SERVICE_ROLE_KEY"] = final_key
 
-        seen = set()
-        new_lines: List[str] = []
-        for raw in existing_lines:
-            s = raw.strip()
-            if s and not s.startswith("#") and "=" in s:
-                k = s.split("=", 1)[0].strip()
-                if k in updates:
-                    new_lines.append(f"{k}={updates[k]}")
-                    seen.add(k)
-                    continue
-            new_lines.append(raw)
-
-        for k, v in updates.items():
-            if k not in seen:
-                new_lines.append(f"{k}={v}")
-
-        ENV_PATH.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
-
-        os.environ["SUPABASE_URL"] = clean_url
-        os.environ["SUPABASE_WORKSPACE"] = clean_ws
-        if final_key:
-            os.environ["SUPABASE_SERVICE_ROLE_KEY"] = final_key
+    _write_env_updates(updates)
+    clear_runtime_supabase_config()
 
     return {
         "configured": bool(clean_url and final_key),
@@ -287,15 +439,22 @@ def get_schema_sql() -> str:
 
 def check_connection() -> Dict[str, Any]:
     cfg = get_supabase_config()
+    boot = _get_bootstrap_env()
+    with _RUNTIME_LOCK:
+        is_ram = bool(_RUNTIME_CONFIG and _RUNTIME_CONFIG.get("url") == cfg.get("url") and _RUNTIME_CONFIG.get("key") == cfg.get("key") and cfg.get("key"))
+        boot_err = _RUNTIME_LAST_ERROR
     status: Dict[str, Any] = {
         "configured": bool(cfg["url"] and cfg["key"]),
         "connected": False,
+        "source": "railway_ram" if is_ram else ("env" if (cfg["url"] and cfg["key"]) else "none"),
+        "railway_url": boot["railway_url"],
+        "has_bootstrap_password": bool(boot["password"]),
         "url": cfg["url"],
         "masked_key": mask_secret(cfg["key"]),
         "workspace": cfg["workspace"],
         "counts": {},
         "missing_tables": [],
-        "error": "",
+        "error": boot_err if (not cfg["key"] and boot_err) else "",
     }
     if not status["configured"]:
         return status
