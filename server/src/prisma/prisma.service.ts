@@ -29,11 +29,17 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
 
   async onModuleInit() {
     try {
-      this.ensureSqliteDirectory();
+      const dbUrl = process.env.DATABASE_URL || '';
+      const isSqlite = dbUrl.startsWith('file:');
+      if (isSqlite) {
+        this.ensureSqliteDirectory();
+      }
       await this.$connect();
-      await this.$queryRawUnsafe('PRAGMA journal_mode = WAL;');
-      await this.$queryRawUnsafe('PRAGMA busy_timeout = 5000;');
-      this.logger.log('Prisma connected successfully to SQLite database.');
+      if (isSqlite) {
+        await this.$queryRawUnsafe('PRAGMA journal_mode = WAL;');
+        await this.$queryRawUnsafe('PRAGMA busy_timeout = 5000;');
+      }
+      this.logger.log(`Prisma connected successfully to ${isSqlite ? 'SQLite' : 'PostgreSQL'} database.`);
       await this.ensureDemoUser();
     } catch (error: any) {
       this.logger.warn(`Prisma connection warning (database may still be starting): ${error.message}`);
