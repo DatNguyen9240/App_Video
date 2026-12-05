@@ -145,6 +145,8 @@ THREADS_EXCLUSION_DEFAULTS: Dict[str, bool] = {
     "exclude_celebrity": True,
     "exclude_fandom": True,
     "exclude_pure_ads": True,
+    "exclude_video_posts": True,
+    "include_post_images": True,
     "vn_only": True,
 }
 

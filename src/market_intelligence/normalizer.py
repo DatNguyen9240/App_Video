@@ -325,6 +325,40 @@ def extract_records(raw_obj: Any, file_role: str = "crawl_data") -> Tuple[Dict[s
     return envelope_meta, []
 
 
+def normalize_threads_media(item: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Extract photo-only media entries from Threads unified item, stripping any video items."""
+    raw_media = item.get("media")
+    if not isinstance(raw_media, list):
+        return []
+    photos: List[Dict[str, Any]] = []
+    for idx, m in enumerate(raw_media, 1):
+        if not isinstance(m, dict):
+            continue
+        mtype = str(m.get("type") or "photo").strip().lower()
+        fmt = str(m.get("format") or "").strip().lower()
+        if mtype == "video" or fmt in {"mp4", "mov", "webm", "mkv", "avi"}:
+            continue
+        drive_id = _clean_str(m.get("drive_file_id"))
+        url = _clean_str(m.get("url") or m.get("image_url") or m.get("src"))
+        drive_link = _clean_str(m.get("drive_link"))
+        if not (drive_id or url or drive_link):
+            continue
+        photos.append({
+            "index": _clean_int(m.get("index")) or idx,
+            "type": "photo",
+            "format": fmt or "jpeg",
+            "width": _clean_int(m.get("width")),
+            "height": _clean_int(m.get("height")),
+            "bytes": _clean_int(m.get("bytes")),
+            "sha256": _clean_str(m.get("sha256")),
+            "drive_file_id": drive_id,
+            "drive_link": drive_link,
+            "drive_folder_id": _clean_str(m.get("drive_folder_id")),
+            "url": url,
+        })
+    return photos
+
+
 def normalize_threads_comments(item: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
     """Keep usable ranked comments separate from the unchanged source post."""
     crawl = item.get("comments_crawl") if isinstance(item.get("comments_crawl"), dict) else None
@@ -337,6 +371,8 @@ def normalize_threads_comments(item: Dict[str, Any]) -> Tuple[Optional[Dict[str,
     comments = []
     for raw in raw_comments:
         if not isinstance(raw, dict) or not _clean_str(raw.get("text")):
+            continue
+        if str(raw.get("media_type") or raw.get("type") or "").strip().lower() == "video":
             continue
         permalink = _clean_str(raw.get("permalink"))
         if permalink:
@@ -861,6 +897,11 @@ def normalize_record(
         extra_meta["comments_top"] = comments_top
         if comments_crawl is not None:
             extra_meta["comments_crawl"] = comments_crawl
+    if "media" in item:
+        media_photos = normalize_threads_media(item)
+        extra_meta["media"] = media_photos
+        extra_meta["has_photo_media"] = len(media_photos) > 0
+        extra_meta["photo_count"] = len(media_photos)
     if author_dict.get("author_type") and not extra_meta.get("author_type"):
         extra_meta["author_type"] = author_dict.get("author_type")
     for av_cand in (

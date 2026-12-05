@@ -2839,6 +2839,20 @@ HTML_TEMPLATE = """
                   class="w-full glass-input rounded-xl px-3 py-1.5 text-xs text-emerald-200 border-emerald-500/40"
                   placeholder="Văn bản tiếng Việt nói cho TTS...">
               </div>
+              <div v-if="(post.media || []).length" class="pt-2 space-y-1.5">
+                <label class="text-[11px] text-sky-300 font-semibold flex items-center gap-1.5">
+                  <span>📸 Ảnh thật của bài Threads (tự hiển thị khi đọc bài, trước khi bung Meme):</span>
+                </label>
+                <div class="flex flex-wrap gap-2.5">
+                  <label v-for="(pm, pmIdx) in post.media" :key="'pm-img-' + pmIdx"
+                    class="flex items-center gap-2 p-1.5 rounded-xl bg-slate-950/60 border border-slate-700/60 cursor-pointer">
+                    <input type="checkbox" :checked="pm.selected !== false" @change="pm.selected = $event.target.checked" class="accent-sky-500">
+                    <img v-if="pm.drive_file_id" :src="'/api/market/media/' + encodeURIComponent(pm.drive_file_id)"
+                      class="w-12 h-12 rounded-lg object-cover bg-slate-800" alt="Ảnh thật">
+                    <span class="text-[10px] text-slate-300">Ảnh #{{ pm.index || (pmIdx + 1) }}<span v-if="pm.width && pm.height" class="opacity-60 block">{{ pm.width }}x{{ pm.height }}</span></span>
+                  </label>
+                </div>
+              </div>
             </div>
             
             <!-- Avatar & Meme Picker Row for Author -->
@@ -6045,6 +6059,9 @@ HTML_TEMPLATE = """
                       <div v-if="item.views_to_followers_ratio !== null && item.views_to_followers_ratio !== undefined" class="text-[10px] text-amber-300 font-mono">
                         📊 Views/Followers: <strong>{{ formatRatioMetric(item.views_to_followers_ratio) }}x</strong>
                       </div>
+                      <div v-if="(item.extra_meta?.media || []).length" class="text-[10px] text-emerald-300 font-semibold">
+                        📸 {{ item.extra_meta.media.length }} ảnh thật
+                      </div>
                       <div v-if="(item.snapshot_count || 1) > 1" class="pt-0.5">
                         <span class="px-1.5 py-0.5 rounded text-[10px] font-sans bg-sky-500/20 text-sky-300 border border-sky-500/30">
                           📈 {{ item.snapshot_count }} snapshots
@@ -7179,44 +7196,6 @@ HTML_TEMPLATE = """
               last_sync_status: 'idle'
             },
             form: {
-              platform: 'auto',
-              profileUrl: '',
-              requestedCount: 20,
-              driveFolderId: '',
-              cookiesText: ''
-            },
-            isRunningCookieCrawl: false,
-            filters: {
-              douyin: { min_likes: 5000, old_video_exception_min_likes: 50000 },
-              bilibili: { min_views: 50000, min_likes: 5000, old_video_exception_min_views: 1000000, old_video_exception_min_likes: 50000 },
-              common: { max_duration_seconds: 300, max_age_days: 365 }
-            },
-            query: {
-              platform: 'all',
-              crawlId: 'all',
-              creatorId: '',
-              filterStatus: 'all',
-              rightsStatus: 'all',
-              sortBy: 'likes_desc',
-              search: '',
-              page: 1,
-              pageSize: 24
-            },
-            facets: { crawl_runs: [], creators: [] },
-            pagination: { total: 0, page: 1, total_pages: 1 },
-            showFiltersConfig: false,
-            showManualImport: false,
-            isCreatingRequest: false,
-            isSyncing: false,
-            isImporting: false,
-            activePrompt: null,
-            museWebUrl: 'https://muse.ai/',
-            manualJsonText: '',
-            manualFileName: 'manual_import.json',
-            manualImportRequestId: '',
-            requests: [],
-            profiles: [],
-            videos: [],
             driveSyncBlocker: 'Endpoint Market (/api/app/market/files) chỉ đọc 01_Market_Data; file Creator ngoài 01_Market_Data vui lòng dùng Import JSON thủ công.',
             jobs: [],
             selectedKeys: [],
@@ -7302,6 +7281,7 @@ HTML_TEMPLATE = """
             story_badge: '',
             video_title: '',
             center_video_custom_path: '',
+            media: [],
             comments: []
           },
           customImageQuery: '',
@@ -9730,6 +9710,7 @@ HTML_TEMPLATE = """
             is_verified: Boolean(meta.is_verified ?? false),
             voice_id: voicePost,
             meme_file: '',
+            media: (meta.media || []).filter(m => m && m.type !== 'video').map(m => ({ ...m, selected: true })),
             sentence_reveal_mode: 'standard_full',
             enable_illustration: false,
             cta_question: '',
@@ -11737,6 +11718,16 @@ def get_meme_image(filename):
     return send_from_directory(MEMES_DIR, filename)
 
 
+@app.route("/api/market/media/<file_id>")
+def get_market_media_image(file_id):
+    """Tải (có cache JPEG) và trả về ảnh thật từ Google Drive của bài Threads."""
+    from market_intelligence import market_media_cache
+    local_jpg = market_media_cache.ensure_media_image_local({"drive_file_id": file_id})
+    if local_jpg and os.path.exists(local_jpg):
+        return send_from_directory(os.path.dirname(local_jpg), os.path.basename(local_jpg), mimetype="image/jpeg")
+    return jsonify({"success": False, "error": "Media not found"}), 404
+
+
 @app.route("/api/tts/voices", methods=["GET"])
 def api_tts_voices():
     """Trả về danh sách đầy đủ giọng đọc CapCut, VieNeu-TTS và dự phòng cho cả Threads & Reup."""
@@ -12069,6 +12060,10 @@ def api_render_video():
         )
         post_obj.meme_file = str(p_data.get("meme_file") or "")
         post_obj.tts_text = str(p_data.get("tts_text") or "")
+        post_obj.media = [
+            m for m in (p_data.get("media") or [])
+            if isinstance(m, dict) and m.get("selected") is not False and str(m.get("type") or "photo").lower() != "video"
+        ]
         post_obj.documentary_scenes = p_data.get("documentary_scenes", [])
         post_obj.story_badge = p_data.get("story_badge", "")
         post_obj.video_title = p_data.get("video_title", "")

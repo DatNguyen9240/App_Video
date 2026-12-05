@@ -158,6 +158,41 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950, ca
     cur_t = 0.0
     audio_sequence.append(post_aud)
     post_speech_end = cur_t + post_dur
+
+    # Nếu bài Threads có ảnh thật đính kèm (media[]), hiển thị lần lượt ngay dưới thẻ trong lúc đọc bài chính, TRƯỚC khi lên Meme
+    raw_post_media = getattr(post, "media", None) or []
+    resolved_post_photos: list[str] = []
+    if raw_post_media:
+        try:
+            from market_intelligence import market_media_cache
+            for m_item in raw_post_media:
+                if isinstance(m_item, dict) and (m_item.get("selected") is False or str(m_item.get("type") or "photo").lower() == "video"):
+                    continue
+                local_img = market_media_cache.ensure_media_image_local(m_item)
+                if local_img and os.path.exists(local_img):
+                    resolved_post_photos.append(local_img)
+        except Exception:
+            resolved_post_photos = []
+    if resolved_post_photos:
+        slice_dur = post_dur / len(resolved_post_photos)
+        for p_idx, p_path in enumerate(resolved_post_photos):
+            p_start = cur_t + p_idx * slice_dur
+            p_end = post_speech_end if p_idx == len(resolved_post_photos) - 1 else (cur_t + (p_idx + 1) * slice_dur)
+            timeline.append({
+                "image": p_path,
+                "start": round(p_start, 3),
+                "end": round(p_end, 3),
+                "x": "(W-w)/2",
+                "y": str(meme_y),
+                "width": card_w,
+                "max_height": max(360, 1840 - int(meme_y)),
+                "is_video": False,
+                "is_gif": False,
+                "type": "post_real_media",
+                "transition": "slide_up" if p_idx == 0 else "none",
+                "enable_slide": (p_idx == 0),
+            })
+
     post_meme_dur = _add_post_speech_meme(
         post_speech_end,
         "shock",
