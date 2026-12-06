@@ -7989,7 +7989,7 @@ HTML_TEMPLATE = """
       },
       beforeUnmount() {
         if (this.pollTimer) {
-          clearInterval(this.pollTimer);
+          clearTimeout(this.pollTimer);
           this.pollTimer = null;
         }
         this.stopCrawlCenterPolling();
@@ -7997,25 +7997,34 @@ HTML_TEMPLATE = """
       },
       methods: {
         loadStudioBootstrapAll() {
+          // Nhóm 1 (tức thì): dữ liệu cốt lõi để Studio hiển thị ngay
           this.loadSettings();
           this.loadTtsVoices();
           this.loadBgmList();
           this.loadCurrentScript();
           this.loadLatestVideo();
-          this.loadDailyTrendingTopics(false);
-          this.loadDirectorConfig();
-          this.loadGeminiKeys();
-          this.loadProxies();
-          this.loadSupabaseStatus();
-          this.loadAvatarGallery();
-          this.loadMarketDashboard();
-          this.loadReupCookieStatus();
-          this.loadReupSettings();
-          this.loadDashboardOverview();
-          this.loadReupJobs();
-          this.loadCreatorCrawlerState();
-          this.loadThreadsQueueJobs();
-          this.loadDriveSyncOverview();
+
+          // Nhóm 2 (trì hoãn 350ms): trạng thái kết nối & hàng đợi
+          setTimeout(() => {
+            this.loadSupabaseStatus();
+            this.loadDashboardOverview();
+            this.loadThreadsQueueJobs();
+            this.loadDriveSyncOverview();
+          }, 350);
+
+          // Nhóm 3 (trì hoãn 900ms): dữ liệu các tab phụ để tránh nghẽn 6 kết nối trình duyệt
+          setTimeout(() => {
+            this.loadDailyTrendingTopics(false);
+            this.loadDirectorConfig();
+            this.loadGeminiKeys();
+            this.loadProxies();
+            this.loadAvatarGallery();
+            this.loadMarketDashboard();
+            this.loadReupCookieStatus();
+            this.loadReupSettings();
+            this.loadReupJobs();
+            this.loadCreatorCrawlerState();
+          }, 900);
         },
         async loadDriveSyncOverview() {
           try {
@@ -8162,31 +8171,49 @@ HTML_TEMPLATE = """
         },
         startStatusPolling() {
           if (this.pollTimer) {
-            clearInterval(this.pollTimer);
+            clearTimeout(this.pollTimer);
             this.pollTimer = null;
           }
           let marketTick = 0;
-          this.pollTimer = setInterval(async () => {
+          const scheduleNext = () => {
+            const isRunning = Boolean(this.pipelineState && this.pipelineState.is_running);
+            const delay = (typeof document !== 'undefined' && document.hidden)
+              ? 6000
+              : (isRunning ? 1500 : 5000);
+            this.pollTimer = setTimeout(pollOnce, delay);
+          };
+          const pollOnce = async () => {
             if (this.isStudioStandalone && !(this.studioConn && this.studioConn.apiUrl)) {
+              scheduleNext();
               return;
             }
-            try {
-              const res = await fetch('/api/pipeline_status');
-              const data = await res.json();
-              if (res.ok && data && Array.isArray(data.steps)) {
-                this.pipelineState = data;
+            if (typeof document !== 'undefined' && document.hidden) {
+              scheduleNext();
+              return;
+            }
+            if (!this.isPipelineStatusInFlight) {
+              this.isPipelineStatusInFlight = true;
+              try {
+                const res = await fetch('/api/pipeline_status');
+                const data = await res.json();
+                if (res.ok && data && Array.isArray(data.steps)) {
+                  this.pipelineState = data;
 
-                // Tự động load video khi vừa render xong
-                if (data.current_step_id === 'done' && data.video_filename && !this.latestVideoUrl.includes(data.video_filename)) {
-                  this.latestVideoUrl = '/api/video/' + data.video_filename;
-                  this.latestCaption = data.caption;
-                  this.previewMode = 'video';
+                  // Tự động load video khi vừa render xong
+                  if (data.current_step_id === 'done' && data.video_filename && !this.latestVideoUrl.includes(data.video_filename)) {
+                    this.latestVideoUrl = '/api/video/' + data.video_filename;
+                    this.latestCaption = data.caption;
+                    this.previewMode = 'video';
+                  }
                 }
+              } catch(e) {}
+              finally {
+                this.isPipelineStatusInFlight = false;
               }
-            } catch(e) {}
+            }
 
             marketTick += 1;
-            if (!this.isMarketStatusInFlight && marketTick % 6 === 0) {
+            if (this.currentTab === 'market' && !this.isMarketStatusInFlight && marketTick % 3 === 0) {
               this.isMarketStatusInFlight = true;
               try {
                 const prevSig = this.lastMarketSyncSignature;
@@ -8206,7 +8233,9 @@ HTML_TEMPLATE = """
                 this.isMarketStatusInFlight = false;
               }
             }
-          }, 800);
+            scheduleNext();
+          };
+          scheduleNext();
         },
         startCrawlCenterPolling() {
           this.stopCrawlCenterPolling();
