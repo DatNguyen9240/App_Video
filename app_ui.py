@@ -8188,7 +8188,9 @@ HTML_TEMPLATE = """
                 this.isMarketStatusInFlight = false;
               }
             }
-          }, 800);
+            scheduleNext();
+          };
+          scheduleNext();
         },
         startCrawlCenterPolling() {
           this.stopCrawlCenterPolling();
