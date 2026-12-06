@@ -2125,6 +2125,91 @@
         </div>
       </div>
 
+      <!-- Supabase Cloud Storage (Lưu toàn bộ Studio Data lên Cloud) -->
+      <div class="datta-card p-5 space-y-3 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
+          <div>
+            <h2 class="text-sm font-bold"><i class="fa-solid fa-database text-emerald-500 mr-1.5"></i>Supabase Cloud Storage (Lưu Keys, Proxy, Settings, Crawler &amp; Jobs lên Cloud)</h2>
+            <p class="text-[11px] opacity-70 mt-0.5">Máy tính chỉ tập trung render video; toàn bộ cấu hình &amp; dữ liệu được đồng bộ qua HTTPS Supabase PostgREST.</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <span :class="['px-2.5 py-1 rounded-full text-[11px] font-bold', supabaseStatus.connected ? 'bg-emerald-500/15 text-emerald-600' : (supabaseStatus.configured ? 'bg-amber-500/15 text-amber-600' : 'bg-slate-500/15 text-slate-500')]">
+              {{ supabaseStatus.connected ? '✅ Supabase Connected' : (supabaseStatus.configured ? '⚠️ Cần kiểm tra bảng' : 'Chưa kết nối Supabase') }}
+            </span>
+            <button type="button" @click="loadSupabaseStatus()" class="px-2.5 py-1 rounded border text-xs cursor-pointer"><i class="fa-solid fa-rotate"></i></button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+          <input v-model="supabaseForm.url" type="text" placeholder="SUPABASE_URL (https://xxxx.supabase.co)"
+            class="md:col-span-5 glass-input rounded-lg px-3 py-2 text-xs font-mono">
+          <input v-model="supabaseForm.key" type="password"
+            :placeholder="supabaseStatus.masked_key ? ('Đã lưu: ' + supabaseStatus.masked_key + ' (để trống để giữ)') : 'SUPABASE_SERVICE_ROLE_KEY (eyJ...)'"
+            class="md:col-span-4 glass-input rounded-lg px-3 py-2 text-xs font-mono">
+          <input v-model="supabaseForm.workspace" type="text" placeholder="Workspace (default)"
+            class="md:col-span-1 glass-input rounded-lg px-3 py-2 text-xs">
+          <button type="button" @click="saveSupabaseConfig()" :disabled="supabaseSyncing"
+            class="md:col-span-2 px-3 py-2 rounded-lg datta-btn-teal text-xs font-bold cursor-pointer disabled:opacity-50">
+            💾 Lưu &amp; Kiểm tra
+          </button>
+        </div>
+
+        <!-- Mở khóa bằng Mật khẩu Railway (Không cần lưu Supabase Key trên máy local) -->
+        <div class="p-3 rounded-lg bg-slate-500/5 border border-slate-300/30 space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-bold text-[11px]">
+              🔐 Mở khóa Supabase bằng Mật khẩu Railway (không lưu Supabase Key ở máy local)
+            </span>
+            <span v-if="supabaseStatus.source === 'railway_ram'" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/15 text-indigo-600">
+              🔓 Đang giữ key trong RAM từ Railway
+            </span>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-12 gap-2">
+            <input v-model="railwayBootstrapForm.railway_url" type="text"
+              placeholder="Railway URL (https://xxx.up.railway.app)"
+              class="md:col-span-5 glass-input rounded-lg px-3 py-1.5 text-xs font-mono">
+            <input v-model="railwayBootstrapForm.password" type="password"
+              :placeholder="supabaseStatus.has_bootstrap_password ? 'Đã lưu mật khẩu (nhập lại nếu đổi)' : 'Mật khẩu Railway (STUDIO_BOOTSTRAP_PASSWORD)'"
+              class="md:col-span-4 glass-input rounded-lg px-3 py-1.5 text-xs font-mono">
+            <button type="button" @click="unlockSupabaseFromRailway()" :disabled="supabaseSyncing"
+              class="md:col-span-3 px-3 py-1.5 rounded-lg datta-btn-purple text-xs font-bold cursor-pointer disabled:opacity-50">
+              🔓 Mở khóa qua Railway
+            </button>
+          </div>
+          <label class="flex items-center gap-2 text-[11px] opacity-80 cursor-pointer">
+            <input type="checkbox" v-model="railwayBootstrapForm.remember">
+            <span>Nhớ URL + Mật khẩu trong <code>.env</code> để tự mở khóa khi mở lại App (tự xóa <code>SUPABASE_SERVICE_ROLE_KEY</code> khỏi máy local)</span>
+          </label>
+        </div>
+
+        <div v-if="supabaseStatus.error" class="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-600">
+          ⚠️ {{ supabaseStatus.error }}
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" @click="copySupabaseSchema()" class="px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer">
+              📋 Copy SQL Schema (chạy 1 lần ở Supabase SQL Editor)
+            </button>
+            <button type="button" @click="syncSupabase('push')" :disabled="!supabaseStatus.connected || supabaseSyncing"
+              class="px-3 py-1.5 rounded-lg datta-btn-purple text-xs font-bold cursor-pointer disabled:opacity-50">
+              ☁️⬆ Đồng bộ dữ liệu từ máy/RAM lên Supabase
+            </button>
+            <button type="button" @click="syncSupabase('pull')" :disabled="!supabaseStatus.connected || supabaseSyncing"
+              class="px-3 py-1.5 rounded-lg border border-emerald-500/40 text-emerald-600 text-xs font-bold cursor-pointer disabled:opacity-50">
+              ☁️⬇ Nạp lại dữ liệu từ Supabase
+            </button>
+          </div>
+          <div v-if="supabaseStatus.connected && supabaseStatus.counts" class="text-[11px] opacity-75 font-mono">
+            Keys: {{ supabaseStatus.counts.studio_gemini_keys || 0 }} • Proxies: {{ supabaseStatus.counts.studio_proxies || 0 }} • Creator Videos: {{ supabaseStatus.counts.studio_creator_videos || 0 }} • Market: {{ supabaseStatus.counts.studio_market_items || 0 }}
+          </div>
+        </div>
+
+        <div v-if="supabaseSyncResult" class="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-600 font-mono">
+          ✅ Đồng bộ xong ({{ supabaseSyncResult.direction }}): {{ JSON.stringify(supabaseSyncResult.detail) }}
+        </div>
+      </div>
+
       <!-- Kết nối Vercel Full UI <-> Studio Backend (CORS & Token) -->
       <div class="datta-card p-5 space-y-3 text-xs">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
@@ -4308,7 +4393,7 @@
           <div class="space-y-3 pt-2 border-t border-slate-800/80">
             <div class="flex items-center justify-between">
               <h3 class="text-xs font-bold uppercase tracking-wider text-amber-400 flex items-center gap-2">
-                <i class="fa-solid fa-key"></i> 8. Quản Lý Gemini API Keys (SQLite DB + Xoay Vòng Tự Động)
+                <i class="fa-solid fa-key"></i> 8. Quản Lý Gemini API Keys (Cloud DB + Xoay Vòng Tự Động)
               </h3>
               <span class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-950/60 text-emerald-300 border border-emerald-700/40">
                 Ưu tiên DB • Tự động fallback .env
@@ -4327,7 +4412,7 @@
             </div>
 
             <div v-if="geminiKeys.length === 0" class="text-[11px] text-slate-400 bg-slate-900/50 rounded-xl p-3 border border-slate-800">
-              Chưa có key nào trong SQLite DB — hệ thống đang tự động dùng <code class="text-amber-300">GEMINI_API_KEY</code> từ file <code class="text-amber-300">.env</code>.
+              Chưa có key nào trong Cloud DB (Supabase) — nếu có <code class="text-amber-300">GEMINI_API_KEY</code> trong file <code class="text-amber-300">.env</code> hệ thống sẽ tự dùng dự phòng.
             </div>
 
             <div v-else class="space-y-1.5">
@@ -7231,6 +7316,11 @@
           newProxyLabel: '',
           isTestingProxy: false,
           proxyTestResult: null,
+          supabaseStatus: { configured: false, connected: false, source: 'none', railway_url: '', has_bootstrap_password: false, url: '', masked_key: '', workspace: 'default', counts: {}, error: '' },
+          supabaseForm: { url: '', key: '', workspace: 'default' },
+          railwayBootstrapForm: { railway_url: '', password: '', remember: true },
+          supabaseSyncing: false,
+          supabaseSyncResult: null,
           isCancellingPipeline: false,
           pollTimer: null,
           crawlCenterTimer: null,
@@ -7600,6 +7690,7 @@
           this.loadDirectorConfig();
           this.loadGeminiKeys();
           this.loadProxies();
+          this.loadSupabaseStatus();
           this.loadAvatarGallery();
           this.loadMarketDashboard();
           this.loadReupCookieStatus();
@@ -8292,7 +8383,7 @@
               this.newGeminiKey = '';
               this.newGeminiLabel = '';
               await this.loadGeminiKeys();
-              this.notify('✅ Đã lưu GEMINI_API_KEY vào SQLite DB!', 'success');
+              this.notify('✅ Đã lưu GEMINI_API_KEY vào Cloud DB!', 'success');
             } else {
               this.notify(data.error || 'Lỗi thêm key', 'error');
             }
@@ -8338,7 +8429,7 @@
               this.newProxyLabel = '';
               this.proxyTestResult = null;
               await this.loadProxies();
-              this.notify('✅ Đã lưu Proxy vào SQLite DB!', 'success');
+              this.notify('✅ Đã lưu Proxy vào Cloud DB!', 'success');
             } else {
               this.notify(data.error || 'Lỗi thêm proxy', 'error');
             }
@@ -8362,6 +8453,121 @@
             this.proxyTestResult = { success: false, error: String(e) };
           } finally {
             this.isTestingProxy = false;
+          }
+        },
+        async loadSupabaseStatus() {
+          try {
+            const res = await fetch('/api/supabase/status');
+            const data = await res.json();
+            this.supabaseStatus = data || {};
+            if (data && data.url && !this.supabaseForm.url) {
+              this.supabaseForm.url = data.url;
+            }
+            if (data && data.workspace) {
+              this.supabaseForm.workspace = data.workspace;
+            }
+            if (data && data.railway_url && !this.railwayBootstrapForm.railway_url) {
+              this.railwayBootstrapForm.railway_url = data.railway_url;
+            }
+          } catch(e) {}
+        },
+        async unlockSupabaseFromRailway() {
+          this.supabaseSyncing = true;
+          try {
+            const res = await fetch('/api/supabase/unlock', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                railway_url: (this.railwayBootstrapForm.railway_url || '').trim(),
+                password: (this.railwayBootstrapForm.password || '').trim(),
+                remember: !!this.railwayBootstrapForm.remember,
+                strip_local_keys: true
+              })
+            });
+            const data = await res.json();
+            if (res.ok && data.success) {
+              this.railwayBootstrapForm.password = '';
+              this.supabaseStatus = data.status || this.supabaseStatus;
+              if (this.supabaseStatus.url) this.supabaseForm.url = this.supabaseStatus.url;
+              this.notify(this.supabaseStatus.connected ? '🔓 Đã mở khóa Supabase từ Railway (RAM) thành công!' : '⚠️ Đã mở khóa từ Railway, hãy kiểm tra SQL Schema.', this.supabaseStatus.connected ? 'success' : 'info');
+              await this.loadGeminiKeys();
+              await this.loadProxies();
+              await this.loadReupSettings();
+            } else {
+              this.notify(data.error || 'Không mở khóa được từ Railway', 'error');
+            }
+          } catch(e) {
+            this.notify('Lỗi kết nối Railway: ' + e, 'error');
+          } finally {
+            this.supabaseSyncing = false;
+          }
+        },
+        async saveSupabaseConfig() {
+          this.supabaseSyncing = true;
+          try {
+            const res = await fetch('/api/supabase/config', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                url: (this.supabaseForm.url || '').trim(),
+                service_key: (this.supabaseForm.key || '').trim(),
+                workspace: (this.supabaseForm.workspace || 'default').trim()
+              })
+            });
+            const data = await res.json();
+            if (res.ok && data.success) {
+              this.supabaseForm.key = '';
+              this.supabaseStatus = data.status || this.supabaseStatus;
+              this.notify(this.supabaseStatus.connected ? '✅ Đã kết nối Supabase thành công!' : '⚠️ Đã lưu cấu hình, hãy chạy SQL Schema trên Supabase.', this.supabaseStatus.connected ? 'success' : 'info');
+              await this.loadGeminiKeys();
+              await this.loadProxies();
+            } else {
+              this.notify(data.error || 'Lỗi lưu cấu hình Supabase', 'error');
+            }
+          } catch(e) {
+            this.notify('Lỗi kết nối Supabase: ' + e, 'error');
+          } finally {
+            this.supabaseSyncing = false;
+          }
+        },
+        async syncSupabase(direction) {
+          this.supabaseSyncing = true;
+          this.supabaseSyncResult = null;
+          try {
+            const res = await fetch('/api/supabase/sync', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ direction })
+            });
+            const data = await res.json();
+            if (res.ok && data.success) {
+              this.supabaseSyncResult = { direction, detail: data.pushed || data.pulled || {} };
+              this.notify(direction === 'push' ? '✅ Đã đồng bộ dữ liệu lên Supabase!' : '✅ Đã nạp lại dữ liệu từ Supabase!', 'success');
+              await this.loadSupabaseStatus();
+              await this.loadGeminiKeys();
+              await this.loadProxies();
+              await this.loadReupSettings();
+            } else {
+              this.notify(data.error || 'Lỗi đồng bộ Supabase', 'error');
+            }
+          } catch(e) {
+            this.notify('Lỗi đồng bộ Supabase: ' + e, 'error');
+          } finally {
+            this.supabaseSyncing = false;
+          }
+        },
+        async copySupabaseSchema() {
+          try {
+            const res = await fetch('/api/supabase/schema');
+            const data = await res.json();
+            if (data.sql && navigator.clipboard) {
+              await navigator.clipboard.writeText(data.sql);
+              this.notify('📋 Đã copy SQL Schema! Dán vào Supabase -> SQL Editor rồi bấm Run.', 'success');
+            } else {
+              this.notify('Xem file supabase/studio_schema.sql trong thư mục dự án.', 'info');
+            }
+          } catch(e) {
+            this.notify('Không copy được SQL Schema: ' + e, 'error');
           }
         },
         async toggleProxy(px) {
