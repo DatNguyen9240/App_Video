@@ -123,6 +123,7 @@
           },
           autoUploadDrive: false,
           deleteLocalAfterDrive: false,
+          driveRetentionMode: 'keep_latest_5',
 
           // Media Library
           mediaItems: [],
@@ -576,6 +577,7 @@
           const d = await r.json();
           this.autopub.autoUploadDrive = Boolean(d.auto_upload);
           this.autopub.deleteLocalAfterDrive = Boolean(d.delete_local);
+          this.autopub.driveRetentionMode = d.retention_mode || (d.delete_local ? 'immediate' : 'keep_latest_5');
           if (this.autopub.token && !d.has_token) {
             await this.apSaveLocalDrivePrefs();
           }
@@ -591,7 +593,8 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               auto_upload: Boolean(this.autopub.autoUploadDrive),
-              delete_local: Boolean(this.autopub.deleteLocalAfterDrive),
+              delete_local: Boolean(this.autopub.deleteLocalAfterDrive || this.autopub.driveRetentionMode === 'immediate'),
+              retention_mode: this.autopub.driveRetentionMode || 'keep_latest_5',
               token: this.autopub.token || ''
             })
           });

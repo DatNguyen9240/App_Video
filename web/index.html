@@ -323,67 +323,6 @@
           </div>
         </div>
       </div>
-
-      <!-- Trung Tâm Đồng Bộ Google Drive (All-in-One) -->
-      <div class="datta-card p-5 space-y-3 text-xs">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
-          <div>
-            <h2 class="text-sm font-bold"><i class="fa-brands fa-google-drive text-sky-500 mr-1.5"></i>Trung Tâm Đồng Bộ Google Drive (All-in-One)</h2>
-            <p class="text-[11px] opacity-70 mt-0.5">Đồng bộ Market JSON, Creator JSON, Kho Meme MP4, Video Nền &amp; Ảnh Threads khi đăng nhập chung Account + Member Key.</p>
-          </div>
-          <div class="flex items-center gap-2">
-            <button type="button" @click="loadDriveSyncOverview()" class="px-2.5 py-1.5 rounded-lg border cursor-pointer" title="Làm mới trạng thái">
-              <i class="fa-solid fa-rotate"></i>
-            </button>
-            <button type="button" @click="triggerUnifiedDriveSync()" :disabled="isRunningUnifiedDriveSync || (driveSyncOverview && driveSyncOverview.sync_state && driveSyncOverview.sync_state.running)"
-              class="px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold cursor-pointer disabled:opacity-50">
-              <i class="fa-solid fa-cloud-arrow-down mr-1"></i>
-              {{ (isRunningUnifiedDriveSync || (driveSyncOverview && driveSyncOverview.sync_state && driveSyncOverview.sync_state.running)) ? 'Đang đồng bộ Drive...' : 'Đồng bộ toàn bộ Drive ngay' }}
-            </button>
-          </div>
-        </div>
-        <div v-if="driveSyncOverview && driveSyncOverview.sources" class="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-2.5">
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>1. Market JSON</span>
-              <span :class="driveSyncOverview.sources.market_intelligence?.configured ? 'text-emerald-500' : 'text-amber-500'">{{ driveSyncOverview.sources.market_intelligence?.configured ? 'Sẵn sàng' : 'Thiếu Key' }}</span>
-            </div>
-            <div class="text-[11px] opacity-75">Đã nạp: <strong>{{ driveSyncOverview.sources.market_intelligence?.synced_items || 0 }}</strong> bài</div>
-          </div>
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>2. Creator JSON</span>
-              <span :class="driveSyncOverview.sources.creator_crawler?.configured ? 'text-emerald-500' : 'text-amber-500'">{{ driveSyncOverview.sources.creator_crawler?.configured ? 'Sẵn sàng' : 'Thiếu Key' }}</span>
-            </div>
-            <div class="text-[11px] opacity-75">Threads / Douyin / Bili</div>
-          </div>
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>3. Kho Meme MP4</span>
-              <span :class="driveSyncOverview.sources.meme_library?.ready ? 'text-emerald-500' : 'text-amber-500'">{{ driveSyncOverview.sources.meme_library?.ready ? 'Đã tải' : 'Chưa tải' }}</span>
-            </div>
-            <div class="text-[11px] opacity-75">Local: <strong>{{ driveSyncOverview.sources.meme_library?.local_files || 0 }}</strong> clip</div>
-          </div>
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>4. Video Nền BG</span>
-              <span :class="driveSyncOverview.sources.bg_library?.ready ? 'text-emerald-500' : 'text-amber-500'">{{ driveSyncOverview.sources.bg_library?.ready ? 'Sẵn sàng' : 'Chưa quét' }}</span>
-            </div>
-            <div class="text-[11px] opacity-75">Manifest: <strong>{{ driveSyncOverview.sources.bg_library?.manifest_count || 0 }}</strong> • Cache: {{ driveSyncOverview.sources.bg_library?.local_cached_files || 0 }}</div>
-          </div>
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>5. Ảnh Threads</span>
-              <span class="text-sky-500">Cache</span>
-            </div>
-            <div class="text-[11px] opacity-75">Ảnh local: <strong>{{ driveSyncOverview.sources.threads_media?.local_cached_images || 0 }}</strong> ảnh</div>
-          </div>
-        </div>
-        <div v-if="driveSyncOverview && driveSyncOverview.sync_state && driveSyncOverview.sync_state.message" class="text-[11px] opacity-75">
-          Trạng thái: <strong>{{ driveSyncOverview.sync_state.message }}</strong>
-          <span v-if="driveSyncOverview.config && driveSyncOverview.config.last_sync_at"> • Lần cuối: {{ formatIsoTime(driveSyncOverview.config.last_sync_at) }}</span>
-        </div>
-      </div>
     </main>
 
     <!-- VIEW: LUỒNG 2 — BIÊN TẬP & HÀNG ĐỢI REUP (reup-DAT Workspace) -->
@@ -633,67 +572,6 @@
           </div>
         </div>
       </div>
-
-      <!-- Trung Tâm Đồng Bộ Google Drive (All-in-One) -->
-      <div class="datta-card p-5 space-y-3 text-xs">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
-          <div>
-            <h2 class="text-sm font-bold"><i class="fa-brands fa-google-drive text-sky-500 mr-1.5"></i>Trung Tâm Đồng Bộ Google Drive (All-in-One)</h2>
-            <p class="text-[11px] opacity-70 mt-0.5">Đồng bộ Market JSON, Creator JSON, Kho Meme MP4, Video Nền &amp; Ảnh Threads khi đăng nhập chung Account + Member Key.</p>
-          </div>
-          <div class="flex items-center gap-2">
-            <button type="button" @click="loadDriveSyncOverview()" class="px-2.5 py-1.5 rounded-lg border cursor-pointer" title="Làm mới trạng thái">
-              <i class="fa-solid fa-rotate"></i>
-            </button>
-            <button type="button" @click="triggerUnifiedDriveSync()" :disabled="isRunningUnifiedDriveSync || (driveSyncOverview && driveSyncOverview.sync_state && driveSyncOverview.sync_state.running)"
-              class="px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold cursor-pointer disabled:opacity-50">
-              <i class="fa-solid fa-cloud-arrow-down mr-1"></i>
-              {{ (isRunningUnifiedDriveSync || (driveSyncOverview && driveSyncOverview.sync_state && driveSyncOverview.sync_state.running)) ? 'Đang đồng bộ Drive...' : 'Đồng bộ toàn bộ Drive ngay' }}
-            </button>
-          </div>
-        </div>
-        <div v-if="driveSyncOverview && driveSyncOverview.sources" class="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-2.5">
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>1. Market JSON</span>
-              <span :class="driveSyncOverview.sources.market_intelligence?.configured ? 'text-emerald-500' : 'text-amber-500'">{{ driveSyncOverview.sources.market_intelligence?.configured ? 'Sẵn sàng' : 'Thiếu Key' }}</span>
-            </div>
-            <div class="text-[11px] opacity-75">Đã nạp: <strong>{{ driveSyncOverview.sources.market_intelligence?.synced_items || 0 }}</strong> bài</div>
-          </div>
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>2. Creator JSON</span>
-              <span :class="driveSyncOverview.sources.creator_crawler?.configured ? 'text-emerald-500' : 'text-amber-500'">{{ driveSyncOverview.sources.creator_crawler?.configured ? 'Sẵn sàng' : 'Thiếu Key' }}</span>
-            </div>
-            <div class="text-[11px] opacity-75">Threads / Douyin / Bili</div>
-          </div>
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>3. Kho Meme MP4</span>
-              <span :class="driveSyncOverview.sources.meme_library?.ready ? 'text-emerald-500' : 'text-amber-500'">{{ driveSyncOverview.sources.meme_library?.ready ? 'Đã tải' : 'Chưa tải' }}</span>
-            </div>
-            <div class="text-[11px] opacity-75">Local: <strong>{{ driveSyncOverview.sources.meme_library?.local_files || 0 }}</strong> clip</div>
-          </div>
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>4. Video Nền BG</span>
-              <span :class="driveSyncOverview.sources.bg_library?.ready ? 'text-emerald-500' : 'text-amber-500'">{{ driveSyncOverview.sources.bg_library?.ready ? 'Sẵn sàng' : 'Chưa quét' }}</span>
-            </div>
-            <div class="text-[11px] opacity-75">Manifest: <strong>{{ driveSyncOverview.sources.bg_library?.manifest_count || 0 }}</strong> • Cache: {{ driveSyncOverview.sources.bg_library?.local_cached_files || 0 }}</div>
-          </div>
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>5. Ảnh Threads</span>
-              <span class="text-sky-500">Cache</span>
-            </div>
-            <div class="text-[11px] opacity-75">Ảnh local: <strong>{{ driveSyncOverview.sources.threads_media?.local_cached_images || 0 }}</strong> ảnh</div>
-          </div>
-        </div>
-        <div v-if="driveSyncOverview && driveSyncOverview.sync_state && driveSyncOverview.sync_state.message" class="text-[11px] opacity-75">
-          Trạng thái: <strong>{{ driveSyncOverview.sync_state.message }}</strong>
-          <span v-if="driveSyncOverview.config && driveSyncOverview.config.last_sync_at"> • Lần cuối: {{ formatIsoTime(driveSyncOverview.config.last_sync_at) }}</span>
-        </div>
-      </div>
     </main>
 
     <!-- VIEW: LUỒNG 3 — AUTOPUB STUDIO HỢP NHẤT (TOÀN BỘ 9 TRANG TỪ CLIENT) -->
@@ -718,15 +596,25 @@
                 {{ autopub.gdriveStatus?.connected ? ('☁️ ' + (autopub.gdriveStatus.email || 'Đã kết nối')) : '☁️ Chưa kết nối' }}
               </strong>
             </p>
-            <div class="flex flex-wrap items-center gap-4 mt-1.5 text-[11px]">
+            <div class="flex flex-wrap items-center gap-3 mt-1.5 text-[11px]">
               <label class="flex items-center gap-1.5 cursor-pointer">
                 <input type="checkbox" v-model="autopub.autoUploadDrive" @change="apSaveLocalDrivePrefs()">
                 <span>Tự động đẩy lên Google Drive sau khi render xong</span>
               </label>
-              <label class="flex items-center gap-1.5 cursor-pointer">
-                <input type="checkbox" v-model="autopub.deleteLocalAfterDrive" @change="apSaveLocalDrivePrefs()">
-                <span>Xóa MP4 local sau khi đẩy lên Drive</span>
+              <label class="flex items-center gap-1.5">
+                <span class="opacity-75">Lưu máy:</span>
+                <select v-model="autopub.driveRetentionMode" @change="autopub.deleteLocalAfterDrive = (autopub.driveRetentionMode === 'immediate'); apSaveLocalDrivePrefs()"
+                  class="glass-input rounded px-2 py-0.5 text-[11px]">
+                  <option value="keep_latest_5">Giữ 5 video mới nhất (tự xóa cũ)</option>
+                  <option value="immediate">Xóa MP4 ngay sau khi lên Drive</option>
+                  <option value="keep_24h">Giữ 24 giờ rồi xóa</option>
+                  <option value="keep_all">Giữ toàn bộ ở máy</option>
+                </select>
               </label>
+              <button type="button" @click="runStorageCleanup()" :disabled="isCleaningStorage"
+                class="px-2 py-0.5 rounded border border-amber-500/40 text-amber-400 hover:bg-amber-500/10 font-semibold cursor-pointer">
+                <i class="fa-solid fa-broom mr-1"></i>{{ isCleaningStorage ? 'Đang dọn...' : ('Dọn ổ cứng' + (storageStats ? ' (' + storageStats.total_mb + ' MB)' : '')) }}
+              </button>
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-2">
@@ -1650,67 +1538,6 @@
           </div>
         </div>
       </div>
-
-      <!-- Trung Tâm Đồng Bộ Google Drive (All-in-One) -->
-      <div class="datta-card p-5 space-y-3 text-xs">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
-          <div>
-            <h2 class="text-sm font-bold"><i class="fa-brands fa-google-drive text-sky-500 mr-1.5"></i>Trung Tâm Đồng Bộ Google Drive (All-in-One)</h2>
-            <p class="text-[11px] opacity-70 mt-0.5">Đồng bộ Market JSON, Creator JSON, Kho Meme MP4, Video Nền &amp; Ảnh Threads khi đăng nhập chung Account + Member Key.</p>
-          </div>
-          <div class="flex items-center gap-2">
-            <button type="button" @click="loadDriveSyncOverview()" class="px-2.5 py-1.5 rounded-lg border cursor-pointer" title="Làm mới trạng thái">
-              <i class="fa-solid fa-rotate"></i>
-            </button>
-            <button type="button" @click="triggerUnifiedDriveSync()" :disabled="isRunningUnifiedDriveSync || (driveSyncOverview && driveSyncOverview.sync_state && driveSyncOverview.sync_state.running)"
-              class="px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold cursor-pointer disabled:opacity-50">
-              <i class="fa-solid fa-cloud-arrow-down mr-1"></i>
-              {{ (isRunningUnifiedDriveSync || (driveSyncOverview && driveSyncOverview.sync_state && driveSyncOverview.sync_state.running)) ? 'Đang đồng bộ Drive...' : 'Đồng bộ toàn bộ Drive ngay' }}
-            </button>
-          </div>
-        </div>
-        <div v-if="driveSyncOverview && driveSyncOverview.sources" class="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-2.5">
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>1. Market JSON</span>
-              <span :class="driveSyncOverview.sources.market_intelligence?.configured ? 'text-emerald-500' : 'text-amber-500'">{{ driveSyncOverview.sources.market_intelligence?.configured ? 'Sẵn sàng' : 'Thiếu Key' }}</span>
-            </div>
-            <div class="text-[11px] opacity-75">Đã nạp: <strong>{{ driveSyncOverview.sources.market_intelligence?.synced_items || 0 }}</strong> bài</div>
-          </div>
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>2. Creator JSON</span>
-              <span :class="driveSyncOverview.sources.creator_crawler?.configured ? 'text-emerald-500' : 'text-amber-500'">{{ driveSyncOverview.sources.creator_crawler?.configured ? 'Sẵn sàng' : 'Thiếu Key' }}</span>
-            </div>
-            <div class="text-[11px] opacity-75">Threads / Douyin / Bili</div>
-          </div>
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>3. Kho Meme MP4</span>
-              <span :class="driveSyncOverview.sources.meme_library?.ready ? 'text-emerald-500' : 'text-amber-500'">{{ driveSyncOverview.sources.meme_library?.ready ? 'Đã tải' : 'Chưa tải' }}</span>
-            </div>
-            <div class="text-[11px] opacity-75">Local: <strong>{{ driveSyncOverview.sources.meme_library?.local_files || 0 }}</strong> clip</div>
-          </div>
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>4. Video Nền BG</span>
-              <span :class="driveSyncOverview.sources.bg_library?.ready ? 'text-emerald-500' : 'text-amber-500'">{{ driveSyncOverview.sources.bg_library?.ready ? 'Sẵn sàng' : 'Chưa quét' }}</span>
-            </div>
-            <div class="text-[11px] opacity-75">Manifest: <strong>{{ driveSyncOverview.sources.bg_library?.manifest_count || 0 }}</strong> • Cache: {{ driveSyncOverview.sources.bg_library?.local_cached_files || 0 }}</div>
-          </div>
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>5. Ảnh Threads</span>
-              <span class="text-sky-500">Cache</span>
-            </div>
-            <div class="text-[11px] opacity-75">Ảnh local: <strong>{{ driveSyncOverview.sources.threads_media?.local_cached_images || 0 }}</strong> ảnh</div>
-          </div>
-        </div>
-        <div v-if="driveSyncOverview && driveSyncOverview.sync_state && driveSyncOverview.sync_state.message" class="text-[11px] opacity-75">
-          Trạng thái: <strong>{{ driveSyncOverview.sync_state.message }}</strong>
-          <span v-if="driveSyncOverview.config && driveSyncOverview.config.last_sync_at"> • Lần cuối: {{ formatIsoTime(driveSyncOverview.config.last_sync_at) }}</span>
-        </div>
-      </div>
     </main>
 
     <!-- VIEW: QUẢN LÝ TÀI KHOẢN (Member Tool & Cookie Crawl) -->
@@ -1780,67 +1607,6 @@
                 class="px-2 py-0.5 rounded bg-slate-500/10 font-mono text-[10px]">{{ dom }}</span>
             </div>
           </div>
-        </div>
-      </div>
-
-      <!-- Trung Tâm Đồng Bộ Google Drive (All-in-One) -->
-      <div class="datta-card p-5 space-y-3 text-xs">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
-          <div>
-            <h2 class="text-sm font-bold"><i class="fa-brands fa-google-drive text-sky-500 mr-1.5"></i>Trung Tâm Đồng Bộ Google Drive (All-in-One)</h2>
-            <p class="text-[11px] opacity-70 mt-0.5">Đồng bộ Market JSON, Creator JSON, Kho Meme MP4, Video Nền &amp; Ảnh Threads khi đăng nhập chung Account + Member Key.</p>
-          </div>
-          <div class="flex items-center gap-2">
-            <button type="button" @click="loadDriveSyncOverview()" class="px-2.5 py-1.5 rounded-lg border cursor-pointer" title="Làm mới trạng thái">
-              <i class="fa-solid fa-rotate"></i>
-            </button>
-            <button type="button" @click="triggerUnifiedDriveSync()" :disabled="isRunningUnifiedDriveSync || (driveSyncOverview && driveSyncOverview.sync_state && driveSyncOverview.sync_state.running)"
-              class="px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold cursor-pointer disabled:opacity-50">
-              <i class="fa-solid fa-cloud-arrow-down mr-1"></i>
-              {{ (isRunningUnifiedDriveSync || (driveSyncOverview && driveSyncOverview.sync_state && driveSyncOverview.sync_state.running)) ? 'Đang đồng bộ Drive...' : 'Đồng bộ toàn bộ Drive ngay' }}
-            </button>
-          </div>
-        </div>
-        <div v-if="driveSyncOverview && driveSyncOverview.sources" class="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-2.5">
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>1. Market JSON</span>
-              <span :class="driveSyncOverview.sources.market_intelligence?.configured ? 'text-emerald-500' : 'text-amber-500'">{{ driveSyncOverview.sources.market_intelligence?.configured ? 'Sẵn sàng' : 'Thiếu Key' }}</span>
-            </div>
-            <div class="text-[11px] opacity-75">Đã nạp: <strong>{{ driveSyncOverview.sources.market_intelligence?.synced_items || 0 }}</strong> bài</div>
-          </div>
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>2. Creator JSON</span>
-              <span :class="driveSyncOverview.sources.creator_crawler?.configured ? 'text-emerald-500' : 'text-amber-500'">{{ driveSyncOverview.sources.creator_crawler?.configured ? 'Sẵn sàng' : 'Thiếu Key' }}</span>
-            </div>
-            <div class="text-[11px] opacity-75">Threads / Douyin / Bili</div>
-          </div>
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>3. Kho Meme MP4</span>
-              <span :class="driveSyncOverview.sources.meme_library?.ready ? 'text-emerald-500' : 'text-amber-500'">{{ driveSyncOverview.sources.meme_library?.ready ? 'Đã tải' : 'Chưa tải' }}</span>
-            </div>
-            <div class="text-[11px] opacity-75">Local: <strong>{{ driveSyncOverview.sources.meme_library?.local_files || 0 }}</strong> clip</div>
-          </div>
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>4. Video Nền BG</span>
-              <span :class="driveSyncOverview.sources.bg_library?.ready ? 'text-emerald-500' : 'text-amber-500'">{{ driveSyncOverview.sources.bg_library?.ready ? 'Sẵn sàng' : 'Chưa quét' }}</span>
-            </div>
-            <div class="text-[11px] opacity-75">Manifest: <strong>{{ driveSyncOverview.sources.bg_library?.manifest_count || 0 }}</strong> • Cache: {{ driveSyncOverview.sources.bg_library?.local_cached_files || 0 }}</div>
-          </div>
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>5. Ảnh Threads</span>
-              <span class="text-sky-500">Cache</span>
-            </div>
-            <div class="text-[11px] opacity-75">Ảnh local: <strong>{{ driveSyncOverview.sources.threads_media?.local_cached_images || 0 }}</strong> ảnh</div>
-          </div>
-        </div>
-        <div v-if="driveSyncOverview && driveSyncOverview.sync_state && driveSyncOverview.sync_state.message" class="text-[11px] opacity-75">
-          Trạng thái: <strong>{{ driveSyncOverview.sync_state.message }}</strong>
-          <span v-if="driveSyncOverview.config && driveSyncOverview.config.last_sync_at"> • Lần cuối: {{ formatIsoTime(driveSyncOverview.config.last_sync_at) }}</span>
         </div>
       </div>
     </main>
@@ -1939,7 +1705,7 @@
               </button>
             </div>
           </div>
-          <div class="grid grid-cols-1 md:grid-cols-12 gap-2">
+          <div class="grid grid-cols-1 md:grid-cols-12 gap-2" v-if="!supabaseStatus.account?.logged_in">
             <input v-model="accountLoginForm.railway_url" type="text"
               placeholder="Railway URL (https://xxx.up.railway.app)"
               class="md:col-span-4 glass-input rounded-lg px-3 py-1.5 text-xs font-mono">
@@ -1954,8 +1720,36 @@
               🔐 Đăng nhập &amp; Nạp Key
             </button>
           </div>
+          <div v-else class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <span class="opacity-85">Đã tự động nạp toàn bộ Gemini Keys, Proxy, Cookies, Drive &amp; Worker Key vào RAM.</span>
+            <div class="flex items-center gap-2">
+              <button type="button" @click="syncSupabase('pull')" :disabled="!supabaseStatus.connected || supabaseSyncing"
+                class="px-2.5 py-1 rounded-lg border border-emerald-500/40 text-emerald-500 font-semibold cursor-pointer disabled:opacity-50">
+                ☁️⬇ Nạp lại dữ liệu
+              </button>
+              <button type="button" @click="syncSupabase('push')" :disabled="!supabaseStatus.connected || supabaseSyncing"
+                class="px-2.5 py-1 rounded-lg datta-btn-purple font-semibold cursor-pointer disabled:opacity-50">
+                ☁️⬆ Lưu lên Cloud
+              </button>
+            </div>
+          </div>
         </div>
 
+        <div v-if="supabaseStatus.connected && supabaseStatus.counts" class="flex flex-wrap items-center justify-between gap-2 text-[11px] opacity-85 font-mono">
+          <span>Keys: {{ supabaseStatus.counts.studio_gemini_keys || 0 }} • Proxies: {{ supabaseStatus.counts.studio_proxies || 0 }} • Creator Videos: {{ supabaseStatus.counts.studio_creator_videos || 0 }} • Market: {{ supabaseStatus.counts.studio_market_items || 0 }}</span>
+          <button type="button" @click="showAdvancedSetup = !showAdvancedSetup"
+            class="px-2.5 py-1 rounded-lg border border-slate-500/40 font-sans font-semibold cursor-pointer">
+            ⚙️ {{ showAdvancedSetup ? 'Ẩn cấu hình nâng cao' : 'Cấu hình nâng cao (Admin / Dev)' }}
+          </button>
+        </div>
+        <div v-else class="flex justify-end">
+          <button type="button" @click="showAdvancedSetup = !showAdvancedSetup"
+            class="px-2.5 py-1 rounded-lg border border-slate-500/40 text-[11px] font-semibold cursor-pointer">
+            ⚙️ {{ showAdvancedSetup ? 'Ẩn cấu hình nâng cao' : 'Cấu hình nâng cao (Admin / Dev)' }}
+          </button>
+        </div>
+
+        <div v-show="showAdvancedSetup" class="space-y-3 pt-2 border-t border-slate-500/20">
         <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5">
           <input v-model="supabaseForm.url" type="text" placeholder="SUPABASE_URL (https://xxxx.supabase.co)"
             class="md:col-span-5 glass-input rounded-lg px-3 py-2 text-xs font-mono">
@@ -2024,10 +1818,11 @@
         <div v-if="supabaseSyncResult" class="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-600 font-mono">
           ✅ Đồng bộ xong ({{ supabaseSyncResult.direction }}): {{ JSON.stringify(supabaseSyncResult.detail) }}
         </div>
+        </div>
       </div>
 
       <!-- Kết nối Vercel Full UI <-> Studio Backend (CORS & Token) -->
-      <div class="datta-card p-5 space-y-3 text-xs">
+      <div v-show="showAdvancedSetup" class="datta-card p-5 space-y-3 text-xs">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
           <div>
             <h2 class="text-sm font-bold"><i class="fa-solid fa-plug text-emerald-500 mr-1.5"></i>Kết nối Vercel Full UI ↔ Studio Backend (CORS &amp; Token)</h2>
@@ -2064,7 +1859,7 @@
       </div>
 
       <!-- Tài khoản Thành viên & Kết nối Cloudflare Workers -->
-      <div class="datta-card p-5 space-y-4 text-xs">
+      <div v-show="showAdvancedSetup" class="datta-card p-5 space-y-4 text-xs">
         <div class="flex items-center justify-between border-b border-slate-200/70 pb-3">
           <div>
             <h2 class="text-sm font-bold"><i class="fa-solid fa-users-gear text-amber-500 mr-1.5"></i>Tài khoản Thành viên &amp; Cloudflare Workers</h2>
@@ -2878,8 +2673,9 @@
                   class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-indigo-500/30 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer">
                   <i class="fa-solid fa-image-portrait"></i><span>Avatar</span>
                 </button>
-                <select v-model="cmt.meme_file" class="glass-input rounded-xl px-2.5 py-1.5 text-xs bg-slate-800 text-slate-200 max-w-[200px]">
-                  <option value="">🎲 Meme tự động theo cảm xúc</option>
+                <select v-model="cmt.meme_file" class="glass-input rounded-xl px-2.5 py-1.5 text-xs bg-slate-800 text-slate-200 max-w-[220px]">
+                  <option value="">🎬 Meme MP4: Tự động theo cảm xúc</option>
+                  <option v-if="cmt.meme_file && !(reupMemesCatalog || []).some(m => m.filename === cmt.meme_file)" :value="cmt.meme_file">🎬 {{ cmt.meme_file }}</option>
                   <option v-for="m in reupMemesCatalog" :key="'cm-' + idx + '-' + m.id" :value="m.filename">{{ m.label_vi || m.filename }} {{ m.has_audio ? '🔊' : '🔇' }}</option>
                 </select>
               </div>
@@ -6290,67 +6086,6 @@
           </div>
         </div>
       </div>
-
-      <!-- Trung Tâm Đồng Bộ Google Drive (All-in-One) -->
-      <div class="datta-card p-5 space-y-3 text-xs">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
-          <div>
-            <h2 class="text-sm font-bold"><i class="fa-brands fa-google-drive text-sky-500 mr-1.5"></i>Trung Tâm Đồng Bộ Google Drive (All-in-One)</h2>
-            <p class="text-[11px] opacity-70 mt-0.5">Đồng bộ Market JSON, Creator JSON, Kho Meme MP4, Video Nền &amp; Ảnh Threads khi đăng nhập chung Account + Member Key.</p>
-          </div>
-          <div class="flex items-center gap-2">
-            <button type="button" @click="loadDriveSyncOverview()" class="px-2.5 py-1.5 rounded-lg border cursor-pointer" title="Làm mới trạng thái">
-              <i class="fa-solid fa-rotate"></i>
-            </button>
-            <button type="button" @click="triggerUnifiedDriveSync()" :disabled="isRunningUnifiedDriveSync || (driveSyncOverview && driveSyncOverview.sync_state && driveSyncOverview.sync_state.running)"
-              class="px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold cursor-pointer disabled:opacity-50">
-              <i class="fa-solid fa-cloud-arrow-down mr-1"></i>
-              {{ (isRunningUnifiedDriveSync || (driveSyncOverview && driveSyncOverview.sync_state && driveSyncOverview.sync_state.running)) ? 'Đang đồng bộ Drive...' : 'Đồng bộ toàn bộ Drive ngay' }}
-            </button>
-          </div>
-        </div>
-        <div v-if="driveSyncOverview && driveSyncOverview.sources" class="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-2.5">
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>1. Market JSON</span>
-              <span :class="driveSyncOverview.sources.market_intelligence?.configured ? 'text-emerald-500' : 'text-amber-500'">{{ driveSyncOverview.sources.market_intelligence?.configured ? 'Sẵn sàng' : 'Thiếu Key' }}</span>
-            </div>
-            <div class="text-[11px] opacity-75">Đã nạp: <strong>{{ driveSyncOverview.sources.market_intelligence?.synced_items || 0 }}</strong> bài</div>
-          </div>
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>2. Creator JSON</span>
-              <span :class="driveSyncOverview.sources.creator_crawler?.configured ? 'text-emerald-500' : 'text-amber-500'">{{ driveSyncOverview.sources.creator_crawler?.configured ? 'Sẵn sàng' : 'Thiếu Key' }}</span>
-            </div>
-            <div class="text-[11px] opacity-75">Threads / Douyin / Bili</div>
-          </div>
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>3. Kho Meme MP4</span>
-              <span :class="driveSyncOverview.sources.meme_library?.ready ? 'text-emerald-500' : 'text-amber-500'">{{ driveSyncOverview.sources.meme_library?.ready ? 'Đã tải' : 'Chưa tải' }}</span>
-            </div>
-            <div class="text-[11px] opacity-75">Local: <strong>{{ driveSyncOverview.sources.meme_library?.local_files || 0 }}</strong> clip</div>
-          </div>
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>4. Video Nền BG</span>
-              <span :class="driveSyncOverview.sources.bg_library?.ready ? 'text-emerald-500' : 'text-amber-500'">{{ driveSyncOverview.sources.bg_library?.ready ? 'Sẵn sàng' : 'Chưa quét' }}</span>
-            </div>
-            <div class="text-[11px] opacity-75">Manifest: <strong>{{ driveSyncOverview.sources.bg_library?.manifest_count || 0 }}</strong> • Cache: {{ driveSyncOverview.sources.bg_library?.local_cached_files || 0 }}</div>
-          </div>
-          <div class="p-2.5 rounded-xl border border-slate-200/80 space-y-1">
-            <div class="font-bold flex items-center justify-between">
-              <span>5. Ảnh Threads</span>
-              <span class="text-sky-500">Cache</span>
-            </div>
-            <div class="text-[11px] opacity-75">Ảnh local: <strong>{{ driveSyncOverview.sources.threads_media?.local_cached_images || 0 }}</strong> ảnh</div>
-          </div>
-        </div>
-        <div v-if="driveSyncOverview && driveSyncOverview.sync_state && driveSyncOverview.sync_state.message" class="text-[11px] opacity-75">
-          Trạng thái: <strong>{{ driveSyncOverview.sync_state.message }}</strong>
-          <span v-if="driveSyncOverview.config && driveSyncOverview.config.last_sync_at"> • Lần cuối: {{ formatIsoTime(driveSyncOverview.config.last_sync_at) }}</span>
-        </div>
-      </div>
     </main>
 
     <!-- Modal Raw JSON Market Item -->
@@ -6681,6 +6416,52 @@
         <div class="pt-2 border-t border-slate-800/80 flex items-center justify-between text-xs text-slate-500">
           <span>Click vào ảnh bất kỳ để chọn và tự động cập nhật thẻ</span>
           <button @click="showAvatarModal = false" class="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300">Đóng</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal Đăng Nhập 1 Cửa Khi Vừa Vào App (Tự Nạp Toàn Bộ Key) -->
+    <div v-if="startupStatusChecked && !supabaseStatus.account?.logged_in && !supabaseStatus.configured && !startupAuthDismissed && (!isStudioStandalone || (studioConn && studioConn.apiUrl))"
+      class="fixed inset-0 bg-black/80 backdrop-blur-md flex items-center justify-center z-50 p-4">
+      <div class="datta-card max-w-md w-full p-6 space-y-4 text-xs shadow-2xl border border-emerald-500/40">
+        <div class="flex items-start justify-between gap-3 border-b border-slate-500/20 pb-3">
+          <div>
+            <h3 class="text-base font-bold flex items-center gap-2">
+              <i class="fa-solid fa-shield-halved text-emerald-400"></i>
+              <span>Đăng nhập Studio (1 Lần Xài Luôn)</span>
+            </h3>
+            <p class="text-[11px] opacity-80 mt-1">Nhập tài khoản để tự động kéo toàn bộ Gemini Keys, Proxies, Cookies, Drive &amp; Social Accounts vào máy.</p>
+          </div>
+          <button type="button" @click="startupAuthDismissed = true" class="px-2 py-1 rounded border border-slate-500/40 cursor-pointer" title="Đóng">✕</button>
+        </div>
+        <div class="space-y-3">
+          <div>
+            <label class="font-semibold block mb-1">Email tài khoản:</label>
+            <input v-model="accountLoginForm.email" type="email" placeholder="datnguyen123@gmail.com"
+              class="w-full glass-input rounded-lg px-3 py-2 text-xs">
+          </div>
+          <div>
+            <label class="font-semibold block mb-1">Mật khẩu:</label>
+            <input v-model="accountLoginForm.password" @keyup.enter="loginAccountAndSyncAll()" type="password" placeholder="Nhập mật khẩu tài khoản"
+              class="w-full glass-input rounded-lg px-3 py-2 text-xs">
+          </div>
+          <div>
+            <button type="button" @click="showStartupRailwayUrl = !showStartupRailwayUrl" class="text-[11px] text-sky-400 hover:underline cursor-pointer">
+              {{ showStartupRailwayUrl ? '▾ Ẩn Server URL' : '▸ Đổi Server URL (mặc định Railway)' }}
+            </button>
+            <input v-show="showStartupRailwayUrl" v-model="accountLoginForm.railway_url" type="text"
+              placeholder="https://appvideo-production-6d1ac14a.up.railway.app"
+              class="w-full mt-1.5 glass-input rounded-lg px-3 py-1.5 text-xs font-mono">
+          </div>
+        </div>
+        <div class="flex flex-col gap-2 pt-1">
+          <button type="button" @click="loginAccountAndSyncAll()" :disabled="supabaseSyncing || !accountLoginForm.email || !accountLoginForm.password"
+            class="w-full py-2.5 rounded-lg datta-btn-teal font-bold text-xs cursor-pointer disabled:opacity-50">
+            {{ supabaseSyncing ? '⏳ Đang đăng nhập & nạp toàn bộ key...' : '🔐 Đăng nhập & Vào Studio ngay' }}
+          </button>
+          <button type="button" @click="startupAuthDismissed = true" class="w-full py-1.5 rounded-lg border border-slate-500/40 text-[11px] opacity-80 cursor-pointer">
+            Bỏ qua tạm thời (cấu hình sau trong Hệ thống)
+          </button>
         </div>
       </div>
     </div>
@@ -7080,6 +6861,12 @@
           accountLoginForm: { railway_url: 'https://appvideo-production-6d1ac14a.up.railway.app', email: '', password: '' },
           supabaseSyncing: false,
           supabaseSyncResult: null,
+          showAdvancedSetup: false,
+          startupAuthDismissed: false,
+          startupStatusChecked: false,
+          showStartupRailwayUrl: false,
+          storageStats: null,
+          isCleaningStorage: false,
           isCancellingPipeline: false,
           pollTimer: null,
           crawlCenterTimer: null,
@@ -7454,6 +7241,7 @@
             this.loadDashboardOverview();
             this.loadThreadsQueueJobs();
             this.loadDriveSyncOverview();
+            this.loadStorageStats();
           }, 350);
 
           // Nhóm 3 (trì hoãn 900ms): dữ liệu các tab phụ để tránh nghẽn 6 kết nối trình duyệt
@@ -7496,6 +7284,37 @@
             this.notify('Lỗi đồng bộ Drive: ' + e, 'error');
           } finally {
             this.isRunningUnifiedDriveSync = false;
+          }
+        },
+        async loadStorageStats() {
+          try {
+            const res = await fetch('/api/storage/stats');
+            const data = await res.json();
+            if (data && data.success) {
+              this.storageStats = data;
+            }
+          } catch (e) {}
+        },
+        async runStorageCleanup() {
+          this.isCleaningStorage = true;
+          try {
+            const res = await fetch('/api/storage/cleanup', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ retention_mode: (this.autopub && this.autopub.driveRetentionMode) || 'keep_latest_5' })
+            });
+            const data = await res.json();
+            if (data && data.success) {
+              this.storageStats = data.stats || this.storageStats;
+              const delCount = ((data.mp4_cleanup && data.mp4_cleanup.deleted_files) || []).length;
+              const freed = ((data.mp4_cleanup && data.mp4_cleanup.freed_mb) || 0) + ((data.temp_cleanup && data.temp_cleanup.freed_mb) || 0);
+              this.notify(`🧹 Đã dọn ${delCount} MP4 đã lên Drive & file tạm (giải phóng ${freed.toFixed(1)} MB)`, 'success');
+              this.loadDashboardOverview();
+            }
+          } catch (e) {
+            this.notify('Lỗi dọn ổ cứng: ' + e, 'error');
+          } finally {
+            this.isCleaningStorage = false;
           }
         },
         async checkStudioBackendHealth() {
@@ -8261,7 +8080,10 @@
             if (data && data.railway_url) {
               this.accountLoginForm.railway_url = data.railway_url;
             }
-          } catch(e) {}
+            this.startupStatusChecked = true;
+          } catch(e) {
+            this.startupStatusChecked = true;
+          }
         },
         async refreshAllAccountStateFromCloud() {
           await Promise.allSettled([

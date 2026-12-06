@@ -17,14 +17,46 @@
 }
 
 .theme-dark {
-  --datta-canvas-bg: #0B1120;
-  --datta-card-bg: #111827;
-  --datta-card-border: #1F2937;
-  --datta-text-main: #F1F5F9;
-  --datta-text-muted: #94A3B8;
-  --datta-input-bg: #0F172A;
-  --datta-input-border: #334155;
+  --datta-canvas-bg: #090E1A;
+  --datta-card-bg: #151F32;
+  --datta-card-border: #2E3E5C;
+  --datta-text-main: #F8FAFC;
+  --datta-text-muted: #CBD5E1;
+  --datta-input-bg: #1E293B;
+  --datta-input-border: #475569;
   --datta-topbar-bg: #0F172A;
+}
+
+.theme-dark .datta-card {
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.38);
+}
+
+.theme-dark .glass-input,
+.theme-dark .datta-content .glass-input {
+  background-color: #1E293B !important;
+  border: 1px solid #475569 !important;
+  color: #F8FAFC !important;
+}
+
+.theme-dark .glass-input::placeholder {
+  color: #94A3B8 !important;
+  opacity: 1;
+}
+
+.theme-dark .glass-input:focus {
+  border-color: #38BDF8 !important;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.25) !important;
+  outline: none;
+}
+
+.theme-dark .datta-content .text-slate-400,
+.theme-dark .datta-content .text-slate-500 {
+  color: #CBD5E1 !important;
+}
+
+.theme-dark .datta-content .opacity-70,
+.theme-dark .datta-content .opacity-75 {
+  opacity: 0.9;
 }
 
 html, body, #app {

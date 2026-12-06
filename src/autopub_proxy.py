@@ -353,6 +353,7 @@ def api_autopub_local_drive_prefs():
         return jsonify({
             "auto_upload": p["auto_upload"],
             "delete_local": p["delete_local"],
+            "retention_mode": p.get("retention_mode", "keep_latest_5"),
             "has_token": bool(p["token"]),
         })
     body = request.get_json(silent=True) or {}
