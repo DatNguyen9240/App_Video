@@ -13,6 +13,16 @@ autopub_bp = Blueprint("autopub_proxy", __name__)
 
 DEFAULT_USER_ID = "demo-user-id-00000000-0000-0000"
 _BASE_DIR = Path(__file__).resolve().parents[1]
+_RUNTIME_API_BASE: str = ""
+
+
+def set_runtime_api_base(origin_or_api_url: str) -> str:
+    global _RUNTIME_API_BASE
+    clean = (origin_or_api_url or "").strip().rstrip("/")
+    if clean and not clean.lower().endswith("/api"):
+        clean = f"{clean}/api"
+    _RUNTIME_API_BASE = clean
+    return _RUNTIME_API_BASE
 
 
 def _read_env_var(env_path: Path, key: str) -> str:
@@ -33,6 +43,8 @@ def _read_env_var(env_path: Path, key: str) -> str:
 
 def autopub_api_base() -> str:
     val = os.environ.get("AUTOPUB_API_URL", "").strip()
+    if not val and _RUNTIME_API_BASE:
+        val = _RUNTIME_API_BASE
     if not val:
         val = _read_env_var(_BASE_DIR / ".env", "AUTOPUB_API_URL")
     return (val or "http://127.0.0.1:3000/api").rstrip("/")

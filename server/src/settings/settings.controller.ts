@@ -157,6 +157,42 @@ export class SettingsController {
     return this.settingsService.saveDriveSyncConfig(userIdHeader || DEFAULT_USER_ID, body || {});
   }
 
+  private readSupabaseEnv() {
+    const url = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+    const serviceKey = (
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.SUPABASE_KEY ||
+      ''
+    ).trim();
+    const workspace = (process.env.SUPABASE_WORKSPACE || 'default').trim() || 'default';
+
+    if (!url || !serviceKey) {
+      throw new ServiceUnavailableException(
+        'SUPABASE_URL hoặc SUPABASE_SERVICE_ROLE_KEY chưa được cấu hình trên Railway.',
+      );
+    }
+    return { url, serviceKey, workspace };
+  }
+
+  @Get('supabase-session')
+  @ApiOperation({ summary: 'Get per-account Supabase credentials and workspace for authenticated JWT user' })
+  getSupabaseSession(@Headers('x-user-id') userIdHeader?: string) {
+    const uid = (userIdHeader || '').trim();
+    if (!uid || uid === DEFAULT_USER_ID) {
+      throw new UnauthorizedException(
+        'Vui lòng đăng nhập tài khoản thật (JWT) để lấy cấu hình Supabase theo tài khoản.',
+      );
+    }
+    const { url, serviceKey } = this.readSupabaseEnv();
+    return {
+      success: true,
+      url,
+      service_key: serviceKey,
+      workspace: `user_${uid}`,
+      user_id: uid,
+    };
+  }
+
   @Post('supabase-bootstrap')
   @ApiOperation({ summary: 'Unlock Supabase credentials from Railway env using STUDIO_BOOTSTRAP_PASSWORD' })
   unlockSupabaseBootstrap(
@@ -181,20 +217,7 @@ export class SettingsController {
       throw new UnauthorizedException('Sai mật khẩu Studio Bootstrap.');
     }
 
-    const url = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
-    const serviceKey = (
-      process.env.SUPABASE_SERVICE_ROLE_KEY ||
-      process.env.SUPABASE_KEY ||
-      ''
-    ).trim();
-    const workspace = (process.env.SUPABASE_WORKSPACE || 'default').trim() || 'default';
-
-    if (!url || !serviceKey) {
-      throw new ServiceUnavailableException(
-        'SUPABASE_URL hoặc SUPABASE_SERVICE_ROLE_KEY chưa được cấu hình trên Railway.',
-      );
-    }
-
+    const { url, serviceKey, workspace } = this.readSupabaseEnv();
     return {
       success: true,
       url,

@@ -64,9 +64,21 @@ def _read_env_file_vars(env_path: str) -> Dict[str, str]:
 
 def _legacy_admin_token_and_source(env_path: Optional[str] = None) -> Tuple[str, str]:
     """Resolve the separate admin credential before the legacy environment fallback."""
+    default_env = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+        ".env",
+    )
     if env_path is None:
-        base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        env_path = os.path.join(base_dir, ".env")
+        env_path = default_env
+    if os.path.abspath(env_path) == os.path.abspath(default_env):
+        try:
+            import supabase_store
+            if supabase_store.is_configured():
+                vault_tok = supabase_store.get_vault_item("app_video_api_token", "").strip()
+                if vault_tok:
+                    return vault_tok, "supabase_vault"
+        except Exception:
+            pass
     try:
         managed = windows_credentials.read_legacy_admin_credentials() or {}
     except Exception:
@@ -133,6 +145,10 @@ class CloudflareBridgeClient:
         self._explicit_url = worker_url
         self._explicit_token = api_token
         self._explicit_client_id = client_id
+        self._has_explicit_env_path = env_path != os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+            ".env",
+        )
         self.reload_config()
 
     def close(self):
@@ -143,22 +159,36 @@ class CloudflareBridgeClient:
                 except Exception:
                     pass
 
+    def _vault_items_if_default(self) -> Dict[str, str]:
+        if getattr(self, "_has_explicit_env_path", False):
+            return {}
+        try:
+            import supabase_store
+            if supabase_store.is_configured():
+                return supabase_store.get_all_vault_items()
+        except Exception:
+            pass
+        return {}
+
     def reload_config(self):
         with self._cfg_lock:
             env_vars = _read_env_file_vars(self.env_path)
+            vault_vars = self._vault_items_if_default()
             try:
                 managed_credentials = windows_credentials.read_cloudflare_credentials() or {}
             except Exception:
                 managed_credentials = {}
             self.worker_url = (
                 self._explicit_url
+                or vault_vars.get("cloudflare_worker_url")
                 or managed_credentials.get("worker_url")
                 or os.environ.get("CLOUDFLARE_WORKER_URL")
                 or env_vars.get("CLOUDFLARE_WORKER_URL")
                 or DEFAULT_WORKER_URL
             ).rstrip("/")
             legacy_token = (
-                os.environ.get("CLOUDFLARE_APP_TOKEN")
+                vault_vars.get("app_video_api_token")
+                or os.environ.get("CLOUDFLARE_APP_TOKEN")
                 or env_vars.get("CLOUDFLARE_APP_TOKEN")
                 or os.environ.get("APP_VIDEO_API_TOKEN")
                 or env_vars.get("APP_VIDEO_API_TOKEN")
@@ -167,12 +197,17 @@ class CloudflareBridgeClient:
             if self._explicit_token is not None:
                 self.api_token = str(self._explicit_token).strip()
                 self.api_token_source = "explicit"
+            elif vault_vars.get("cloudflare_member_token"):
+                self.api_token = str(vault_vars["cloudflare_member_token"]).strip()
+                self.api_token_source = "supabase_vault"
             elif managed_credentials.get("api_token"):
                 self.api_token = str(managed_credentials["api_token"]).strip()
                 self.api_token_source = "windows_credential_manager"
             else:
                 self.api_token = legacy_token
-                if os.environ.get("CLOUDFLARE_APP_TOKEN") or os.environ.get("APP_VIDEO_API_TOKEN"):
+                if vault_vars.get("app_video_api_token"):
+                    self.api_token_source = "supabase_vault"
+                elif os.environ.get("CLOUDFLARE_APP_TOKEN") or os.environ.get("APP_VIDEO_API_TOKEN"):
                     self.api_token_source = "environment"
                 elif env_vars.get("CLOUDFLARE_APP_TOKEN") or env_vars.get("APP_VIDEO_API_TOKEN"):
                     self.api_token_source = "env_file"
@@ -186,7 +221,8 @@ class CloudflareBridgeClient:
             ).strip()
             self.client_id = configured_client_id if configured_client_id and configured_client_id != DEFAULT_CLIENT_ID else _default_client_id()
             raw_muse_url = (
-                os.environ.get("MUSE_WEB_URL")
+                vault_vars.get("muse_web_url")
+                or os.environ.get("MUSE_WEB_URL")
                 or env_vars.get("MUSE_WEB_URL")
                 or DEFAULT_MUSE_WEB_URL
             ).strip()
@@ -212,15 +248,36 @@ class CloudflareBridgeClient:
             }
 
     def save_device_credentials(self, worker_url: str, api_token: str) -> None:
-        windows_credentials.save_cloudflare_credentials(worker_url, api_token)
+        saved_cloud = False
+        if not getattr(self, "_has_explicit_env_path", False):
+            try:
+                import supabase_store
+                if supabase_store.is_configured():
+                    supabase_store.set_vault_item("cloudflare_worker_url", (worker_url or "").strip().rstrip("/"))
+                    supabase_store.set_vault_item("cloudflare_member_token", (api_token or "").strip())
+                    saved_cloud = True
+            except Exception:
+                saved_cloud = False
+        if not saved_cloud:
+            windows_credentials.save_cloudflare_credentials(worker_url, api_token)
         self._explicit_url = None
         self._explicit_token = None
         self.reload_config()
 
     def remove_device_credentials(self) -> bool:
-        removed = windows_credentials.delete_cloudflare_credentials()
+        removed_cloud = False
+        if not getattr(self, "_has_explicit_env_path", False):
+            try:
+                import supabase_store
+                if supabase_store.is_configured():
+                    supabase_store.delete_vault_item("cloudflare_member_token")
+                    supabase_store.delete_vault_item("cloudflare_worker_url")
+                    removed_cloud = True
+            except Exception:
+                pass
+        removed_win = windows_credentials.delete_cloudflare_credentials()
         self.reload_config()
-        return removed
+        return bool(removed_cloud or removed_win)
 
     def _headers(self) -> Dict[str, str]:
         with self._cfg_lock:

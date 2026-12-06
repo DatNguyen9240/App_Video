@@ -424,11 +424,23 @@ def _write_studio_env_var(key: str, val: str) -> None:
         os.environ[key] = clean_val
 
 
+_DEFAULT_ENV_PATH = ENV_PATH
+
+
 def _get_studio_api_token() -> str:
-    return (
+    env_tok = (
         _read_studio_env_var("STUDIO_API_TOKEN")
         or _read_studio_env_var("APP_STUDIO_API_TOKEN")
     ).strip()
+    if env_tok:
+        return env_tok
+    if os.path.abspath(ENV_PATH) == os.path.abspath(_DEFAULT_ENV_PATH):
+        try:
+            sb_mod = load_mod("supabase_store", "supabase_store.py")
+            return sb_mod.get_runtime_studio_api_token()
+        except Exception:
+            pass
+    return ""
 
 
 def _is_loopback_studio_request() -> bool:
@@ -676,7 +688,7 @@ HTML_TEMPLATE = """
         <i class="fa-solid fa-shield-halved datta-nav-icon"></i>
         <span class="datta-nav-label">Member Tool &amp; Cookie Crawl</span>
       </button>
-      <button type="button" @click="currentTab = 'system'" :class="['datta-nav-item', currentTab === 'system' ? 'active' : '']">
+      <button type="button" @click="currentTab = 'system'; loadAccountsView(); loadSupabaseStatus(); loadStudioSecurityStatus();" :class="['datta-nav-item', currentTab === 'system' ? 'active' : '']">
         <i class="fa-solid fa-key datta-nav-icon"></i>
         <span class="datta-nav-label">API Keys, Proxy &amp; Workers</span>
       </button>
@@ -864,43 +876,6 @@ HTML_TEMPLATE = """
                 <button type="button" @click="sendOutputToAutopub(item)" class="px-2 py-1 rounded datta-btn-purple text-[10px] cursor-pointer">🚀 Đăng</button>
               </div>
             </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Kết nối Vercel Full UI <-> Studio Backend (CORS & Token) -->
-      <div class="datta-card p-5 space-y-3 text-xs">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
-          <div>
-            <h2 class="text-sm font-bold"><i class="fa-solid fa-plug text-emerald-500 mr-1.5"></i>Kết nối Vercel Full UI ↔ Studio Backend (CORS &amp; Token)</h2>
-            <p class="text-[11px] opacity-70 mt-0.5">Luồng 3 chạy trên Railway; Luồng 1 &amp; 2 (Threads, Reup, FFmpeg) gọi về Studio Backend qua HTTPS Tunnel hoặc Local.</p>
-          </div>
-          <button type="button" @click="studioConn.modalOpen = true" class="px-3 py-1.5 rounded-lg datta-btn-teal text-xs cursor-pointer">
-            <i class="fa-solid fa-sliders mr-1"></i>Cấu hình kết nối
-          </button>
-        </div>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div class="p-3 rounded-xl border border-slate-200/80 space-y-2">
-            <div class="font-bold">1. Bảo mật Studio API Token (trên máy chạy <code>app_ui.py</code>)</div>
-            <div class="text-[11px] opacity-75">
-              Trạng thái: <span class="font-semibold" :class="studioConn.hasServerToken ? 'text-emerald-600' : 'text-amber-600'">{{ studioConn.hasServerToken ? ('Đã bật (' + studioConn.serverTokenMasked + ')') : 'Chưa đặt STUDIO_API_TOKEN' }}</span>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <button type="button" @click="generateStudioApiToken()" class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">
-                🔑 Tạo / Đổi Studio API Token
-              </button>
-              <button type="button" @click="loadStudioSecurityStatus()" class="px-2.5 py-1.5 rounded-lg border cursor-pointer">
-                <i class="fa-solid fa-rotate"></i>
-              </button>
-            </div>
-            <div v-if="studioConn.generatedToken" class="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 font-mono text-[11px] break-all">
-              Token mới (chỉ hiện 1 lần, copy dán vào Vercel): <strong>{{ studioConn.generatedToken }}</strong>
-            </div>
-          </div>
-          <div class="p-3 rounded-xl border border-slate-200/80 space-y-1.5">
-            <div class="font-bold">2. Mở HTTPS Tunnel từ máy chạy <code>app_ui.py</code></div>
-            <div class="text-[11px] opacity-75">Chạy lệnh dưới đây trên máy chạy Studio để lấy URL HTTPS rồi dán vào nút <strong>Studio BE</strong> trên Vercel:</div>
-            <pre class="p-2 rounded-lg bg-slate-900 text-emerald-300 font-mono text-[11px] overflow-x-auto">cloudflared tunnel --url http://127.0.0.1:5000</pre>
           </div>
         </div>
       </div>
@@ -1211,43 +1186,6 @@ HTML_TEMPLATE = """
                 <span>Đọc Voice CTA cuối video</span>
               </label>
             </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Kết nối Vercel Full UI <-> Studio Backend (CORS & Token) -->
-      <div class="datta-card p-5 space-y-3 text-xs">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
-          <div>
-            <h2 class="text-sm font-bold"><i class="fa-solid fa-plug text-emerald-500 mr-1.5"></i>Kết nối Vercel Full UI ↔ Studio Backend (CORS &amp; Token)</h2>
-            <p class="text-[11px] opacity-70 mt-0.5">Luồng 3 chạy trên Railway; Luồng 1 &amp; 2 (Threads, Reup, FFmpeg) gọi về Studio Backend qua HTTPS Tunnel hoặc Local.</p>
-          </div>
-          <button type="button" @click="studioConn.modalOpen = true" class="px-3 py-1.5 rounded-lg datta-btn-teal text-xs cursor-pointer">
-            <i class="fa-solid fa-sliders mr-1"></i>Cấu hình kết nối
-          </button>
-        </div>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div class="p-3 rounded-xl border border-slate-200/80 space-y-2">
-            <div class="font-bold">1. Bảo mật Studio API Token (trên máy chạy <code>app_ui.py</code>)</div>
-            <div class="text-[11px] opacity-75">
-              Trạng thái: <span class="font-semibold" :class="studioConn.hasServerToken ? 'text-emerald-600' : 'text-amber-600'">{{ studioConn.hasServerToken ? ('Đã bật (' + studioConn.serverTokenMasked + ')') : 'Chưa đặt STUDIO_API_TOKEN' }}</span>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <button type="button" @click="generateStudioApiToken()" class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">
-                🔑 Tạo / Đổi Studio API Token
-              </button>
-              <button type="button" @click="loadStudioSecurityStatus()" class="px-2.5 py-1.5 rounded-lg border cursor-pointer">
-                <i class="fa-solid fa-rotate"></i>
-              </button>
-            </div>
-            <div v-if="studioConn.generatedToken" class="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 font-mono text-[11px] break-all">
-              Token mới (chỉ hiện 1 lần, copy dán vào Vercel): <strong>{{ studioConn.generatedToken }}</strong>
-            </div>
-          </div>
-          <div class="p-3 rounded-xl border border-slate-200/80 space-y-1.5">
-            <div class="font-bold">2. Mở HTTPS Tunnel từ máy chạy <code>app_ui.py</code></div>
-            <div class="text-[11px] opacity-75">Chạy lệnh dưới đây trên máy chạy Studio để lấy URL HTTPS rồi dán vào nút <strong>Studio BE</strong> trên Vercel:</div>
-            <pre class="p-2 rounded-lg bg-slate-900 text-emerald-300 font-mono text-[11px] overflow-x-auto">cloudflared tunnel --url http://127.0.0.1:5000</pre>
           </div>
         </div>
       </div>
@@ -2269,43 +2207,6 @@ HTML_TEMPLATE = """
         </div>
       </div>
 
-      <!-- Kết nối Vercel Full UI <-> Studio Backend (CORS & Token) -->
-      <div class="datta-card p-5 space-y-3 text-xs">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
-          <div>
-            <h2 class="text-sm font-bold"><i class="fa-solid fa-plug text-emerald-500 mr-1.5"></i>Kết nối Vercel Full UI ↔ Studio Backend (CORS &amp; Token)</h2>
-            <p class="text-[11px] opacity-70 mt-0.5">Luồng 3 chạy trên Railway; Luồng 1 &amp; 2 (Threads, Reup, FFmpeg) gọi về Studio Backend qua HTTPS Tunnel hoặc Local.</p>
-          </div>
-          <button type="button" @click="studioConn.modalOpen = true" class="px-3 py-1.5 rounded-lg datta-btn-teal text-xs cursor-pointer">
-            <i class="fa-solid fa-sliders mr-1"></i>Cấu hình kết nối
-          </button>
-        </div>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div class="p-3 rounded-xl border border-slate-200/80 space-y-2">
-            <div class="font-bold">1. Bảo mật Studio API Token (trên máy chạy <code>app_ui.py</code>)</div>
-            <div class="text-[11px] opacity-75">
-              Trạng thái: <span class="font-semibold" :class="studioConn.hasServerToken ? 'text-emerald-600' : 'text-amber-600'">{{ studioConn.hasServerToken ? ('Đã bật (' + studioConn.serverTokenMasked + ')') : 'Chưa đặt STUDIO_API_TOKEN' }}</span>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <button type="button" @click="generateStudioApiToken()" class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">
-                🔑 Tạo / Đổi Studio API Token
-              </button>
-              <button type="button" @click="loadStudioSecurityStatus()" class="px-2.5 py-1.5 rounded-lg border cursor-pointer">
-                <i class="fa-solid fa-rotate"></i>
-              </button>
-            </div>
-            <div v-if="studioConn.generatedToken" class="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 font-mono text-[11px] break-all">
-              Token mới (chỉ hiện 1 lần, copy dán vào Vercel): <strong>{{ studioConn.generatedToken }}</strong>
-            </div>
-          </div>
-          <div class="p-3 rounded-xl border border-slate-200/80 space-y-1.5">
-            <div class="font-bold">2. Mở HTTPS Tunnel từ máy chạy <code>app_ui.py</code></div>
-            <div class="text-[11px] opacity-75">Chạy lệnh dưới đây trên máy chạy Studio để lấy URL HTTPS rồi dán vào nút <strong>Studio BE</strong> trên Vercel:</div>
-            <pre class="p-2 rounded-lg bg-slate-900 text-emerald-300 font-mono text-[11px] overflow-x-auto">cloudflared tunnel --url http://127.0.0.1:5000</pre>
-          </div>
-        </div>
-      </div>
-
       <!-- Trung Tâm Đồng Bộ Google Drive (All-in-One) -->
       <div class="datta-card p-5 space-y-3 text-xs">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
@@ -2370,87 +2271,19 @@ HTML_TEMPLATE = """
 
     <!-- VIEW: QUẢN LÝ TÀI KHOẢN (Member Tool & Cookie Crawl) -->
     <main v-show="currentTab === 'accounts'" class="space-y-5">
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs">
-        <!-- Khu vực 1: Tài khoản Thành viên & Kết nối Cloudflare -->
-        <div class="datta-card p-5 space-y-4">
-          <div class="flex items-center justify-between border-b border-slate-200/70 pb-3">
-            <div>
-              <h2 class="text-sm font-bold"><i class="fa-solid fa-users-gear text-amber-500 mr-1.5"></i>Tài khoản Thành viên &amp; Cloudflare</h2>
-              <p class="text-[11px] opacity-70 mt-0.5">Quản lý kết nối máy hiện tại và cấp/thu hồi Credential cho thành viên.</p>
-            </div>
-            <button type="button" @click="testMarketConnection()" :disabled="isTestingConnection"
-              class="px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer disabled:opacity-50">
-              <i :class="isTestingConnection ? 'fa-solid fa-spinner fa-spin text-cyan-500 mr-1' : 'fa-solid fa-plug-circle-check text-cyan-500 mr-1'"></i>{{ isTestingConnection ? 'Đang kiểm tra...' : 'Kiểm tra' }}
-            </button>
-          </div>
-
-          <div v-if="marketConnectionNotice" class="p-2.5 rounded-lg border text-xs flex items-center justify-between gap-2"
-            :class="marketConnectionNotice.ok ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700' : 'bg-amber-500/15 border-amber-500/40 text-amber-700'">
-            <span>{{ marketConnectionNotice.text }}</span>
-            <button type="button" @click="marketConnectionNotice = null" class="opacity-70 hover:opacity-100 cursor-pointer">&times;</button>
-          </div>
-
-          <div class="p-3.5 rounded-xl border border-slate-200/80 space-y-2.5">
-            <div class="font-bold">Kết nối máy hiện tại (Windows Credential Manager)</div>
-            <div class="grid grid-cols-1 gap-2">
-              <input v-model.trim="cloudflareSetupWorkerUrl" type="url" placeholder="Worker URL (https://...workers.dev)"
-                class="w-full glass-input rounded-lg px-3 py-2 text-xs font-mono">
-              <input v-model="cloudflareSetupToken" type="password" placeholder="Dán Credential thành viên để lưu an toàn"
-                class="w-full glass-input rounded-lg px-3 py-2 text-xs font-mono">
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <button type="button" @click="connectCloudflare()" :disabled="isSavingCloudflareCredential || !cloudflareSetupToken || !cloudflareSetupWorkerUrl"
-                class="px-3.5 py-1.5 rounded-lg datta-btn-teal text-xs cursor-pointer disabled:opacity-50">
-                {{ isSavingCloudflareCredential ? 'Đang kiểm tra...' : 'Kiểm tra & Lưu Credential' }}
-              </button>
-              <button v-if="marketStatus.cloudflare?.managed_credential_configured" type="button" @click="disconnectCloudflare()"
-                class="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs cursor-pointer">Xóa credential máy này</button>
-            </div>
-          </div>
-
-          <div class="p-3.5 rounded-xl border border-amber-500/30 space-y-3">
-            <div class="flex items-center justify-between">
-              <div class="font-bold text-amber-600">Quản trị Cấp / Thu hồi Credential Thành viên</div>
-              <button type="button" @click="loadCloudflareMemberCredentials(true)" :disabled="isLoadingCloudflareCredentials"
-                class="px-2.5 py-1 rounded border text-[11px] cursor-pointer disabled:opacity-50">
-                <i v-if="isLoadingCloudflareCredentials" class="fa-solid fa-spinner fa-spin mr-1"></i>{{ isLoadingCloudflareCredentials ? 'Đang tải...' : 'Làm mới' }}
-              </button>
-            </div>
-            <div v-if="cloudflareCredentialAdminError" class="p-2 rounded bg-rose-500/15 border border-rose-500/30 text-[11px] text-rose-600">
-              {{ cloudflareCredentialAdminError }}
-            </div>
-            <div class="flex flex-wrap gap-2">
-              <input v-model="cloudflareAdminTokenInput" :type="showCloudflareAdminToken ? 'text' : 'password'"
-                placeholder="Legacy Admin Token (APP_VIDEO_API_TOKEN)" class="flex-1 min-w-44 glass-input rounded-lg px-3 py-1.5 text-xs font-mono">
-              <button type="button" @click="saveCloudflareAdminCredential()" :disabled="isSavingCloudflareAdminCredential || !cloudflareAdminTokenInput"
-                class="px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-50">Lưu Admin Token</button>
-            </div>
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <input v-model.trim="cloudflareMemberId" placeholder="ID thành viên (email/user)" class="glass-input rounded-lg px-2.5 py-1.5 text-xs">
-              <input v-model.trim="cloudflareMemberLabel" placeholder="Tên / ghi chú" class="glass-input rounded-lg px-2.5 py-1.5 text-xs">
-              <button type="button" @click="createCloudflareMemberCredential()" :disabled="isCreatingCloudflareCredential || !cloudflareMemberId"
-                class="px-3 py-1.5 rounded-lg datta-btn-purple text-xs cursor-pointer disabled:opacity-50">+ Cấp Credential</button>
-            </div>
-            <div v-if="createdCloudflareCredential" class="p-2.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 space-y-1">
-              <div class="font-bold text-emerald-700">Token mới (chỉ hiện 1 lần):</div>
-              <div class="font-mono break-all select-all">{{ createdCloudflareCredential.token }}</div>
-            </div>
-            <div class="space-y-1.5 max-h-52 overflow-y-auto">
-              <div v-if="!(cloudflareMemberCredentials || []).length" class="opacity-60 text-center py-3">Chưa có danh sách thành viên hoặc chưa nạp Admin Token.</div>
-              <div v-for="m in (cloudflareMemberCredentials || [])" :key="m.id || m.member_id"
-                class="p-2 rounded-lg border border-slate-200/80 flex items-center justify-between gap-2">
-                <div class="min-w-0">
-                  <div class="font-bold truncate">{{ m.member_id }} <span v-if="m.label" class="opacity-70 font-normal">({{ m.label }})</span></div>
-                  <div class="text-[10px] opacity-70">{{ (m.scopes || []).join(', ') }}</div>
-                </div>
-                <button type="button" @click="revokeCloudflareMemberCredential(m.id || m.member_id)"
-                  class="px-2 py-1 rounded bg-rose-600 text-white text-[11px] shrink-0 cursor-pointer">Thu hồi</button>
-              </div>
-            </div>
-          </div>
+      <div class="datta-card p-3.5 px-5 flex flex-wrap items-center justify-between gap-3 text-xs border border-amber-500/30 bg-amber-500/5">
+        <div>
+          <span class="font-bold">🔑 Đã dồn toàn bộ API Keys, Supabase, Studio API Token &amp; Cloudflare Member Token về một chỗ.</span>
+          <span class="opacity-75 ml-1.5">Tab này tập trung quản lý Cookie nền tảng &amp; đồng bộ Google Drive.</span>
         </div>
+        <button type="button" @click="currentTab = 'system'; loadAccountsView(); loadSupabaseStatus(); loadStudioSecurityStatus();"
+          class="px-3.5 py-1.5 rounded-lg datta-btn-teal font-semibold cursor-pointer">
+          Mở API Keys, Proxy &amp; Workers &rarr;
+        </button>
+      </div>
 
-        <!-- Khu vực 2: Cookie & Phiên đăng nhập Nền tảng -->
+      <div class="text-xs">
+        <!-- Cookie & Phiên đăng nhập Nền tảng -->
         <div class="datta-card p-5 space-y-4">
           <div class="flex items-center justify-between border-b border-slate-200/70 pb-3">
             <div>
@@ -2502,43 +2335,6 @@ HTML_TEMPLATE = """
               <span v-for="dom in reup.cookieStatus.domains" :key="'dom-' + dom"
                 class="px-2 py-0.5 rounded bg-slate-500/10 font-mono text-[10px]">{{ dom }}</span>
             </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Kết nối Vercel Full UI <-> Studio Backend (CORS & Token) -->
-      <div class="datta-card p-5 space-y-3 text-xs">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
-          <div>
-            <h2 class="text-sm font-bold"><i class="fa-solid fa-plug text-emerald-500 mr-1.5"></i>Kết nối Vercel Full UI ↔ Studio Backend (CORS &amp; Token)</h2>
-            <p class="text-[11px] opacity-70 mt-0.5">Luồng 3 chạy trên Railway; Luồng 1 &amp; 2 (Threads, Reup, FFmpeg) gọi về Studio Backend qua HTTPS Tunnel hoặc Local.</p>
-          </div>
-          <button type="button" @click="studioConn.modalOpen = true" class="px-3 py-1.5 rounded-lg datta-btn-teal text-xs cursor-pointer">
-            <i class="fa-solid fa-sliders mr-1"></i>Cấu hình kết nối
-          </button>
-        </div>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div class="p-3 rounded-xl border border-slate-200/80 space-y-2">
-            <div class="font-bold">1. Bảo mật Studio API Token (trên máy chạy <code>app_ui.py</code>)</div>
-            <div class="text-[11px] opacity-75">
-              Trạng thái: <span class="font-semibold" :class="studioConn.hasServerToken ? 'text-emerald-600' : 'text-amber-600'">{{ studioConn.hasServerToken ? ('Đã bật (' + studioConn.serverTokenMasked + ')') : 'Chưa đặt STUDIO_API_TOKEN' }}</span>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <button type="button" @click="generateStudioApiToken()" class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">
-                🔑 Tạo / Đổi Studio API Token
-              </button>
-              <button type="button" @click="loadStudioSecurityStatus()" class="px-2.5 py-1.5 rounded-lg border cursor-pointer">
-                <i class="fa-solid fa-rotate"></i>
-              </button>
-            </div>
-            <div v-if="studioConn.generatedToken" class="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 font-mono text-[11px] break-all">
-              Token mới (chỉ hiện 1 lần, copy dán vào Vercel): <strong>{{ studioConn.generatedToken }}</strong>
-            </div>
-          </div>
-          <div class="p-3 rounded-xl border border-slate-200/80 space-y-1.5">
-            <div class="font-bold">2. Mở HTTPS Tunnel từ máy chạy <code>app_ui.py</code></div>
-            <div class="text-[11px] opacity-75">Chạy lệnh dưới đây trên máy chạy Studio để lấy URL HTTPS rồi dán vào nút <strong>Studio BE</strong> trên Vercel:</div>
-            <pre class="p-2 rounded-lg bg-slate-900 text-emerald-300 font-mono text-[11px] overflow-x-auto">cloudflared tunnel --url http://127.0.0.1:5000</pre>
           </div>
         </div>
       </div>
@@ -2673,14 +2469,46 @@ HTML_TEMPLATE = """
       <div class="datta-card p-5 space-y-3 text-xs">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
           <div>
-            <h2 class="text-sm font-bold"><i class="fa-solid fa-database text-emerald-500 mr-1.5"></i>Supabase Cloud Storage (Lưu Keys, Proxy, Settings, Crawler &amp; Jobs lên Cloud)</h2>
-            <p class="text-[11px] opacity-70 mt-0.5">Máy tính chỉ tập trung render video; toàn bộ cấu hình &amp; dữ liệu được đồng bộ qua HTTPS Supabase PostgREST.</p>
+            <h2 class="text-sm font-bold"><i class="fa-solid fa-database text-emerald-500 mr-1.5"></i>Supabase Cloud Storage &amp; Tài khoản (Không cần lưu Key ở <code>.env</code> local)</h2>
+            <p class="text-[11px] opacity-70 mt-0.5">Đăng nhập 1 tài khoản để tự động kéo toàn bộ Gemini Keys, Proxy, Cookies nền tảng, Settings, Cloudflare &amp; Market theo đúng acc.</p>
           </div>
           <div class="flex items-center gap-2">
             <span :class="['px-2.5 py-1 rounded-full text-[11px] font-bold', supabaseStatus.connected ? 'bg-emerald-500/15 text-emerald-600' : (supabaseStatus.configured ? 'bg-amber-500/15 text-amber-600' : 'bg-slate-500/15 text-slate-500')]">
               {{ supabaseStatus.connected ? '✅ Supabase Connected' : (supabaseStatus.configured ? '⚠️ Cần kiểm tra bảng' : 'Chưa kết nối Supabase') }}
             </span>
             <button type="button" @click="loadSupabaseStatus()" class="px-2.5 py-1 rounded border text-xs cursor-pointer"><i class="fa-solid fa-rotate"></i></button>
+          </div>
+        </div>
+
+        <!-- Đăng nhập Tài khoản AutoPub (1 lần lấy trọn bộ key của acc vào RAM) -->
+        <div class="p-3.5 rounded-xl bg-emerald-500/5 border border-emerald-500/30 space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-bold text-[11px] text-emerald-700">
+              👤 Đăng nhập Tài khoản (Tự lấy toàn bộ Key, Cookie, Drive, Cloudflare &amp; Workspace của acc — không cần <code>.env</code>)
+            </span>
+            <div v-if="supabaseStatus.account?.logged_in" class="flex items-center gap-2">
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-700">
+                ✅ {{ supabaseStatus.account.email || supabaseStatus.account.user_id }} ({{ supabaseStatus.workspace }})
+              </span>
+              <button type="button" @click="logoutAccountSession()" class="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold cursor-pointer">
+                Đăng xuất
+              </button>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-12 gap-2">
+            <input v-model="accountLoginForm.railway_url" type="text"
+              placeholder="Railway URL (https://xxx.up.railway.app)"
+              class="md:col-span-4 glass-input rounded-lg px-3 py-1.5 text-xs font-mono">
+            <input v-model="accountLoginForm.email" type="email"
+              placeholder="Email tài khoản AutoPub"
+              class="md:col-span-3 glass-input rounded-lg px-3 py-1.5 text-xs">
+            <input v-model="accountLoginForm.password" type="password"
+              placeholder="Mật khẩu tài khoản"
+              class="md:col-span-3 glass-input rounded-lg px-3 py-1.5 text-xs">
+            <button type="button" @click="loginAccountAndSyncAll()" :disabled="supabaseSyncing"
+              class="md:col-span-2 px-3 py-1.5 rounded-lg datta-btn-teal text-xs font-bold cursor-pointer disabled:opacity-50">
+              🔐 Đăng nhập &amp; Nạp Key
+            </button>
           </div>
         </div>
 
@@ -2787,6 +2615,87 @@ HTML_TEMPLATE = """
             <div class="font-bold">2. Mở HTTPS Tunnel từ máy chạy <code>app_ui.py</code></div>
             <div class="text-[11px] opacity-75">Chạy lệnh dưới đây trên máy chạy Studio để lấy URL HTTPS rồi dán vào nút <strong>Studio BE</strong> trên Vercel:</div>
             <pre class="p-2 rounded-lg bg-slate-900 text-emerald-300 font-mono text-[11px] overflow-x-auto">cloudflared tunnel --url http://127.0.0.1:5000</pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tài khoản Thành viên & Kết nối Cloudflare Workers -->
+      <div class="datta-card p-5 space-y-4 text-xs">
+        <div class="flex items-center justify-between border-b border-slate-200/70 pb-3">
+          <div>
+            <h2 class="text-sm font-bold"><i class="fa-solid fa-users-gear text-amber-500 mr-1.5"></i>Tài khoản Thành viên &amp; Cloudflare Workers</h2>
+            <p class="text-[11px] opacity-70 mt-0.5">Quản lý Credential Worker máy hiện tại và cấp/thu hồi Token thành viên (<code>APP_VIDEO_API_TOKEN</code>).</p>
+          </div>
+          <button type="button" @click="testMarketConnection()" :disabled="isTestingConnection"
+            class="px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer disabled:opacity-50">
+            <i :class="isTestingConnection ? 'fa-solid fa-spinner fa-spin text-cyan-500 mr-1' : 'fa-solid fa-plug-circle-check text-cyan-500 mr-1'"></i>{{ isTestingConnection ? 'Đang kiểm tra...' : 'Kiểm tra' }}
+          </button>
+        </div>
+
+        <div v-if="marketConnectionNotice" class="p-2.5 rounded-lg border text-xs flex items-center justify-between gap-2"
+          :class="marketConnectionNotice.ok ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700' : 'bg-amber-500/15 border-amber-500/40 text-amber-700'">
+          <span>{{ marketConnectionNotice.text }}</span>
+          <button type="button" @click="marketConnectionNotice = null" class="opacity-70 hover:opacity-100 cursor-pointer">&times;</button>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div class="p-3.5 rounded-xl border border-slate-200/80 space-y-2.5">
+            <div class="font-bold">Kết nối máy hiện tại (Windows Credential Manager)</div>
+            <div class="grid grid-cols-1 gap-2">
+              <input v-model.trim="cloudflareSetupWorkerUrl" type="url" placeholder="Worker URL (https://...workers.dev)"
+                class="w-full glass-input rounded-lg px-3 py-2 text-xs font-mono">
+              <input v-model="cloudflareSetupToken" type="password" placeholder="Dán Credential thành viên để lưu an toàn"
+                class="w-full glass-input rounded-lg px-3 py-2 text-xs font-mono">
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" @click="connectCloudflare()" :disabled="isSavingCloudflareCredential || !cloudflareSetupToken || !cloudflareSetupWorkerUrl"
+                class="px-3.5 py-1.5 rounded-lg datta-btn-teal text-xs cursor-pointer disabled:opacity-50">
+                {{ isSavingCloudflareCredential ? 'Đang kiểm tra...' : 'Kiểm tra & Lưu Credential' }}
+              </button>
+              <button v-if="marketStatus.cloudflare?.managed_credential_configured" type="button" @click="disconnectCloudflare()"
+                class="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs cursor-pointer">Xóa credential máy này</button>
+            </div>
+          </div>
+
+          <div class="p-3.5 rounded-xl border border-amber-500/30 space-y-3">
+            <div class="flex items-center justify-between">
+              <div class="font-bold text-amber-600">Quản trị Cấp / Thu hồi Credential Thành viên</div>
+              <button type="button" @click="loadCloudflareMemberCredentials(true)" :disabled="isLoadingCloudflareCredentials"
+                class="px-2.5 py-1 rounded border text-[11px] cursor-pointer disabled:opacity-50">
+                <i v-if="isLoadingCloudflareCredentials" class="fa-solid fa-spinner fa-spin mr-1"></i>{{ isLoadingCloudflareCredentials ? 'Đang tải...' : 'Làm mới' }}
+              </button>
+            </div>
+            <div v-if="cloudflareCredentialAdminError" class="p-2 rounded bg-rose-500/15 border border-rose-500/30 text-[11px] text-rose-600">
+              {{ cloudflareCredentialAdminError }}
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <input v-model="cloudflareAdminTokenInput" :type="showCloudflareAdminToken ? 'text' : 'password'"
+                placeholder="Legacy Admin Token (APP_VIDEO_API_TOKEN)" class="flex-1 min-w-44 glass-input rounded-lg px-3 py-1.5 text-xs font-mono">
+              <button type="button" @click="saveCloudflareAdminCredential()" :disabled="isSavingCloudflareAdminCredential || !cloudflareAdminTokenInput"
+                class="px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-50">Lưu Admin Token</button>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <input v-model.trim="cloudflareMemberId" placeholder="ID thành viên (email/user)" class="glass-input rounded-lg px-2.5 py-1.5 text-xs">
+              <input v-model.trim="cloudflareMemberLabel" placeholder="Tên / ghi chú" class="glass-input rounded-lg px-2.5 py-1.5 text-xs">
+              <button type="button" @click="createCloudflareMemberCredential()" :disabled="isCreatingCloudflareCredential || !cloudflareMemberId"
+                class="px-3 py-1.5 rounded-lg datta-btn-purple text-xs cursor-pointer disabled:opacity-50">+ Cấp Credential</button>
+            </div>
+            <div v-if="createdCloudflareCredential" class="p-2.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 space-y-1">
+              <div class="font-bold text-emerald-700">Token mới (chỉ hiện 1 lần):</div>
+              <div class="font-mono break-all select-all">{{ createdCloudflareCredential.token }}</div>
+            </div>
+            <div class="space-y-1.5 max-h-52 overflow-y-auto">
+              <div v-if="!(cloudflareMemberCredentials || []).length" class="opacity-60 text-center py-3">Chưa có danh sách thành viên hoặc chưa nạp Admin Token.</div>
+              <div v-for="m in (cloudflareMemberCredentials || [])" :key="m.id || m.member_id"
+                class="p-2 rounded-lg border border-slate-200/80 flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="font-bold truncate">{{ m.member_id }} <span v-if="m.label" class="opacity-70 font-normal">({{ m.label }})</span></div>
+                  <div class="text-[10px] opacity-70">{{ (m.scopes || []).join(', ') }}</div>
+                </div>
+                <button type="button" @click="revokeCloudflareMemberCredential(m.id || m.member_id)"
+                  class="px-2 py-1 rounded bg-rose-600 text-white text-[11px] shrink-0 cursor-pointer">Thu hồi</button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -4933,118 +4842,16 @@ HTML_TEMPLATE = """
             </div>
           </div>
 
-          <!-- Nhóm 8: Quản Lý Nhiều GEMINI_API_KEY (DB Xoay Vòng + Fallback .env) -->
-          <div class="space-y-3 pt-2 border-t border-slate-800/80">
-            <div class="flex items-center justify-between">
-              <h3 class="text-xs font-bold uppercase tracking-wider text-amber-400 flex items-center gap-2">
-                <i class="fa-solid fa-key"></i> 8. Quản Lý Gemini API Keys (Cloud DB + Xoay Vòng Tự Động)
-              </h3>
-              <span class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-950/60 text-emerald-300 border border-emerald-700/40">
-                Ưu tiên DB • Tự động fallback .env
-              </span>
+          <!-- Nhóm 8: Gemini API Keys & Proxy tập trung ở API Keys, Proxy & Workers -->
+          <div class="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+            <div class="text-xs text-slate-300">
+              <i class="fa-solid fa-key text-amber-400 mr-1.5"></i>
+              <strong>Gemini API Keys &amp; Proxy</strong> đang được quản lý tập trung tại mục <strong>API Keys, Proxy &amp; Workers</strong> ({{ (geminiKeys || []).length }} keys • {{ (proxiesList || []).length }} proxies).
             </div>
-
-            <div class="flex flex-col sm:flex-row gap-2">
-              <input v-model="newGeminiLabel" type="text" placeholder="Nhãn (VD: Key phụ 1)"
-                class="sm:w-44 glass-input rounded-xl px-3 py-2 text-xs text-slate-200">
-              <input v-model="newGeminiKey" type="password" placeholder="Dán GEMINI_API_KEY (AIzaSy...)"
-                class="flex-1 glass-input rounded-xl px-3 py-2 text-xs text-slate-200 font-mono">
-              <button type="button" @click="addGeminiKey"
-                class="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold cursor-pointer shrink-0">
-                <i class="fa-solid fa-plus mr-1"></i> Thêm Key vào DB
-              </button>
-            </div>
-
-            <div v-if="geminiKeys.length === 0" class="text-[11px] text-slate-400 bg-slate-900/50 rounded-xl p-3 border border-slate-800">
-              Chưa có key nào trong Cloud DB (Supabase) — nếu có <code class="text-amber-300">GEMINI_API_KEY</code> trong file <code class="text-amber-300">.env</code> hệ thống sẽ tự dùng dự phòng.
-            </div>
-
-            <div v-else class="space-y-1.5">
-              <div v-for="k in geminiKeys" :key="k.id"
-                class="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-slate-900/60 border border-slate-800 text-xs">
-                <div class="flex items-center gap-2.5 min-w-0">
-                  <span class="w-2 h-2 rounded-full shrink-0" :class="k.is_active ? 'bg-emerald-400' : 'bg-slate-600'"></span>
-                  <span class="font-semibold text-slate-200 truncate">{{ k.label }}</span>
-                  <code class="text-[11px] text-slate-400 font-mono">{{ k.masked_key }}</code>
-                  <span v-if="k.error_count > 0" class="text-[10px] px-1.5 py-0.5 rounded bg-rose-950/60 text-rose-300 border border-rose-700/40">
-                    {{ k.error_count }} lỗi
-                  </span>
-                </div>
-                <div class="flex items-center gap-2 shrink-0">
-                  <button type="button" @click="toggleGeminiKey(k)"
-                    class="px-2.5 py-1 rounded-lg text-[11px] font-medium border cursor-pointer"
-                    :class="k.is_active ? 'border-emerald-700/50 text-emerald-300 bg-emerald-950/40' : 'border-slate-700 text-slate-400 bg-slate-800'">
-                    {{ k.is_active ? 'Đang bật' : 'Đang tắt' }}
-                  </button>
-                  <button type="button" @click="deleteGeminiKey(k.id)"
-                    class="px-2 py-1 rounded-lg text-[11px] text-rose-400 hover:bg-rose-950/40 cursor-pointer">
-                    <i class="fa-solid fa-trash"></i>
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Nhóm 9: Quản Lý Proxy Chống Quét & Xoay Vòng IP -->
-          <div class="space-y-3 pt-2 border-t border-slate-800/80">
-            <div class="flex items-center justify-between flex-wrap gap-2">
-              <h3 class="text-xs font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-2">
-                <i class="fa-solid fa-shield-halved"></i> 9. Quản Lý Proxy Chống Quét &amp; Xoay Vòng IP
-              </h3>
-              <span class="text-[10px] px-2 py-0.5 rounded-full bg-cyan-950/60 text-cyan-300 border border-cyan-700/40">
-                Áp dụng cho Tìm Ảnh/Video • Bing • Threads • Edge-TTS
-              </span>
-            </div>
-
-            <div class="flex flex-col sm:flex-row gap-2">
-              <input v-model="newProxyLabel" type="text" placeholder="Nhãn (VD: Proxy US 1)"
-                class="sm:w-44 glass-input rounded-xl px-3 py-2 text-xs text-slate-200">
-              <textarea v-model="newProxyInput" rows="1" placeholder="ip:port, ip:port:user:pass hoặc http://user:pass@ip:port (nhiều proxy cách nhau bằng xuống dòng)"
-                class="flex-1 glass-input rounded-xl px-3 py-2 text-xs text-slate-200 font-mono"></textarea>
-              <button type="button" @click="testProxyInput" :disabled="isTestingProxy"
-                class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-cyan-700/50 text-xs font-semibold cursor-pointer shrink-0 disabled:opacity-60">
-                <i class="fa-solid fa-plug-circle-check mr-1"></i> {{ isTestingProxy ? 'Đang thử...' : 'Test Proxy' }}
-              </button>
-              <button type="button" @click="addProxy"
-                class="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold cursor-pointer shrink-0">
-                <i class="fa-solid fa-plus mr-1"></i> Thêm Proxy
-              </button>
-            </div>
-
-            <div v-if="proxyTestResult" class="text-[11px] rounded-xl px-3 py-2 border"
-              :class="proxyTestResult.success ? 'bg-emerald-950/40 border-emerald-700/40 text-emerald-300' : 'bg-rose-950/40 border-rose-700/40 text-rose-300'">
-              <span v-if="proxyTestResult.success">✅ Kết nối thành công — IP đầu ra: <code class="font-mono font-bold">{{ proxyTestResult.ip }}</code> ({{ proxyTestResult.latency_ms }}ms)</span>
-              <span v-else>❌ Proxy lỗi: {{ proxyTestResult.error }}</span>
-            </div>
-
-            <div v-if="proxiesList.length === 0" class="text-[11px] text-slate-400 bg-slate-900/50 rounded-xl p-3 border border-slate-800">
-              Chưa có proxy trong DB — hệ thống chạy trực tiếp hoặc đọc từ <code class="text-cyan-300">PROXY_URL</code> / <code class="text-cyan-300">PROXY_LIST</code> trong <code class="text-cyan-300">.env</code>.
-            </div>
-
-            <div v-else class="space-y-1.5">
-              <div v-for="px in proxiesList" :key="px.id"
-                class="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-slate-900/60 border border-slate-800 text-xs">
-                <div class="flex items-center gap-2.5 min-w-0">
-                  <span class="w-2 h-2 rounded-full shrink-0" :class="px.is_active ? 'bg-emerald-400' : 'bg-slate-600'"></span>
-                  <span class="font-semibold text-slate-200 truncate">{{ px.label }}</span>
-                  <code class="text-[11px] text-slate-400 font-mono truncate">{{ px.masked_proxy }}</code>
-                  <span v-if="px.error_count > 0" class="text-[10px] px-1.5 py-0.5 rounded bg-rose-950/60 text-rose-300 border border-rose-700/40">
-                    {{ px.error_count }} lỗi
-                  </span>
-                </div>
-                <div class="flex items-center gap-2 shrink-0">
-                  <button type="button" @click="toggleProxy(px)"
-                    class="px-2.5 py-1 rounded-lg text-[11px] font-medium border cursor-pointer"
-                    :class="px.is_active ? 'border-emerald-700/50 text-emerald-300 bg-emerald-950/40' : 'border-slate-700 text-slate-400 bg-slate-800'">
-                    {{ px.is_active ? 'Đang bật' : 'Đang tắt' }}
-                  </button>
-                  <button type="button" @click="deleteProxy(px.id)"
-                    class="px-2 py-1 rounded-lg text-[11px] text-rose-400 hover:bg-rose-950/40 cursor-pointer">
-                    <i class="fa-solid fa-trash"></i>
-                  </button>
-                </div>
-              </div>
-            </div>
+            <button type="button" @click="currentTab = 'system'; loadAccountsView(); loadSupabaseStatus(); loadStudioSecurityStatus();"
+              class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold cursor-pointer">
+              Mở API Keys, Proxy &amp; Workers &rarr;
+            </button>
           </div>
 
         </div>
@@ -7040,43 +6847,6 @@ HTML_TEMPLATE = """
         </div>
       </div>
 
-      <!-- Kết nối Vercel Full UI <-> Studio Backend (CORS & Token) -->
-      <div class="datta-card p-5 space-y-3 text-xs">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
-          <div>
-            <h2 class="text-sm font-bold"><i class="fa-solid fa-plug text-emerald-500 mr-1.5"></i>Kết nối Vercel Full UI ↔ Studio Backend (CORS &amp; Token)</h2>
-            <p class="text-[11px] opacity-70 mt-0.5">Luồng 3 chạy trên Railway; Luồng 1 &amp; 2 (Threads, Reup, FFmpeg) gọi về Studio Backend qua HTTPS Tunnel hoặc Local.</p>
-          </div>
-          <button type="button" @click="studioConn.modalOpen = true" class="px-3 py-1.5 rounded-lg datta-btn-teal text-xs cursor-pointer">
-            <i class="fa-solid fa-sliders mr-1"></i>Cấu hình kết nối
-          </button>
-        </div>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div class="p-3 rounded-xl border border-slate-200/80 space-y-2">
-            <div class="font-bold">1. Bảo mật Studio API Token (trên máy chạy <code>app_ui.py</code>)</div>
-            <div class="text-[11px] opacity-75">
-              Trạng thái: <span class="font-semibold" :class="studioConn.hasServerToken ? 'text-emerald-600' : 'text-amber-600'">{{ studioConn.hasServerToken ? ('Đã bật (' + studioConn.serverTokenMasked + ')') : 'Chưa đặt STUDIO_API_TOKEN' }}</span>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <button type="button" @click="generateStudioApiToken()" class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">
-                🔑 Tạo / Đổi Studio API Token
-              </button>
-              <button type="button" @click="loadStudioSecurityStatus()" class="px-2.5 py-1.5 rounded-lg border cursor-pointer">
-                <i class="fa-solid fa-rotate"></i>
-              </button>
-            </div>
-            <div v-if="studioConn.generatedToken" class="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 font-mono text-[11px] break-all">
-              Token mới (chỉ hiện 1 lần, copy dán vào Vercel): <strong>{{ studioConn.generatedToken }}</strong>
-            </div>
-          </div>
-          <div class="p-3 rounded-xl border border-slate-200/80 space-y-1.5">
-            <div class="font-bold">2. Mở HTTPS Tunnel từ máy chạy <code>app_ui.py</code></div>
-            <div class="text-[11px] opacity-75">Chạy lệnh dưới đây trên máy chạy Studio để lấy URL HTTPS rồi dán vào nút <strong>Studio BE</strong> trên Vercel:</div>
-            <pre class="p-2 rounded-lg bg-slate-900 text-emerald-300 font-mono text-[11px] overflow-x-auto">cloudflared tunnel --url http://127.0.0.1:5000</pre>
-          </div>
-        </div>
-      </div>
-
       <!-- Trung Tâm Đồng Bộ Google Drive (All-in-One) -->
       <div class="datta-card p-5 space-y-3 text-xs">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
@@ -7860,9 +7630,10 @@ HTML_TEMPLATE = """
           newProxyLabel: '',
           isTestingProxy: false,
           proxyTestResult: null,
-          supabaseStatus: { configured: false, connected: false, source: 'none', railway_url: '', has_bootstrap_password: false, url: '', masked_key: '', workspace: 'default', counts: {}, error: '' },
+          supabaseStatus: { configured: false, connected: false, source: 'none', railway_url: '', has_bootstrap_password: false, account: { logged_in: false }, url: '', masked_key: '', workspace: 'default', counts: {}, error: '' },
           supabaseForm: { url: '', key: '', workspace: 'default' },
           railwayBootstrapForm: { railway_url: '', password: '', remember: true },
+          accountLoginForm: { railway_url: 'https://appvideo-production-6d1ac14a.up.railway.app', email: '', password: '' },
           supabaseSyncing: false,
           supabaseSyncResult: null,
           isCancellingPipeline: false,
@@ -8202,6 +7973,7 @@ HTML_TEMPLATE = """
       mounted() {
         this.applyBodyTheme();
         this.initAutopubFromUrl();
+        this.autoUnlockSupabaseFromStoredJwt();
         this.checkStudioBackendHealth();
         if (!this.isStudioStandalone || (this.studioConn && this.studioConn.apiUrl)) {
           this.loadStudioBootstrapAll();
@@ -9013,7 +8785,106 @@ HTML_TEMPLATE = """
             if (data && data.railway_url && !this.railwayBootstrapForm.railway_url) {
               this.railwayBootstrapForm.railway_url = data.railway_url;
             }
+            if (data && data.railway_url) {
+              this.accountLoginForm.railway_url = data.railway_url;
+            }
           } catch(e) {}
+        },
+        async refreshAllAccountStateFromCloud() {
+          await Promise.allSettled([
+            this.loadSupabaseStatus(),
+            this.loadGeminiKeys(),
+            this.loadProxies(),
+            this.loadReupSettings(),
+            this.loadReupCookieStatus(true),
+            this.loadStudioSecurityStatus(),
+            this.loadMarketDashboard(),
+            this.loadDriveSyncOverview(),
+            this.loadAccountsView(),
+          ]);
+        },
+        async syncSupabaseSessionFromAutopub(jwtToken, userObj = null, railwayUrl = '') {
+          if (!jwtToken) return;
+          try {
+            const url = (railwayUrl || this.accountLoginForm?.railway_url || '').trim();
+            const res = await fetch('/api/supabase/login-account', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                railway_url: url,
+                jwt_token: jwtToken,
+                user: userObj || null,
+                migrate_default: true
+              })
+            });
+            const data = await res.json();
+            if (res.ok && data.success) {
+              this.supabaseStatus = data.status || this.supabaseStatus;
+              if (this.supabaseStatus.url) this.supabaseForm.url = this.supabaseStatus.url;
+              if (this.supabaseStatus.workspace) this.supabaseForm.workspace = this.supabaseStatus.workspace;
+              await this.refreshAllAccountStateFromCloud();
+            }
+          } catch(e) {}
+        },
+        async autoUnlockSupabaseFromStoredJwt() {
+          try {
+            const tok = typeof localStorage !== 'undefined' ? (localStorage.getItem('autopub_token') || '') : '';
+            if (!tok) return;
+            const rawUser = typeof localStorage !== 'undefined' ? localStorage.getItem('autopub_user') : null;
+            let userObj = null;
+            try { userObj = rawUser ? JSON.parse(rawUser) : null; } catch(e) {}
+            const savedApiUrl = typeof localStorage !== 'undefined' ? (localStorage.getItem('autopub_api_url') || '') : '';
+            await this.syncSupabaseSessionFromAutopub(tok, userObj, savedApiUrl);
+          } catch(e) {}
+        },
+        async loginAccountAndSyncAll() {
+          this.supabaseSyncing = true;
+          try {
+            const rUrl = (this.accountLoginForm.railway_url || '').trim();
+            const res = await fetch('/api/supabase/login-account', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                railway_url: rUrl,
+                email: (this.accountLoginForm.email || '').trim(),
+                password: this.accountLoginForm.password || '',
+                migrate_default: true
+              })
+            });
+            const data = await res.json();
+            if (res.ok && data.success) {
+              this.accountLoginForm.password = '';
+              this.supabaseStatus = data.status || this.supabaseStatus;
+              if (data.accessToken && typeof localStorage !== 'undefined') {
+                localStorage.setItem('autopub_token', data.accessToken);
+                if (data.user) localStorage.setItem('autopub_user', JSON.stringify(data.user));
+                if (rUrl) localStorage.setItem('autopub_api_url', rUrl.replace(/[/]+$/, '') + '/api');
+                if (this.autopub) {
+                  this.autopub.token = data.accessToken;
+                  this.autopub.user = data.user || { email: this.accountLoginForm.email };
+                }
+              }
+              await this.refreshAllAccountStateFromCloud();
+              const migNote = data.migration && data.migration.migrated ? ' (đã copy dữ liệu mặc định sang acc mới)' : '';
+              this.notify('✅ Đã đăng nhập & nạp toàn bộ key của tài khoản!' + migNote, 'success');
+            } else {
+              this.notify(data.error || 'Đăng nhập thất bại', 'error');
+            }
+          } catch(e) {
+            this.notify('Lỗi kết nối đăng nhập: ' + e, 'error');
+          } finally {
+            this.supabaseSyncing = false;
+          }
+        },
+        async logoutAccountSession() {
+          try {
+            await fetch('/api/supabase/logout-account', { method: 'POST' });
+          } catch(e) {}
+          if (typeof this.switchAutopubDemoMode === 'function') {
+            this.switchAutopubDemoMode();
+          }
+          await this.loadSupabaseStatus();
+          this.notify('Đã đăng xuất & xóa key khỏi RAM.', 'info');
         },
         async unlockSupabaseFromRailway() {
           this.supabaseSyncing = true;
@@ -11724,7 +11595,16 @@ def api_studio_security():
     new_token = str(body.get("token") or "").strip()
     if body.get("generate") or not new_token:
         new_token = "st_" + secrets.token_urlsafe(24)
-    _write_studio_env_var("STUDIO_API_TOKEN", new_token)
+    saved_to_vault = False
+    if os.path.abspath(ENV_PATH) == os.path.abspath(_DEFAULT_ENV_PATH):
+        try:
+            sb_mod = load_mod("supabase_store", "supabase_store.py")
+            if sb_mod.is_configured():
+                saved_to_vault = bool(sb_mod.set_vault_item("studio_api_token", new_token))
+        except Exception:
+            saved_to_vault = False
+    if not saved_to_vault:
+        _write_studio_env_var("STUDIO_API_TOKEN", new_token)
     if body.get("cors_origins"):
         _write_studio_env_var("STUDIO_CORS_ORIGINS", str(body["cors_origins"]).strip())
     masked = (new_token[:4] + "****" + new_token[-4:]) if len(new_token) >= 10 else "****"
@@ -11889,6 +11769,31 @@ def api_supabase_config():
         return jsonify({"success": False, "error": str(exc)}), 400
 
 
+def _rehydrate_studio_account_runtime(railway_url: str = "") -> None:
+    if railway_url:
+        try:
+            import autopub_proxy
+            autopub_proxy.set_runtime_api_base(railway_url)
+        except Exception:
+            pass
+    for rt_getter in (get_creator_reup_runtime, get_market_runtime):
+        try:
+            rt = rt_getter()
+            store = rt.get("store")
+            if store and hasattr(store, "rehydrate_from_supabase"):
+                store.rehydrate_from_supabase()
+            client = rt.get("client")
+            if client and hasattr(client, "reload_config"):
+                client.reload_config()
+        except Exception:
+            pass
+    try:
+        reup_mod = load_mod("reup_pipeline", "reup_pipeline.py")
+        reup_mod._hydrate_cookies_from_supabase()
+    except Exception:
+        pass
+
+
 @app.route("/api/supabase/unlock", methods=["POST"])
 def api_supabase_unlock():
     sb_mod = load_mod("supabase_store", "supabase_store.py")
@@ -11900,10 +11805,53 @@ def api_supabase_unlock():
             remember_in_env=bool(data.get("remember", False)),
             strip_local_supabase_keys=bool(data.get("strip_local_keys", True)),
         )
+        _rehydrate_studio_account_runtime(str(data.get("railway_url") or ""))
         st = sb_mod.check_connection()
         return jsonify({"success": True, "status": st})
     except (ValueError, RuntimeError) as exc:
         return jsonify({"success": False, "error": str(exc)}), 400
+
+
+@app.route("/api/supabase/login-account", methods=["POST"])
+def api_supabase_login_account():
+    sb_mod = load_mod("supabase_store", "supabase_store.py")
+    data = request.get_json(silent=True) or {}
+    railway_url = str(data.get("railway_url") or "").strip()
+    jwt_token = str(data.get("jwt_token") or "").strip()
+    migrate_default = bool(data.get("migrate_default", True))
+    try:
+        if jwt_token:
+            res = sb_mod.unlock_from_railway_jwt(
+                railway_url=railway_url,
+                jwt_token=jwt_token,
+                user_info=data.get("user") if isinstance(data.get("user"), dict) else None,
+                migrate_default=migrate_default,
+            )
+        else:
+            res = sb_mod.login_with_railway_account(
+                railway_url=railway_url,
+                email=str(data.get("email") or ""),
+                password=str(data.get("password") or ""),
+                migrate_default=migrate_default,
+            )
+        _rehydrate_studio_account_runtime(railway_url)
+        st = sb_mod.check_connection()
+        return jsonify({
+            "success": True,
+            "status": st,
+            "migration": res.get("migration") or {},
+            **({"accessToken": res["accessToken"]} if res.get("accessToken") else {}),
+            **({"user": res["auth_user"]} if res.get("auth_user") else {}),
+        })
+    except (ValueError, RuntimeError) as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+
+
+@app.route("/api/supabase/logout-account", methods=["POST"])
+def api_supabase_logout_account():
+    sb_mod = load_mod("supabase_store", "supabase_store.py")
+    sb_mod.logout_account_session()
+    return jsonify({"success": True, "status": sb_mod.check_connection()})
 
 
 @app.route("/api/supabase/sync", methods=["POST"])
@@ -13215,13 +13163,18 @@ def api_market_admin_credential():
         return jsonify({"success": False, "error": "Credential administration is limited to the local App_Video UI."}), 403
     if request.method == "GET":
         return jsonify({"success": True, "credential": legacy_admin_credential_status(ENV_PATH)})
-    if not windows_credentials.is_available():
-        return jsonify({"success": False, "error": "Windows Credential Manager chỉ khả dụng trên Windows."}), 501
     if request.method == "DELETE":
         try:
-            windows_credentials.delete_legacy_admin_credentials()
-        except Exception as exc:
-            return jsonify({"success": False, "error": f"Không xóa được admin credential ({type(exc).__name__})."}), 503
+            sb_mod = load_mod("supabase_store", "supabase_store.py")
+            if sb_mod.is_configured():
+                sb_mod.delete_vault_item("app_video_api_token")
+        except Exception:
+            pass
+        if windows_credentials.is_available():
+            try:
+                windows_credentials.delete_legacy_admin_credentials()
+            except Exception as exc:
+                return jsonify({"success": False, "error": f"Không xóa được admin credential ({type(exc).__name__})."}), 503
         return jsonify({"success": True, "credential": legacy_admin_credential_status(ENV_PATH)})
 
     token = str((request.get_json(silent=True) or {}).get("api_token") or "").strip()
@@ -13236,10 +13189,20 @@ def api_market_admin_credential():
         return _member_admin_error_response(exc)
     finally:
         candidate.close()
+    saved_to_vault = False
     try:
-        windows_credentials.save_legacy_admin_credentials(worker_url, token)
-    except Exception as exc:
-        return jsonify({"success": False, "error": f"Không lưu được admin credential ({type(exc).__name__})."}), 503
+        sb_mod = load_mod("supabase_store", "supabase_store.py")
+        if sb_mod.is_configured():
+            saved_to_vault = bool(sb_mod.set_vault_item("app_video_api_token", token))
+    except Exception:
+        saved_to_vault = False
+    if not saved_to_vault:
+        if not windows_credentials.is_available():
+            return jsonify({"success": False, "error": "Windows Credential Manager chỉ khả dụng trên Windows."}), 501
+        try:
+            windows_credentials.save_legacy_admin_credentials(worker_url, token)
+        except Exception as exc:
+            return jsonify({"success": False, "error": f"Không lưu được admin credential ({type(exc).__name__})."}), 503
     return jsonify({"success": True, "credential": legacy_admin_credential_status(ENV_PATH)})
 
 

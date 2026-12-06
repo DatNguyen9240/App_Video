@@ -471,6 +471,103 @@ class TestSupabaseRouting(_EnvIsolationMixin, unittest.TestCase):
                 self.assertFalse((self.tmp_dir / "data" / "market_intelligence" / "market_intel.db").exists())
                 ms2.close()
 
+    def test_account_login_migrates_default_and_syncs_vault_and_cookies(self):
+        # Clear process SUPABASE_* so login RAM session governs get_supabase_config()
+        for k in ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_WORKSPACE"):
+            os.environ.pop(k, None)
+
+        # Seed existing 'default' workspace data + snapshot in FakeSupabaseClient
+        self.fake.upsert("studio_gemini_keys", [{"workspace": "default", "label": "DefaultKey", "api_key": "AIzaDef123", "is_active": True}], on_conflict="workspace,api_key")
+        self.fake.upsert("studio_settings", [{"workspace": "default", "key": "PLATFORM", "value": "youtube"}], on_conflict="workspace,key")
+        self.fake.upload_object("studio-snapshots", "default/market_intel.db.gz", b"gz-fake-bytes")
+
+        class FakeHttpResp:
+            def __init__(self, status_code, payload):
+                self.status_code = status_code
+                self._payload = payload
+                self.text = json.dumps(payload)
+
+            def json(self):
+                return self._payload
+
+        class FakeAuthSession:
+            def post(self, url, json=None, headers=None, timeout=None):
+                assert url.endswith("/api/auth/login")
+                return FakeHttpResp(200, {
+                    "accessToken": "jwt.demo.token",
+                    "user": {"id": "u42", "email": "dat@example.com", "name": "Dat"},
+                })
+
+            def get(self, url, headers=None, timeout=None):
+                assert url.endswith("/api/settings/supabase-session")
+                assert headers.get("Authorization") == "Bearer jwt.demo.token"
+                return FakeHttpResp(200, {
+                    "success": True,
+                    "url": "https://mock.supabase.co",
+                    "service_key": "sb_secret_mock_key_123456",
+                    "workspace": "user_u42",
+                    "user_id": "u42",
+                })
+
+        fake_auth_sess = FakeAuthSession()
+        with patch.object(supabase_store, "_get_session", return_value=fake_auth_sess), patch.object(
+            supabase_store, "SupabaseRestClient", return_value=self.fake
+        ), patch.object(supabase_store, "_read_env_file", return_value={}):
+            # Redirect get_client to self.fake once RAM config is set
+            with patch.object(supabase_store, "get_client", side_effect=lambda: self.fake if supabase_store.is_configured() else None):
+                res = supabase_store.login_with_railway_account(
+                    "https://my-app.up.railway.app",
+                    "dat@example.com",
+                    "secretpw",
+                    migrate_default=True,
+                )
+                self.assertTrue(res["configured"])
+                self.assertEqual(res["workspace"], "user_u42")
+                self.assertTrue(res["migration"]["migrated"])
+                self.assertEqual(res["migration"]["counts"].get("studio_gemini_keys"), 1)
+                self.assertEqual(res["migration"]["counts"].get("snapshot_market_intel"), 1)
+                self.assertIsNotNone(self.fake.download_object("studio-snapshots", "user_u42/market_intel.db.gz"))
+
+                # Vault: studio_api_token, drive_sync_config, cloudflare keys
+                supabase_store.set_vault_item("studio_api_token", "st_cloud_tok_999")
+                self.assertEqual(supabase_store.get_runtime_studio_api_token(), "st_cloud_tok_999")
+
+                import drive_sync_orchestrator
+                orig_cfg_path = drive_sync_orchestrator.CONFIG_PATH
+                try:
+                    # CONFIG_PATH equals _DEFAULT_CONFIG_PATH -> routes to Supabase vault without touching local JSON!
+                    saved_drive = drive_sync_orchestrator.save_drive_sync_config({"meme_folder_id": "folder_cloud_1"})
+                    self.assertEqual(saved_drive["meme_folder_id"], "folder_cloud_1")
+                    self.assertEqual(drive_sync_orchestrator.load_drive_sync_config()["meme_folder_id"], "folder_cloud_1")
+                finally:
+                    drive_sync_orchestrator.CONFIG_PATH = orig_cfg_path
+
+                # Cookies sync to studio_platform_cookies & hydrate to temp path
+                import reup_pipeline
+                tmp_cookie_path = str(self.tmp_dir / "reup_cookies.txt")
+                with patch.object(reup_pipeline, "REUP_MANUAL_COOKIES_PATH", tmp_cookie_path):
+                    reup_pipeline.save_manual_cookies(
+                        "ttwid=abc123; sessionid=xyz999",
+                        target_url="https://www.douyin.com/",
+                        platform_source="douyin",
+                    )
+                    cookie_rows = supabase_store.list_platform_cookies()
+                    self.assertEqual(len(cookie_rows), 1)
+                    self.assertEqual(cookie_rows[0]["platform"], "douyin")
+                    # Remove local cookie files and confirm hydration restores status from Supabase
+                    os.remove(tmp_cookie_path)
+                    plat_tmp = reup_pipeline._platform_cookie_path("douyin")
+                    if os.path.exists(plat_tmp):
+                        os.remove(plat_tmp)
+                    st = reup_pipeline.get_manual_cookies_status()
+                    self.assertTrue(st["has_cookies"])
+                    self.assertIn("douyin", st["platforms"])
+
+                # Logout clears RAM session & vault cache cleanly
+                supabase_store.logout_account_session()
+                self.assertFalse(supabase_store.get_runtime_account_info()["logged_in"])
+                self.assertEqual(supabase_store.get_runtime_studio_api_token(), "")
+
 
 class TestSupabaseFlaskApi(_EnvIsolationMixin, unittest.TestCase):
     def setUp(self):
@@ -539,7 +636,9 @@ class TestSupabaseFlaskApi(_EnvIsolationMixin, unittest.TestCase):
             self.assertEqual(r_pull.status_code, 200)
             self.assertEqual(r_pull.get_json()["pulled"]["gemini_keys"], 2)
 
-        with patch.object(self.sb_mod, "unlock_from_railway", return_value={"configured": True}) as m_unlock, patch.object(
+        with patch.object(self.sb_mod, "_read_env_file", return_value={}), patch.object(
+            self.sb_mod, "unlock_from_railway", return_value={"configured": True}
+        ) as m_unlock, patch.object(
             self.sb_mod, "check_connection", return_value=fake_status
         ):
             r_unlock = self.client.post(
@@ -554,6 +653,26 @@ class TestSupabaseFlaskApi(_EnvIsolationMixin, unittest.TestCase):
                 remember_in_env=True,
                 strip_local_supabase_keys=True,
             )
+
+        with patch.object(
+            self.sb_mod,
+            "login_with_railway_account",
+            return_value={"configured": True, "accessToken": "jwt123", "auth_user": {"id": "u1", "email": "a@b.com"}, "migration": {"migrated": True}},
+        ) as m_login, patch.object(self.sb_mod, "check_connection", return_value=fake_status), patch.object(
+            self.sb_mod, "logout_account_session"
+        ) as m_logout:
+            r_login = self.client.post(
+                "/api/supabase/login-account",
+                json={"railway_url": "https://demo.up.railway.app", "email": "a@b.com", "password": "pw"},
+            )
+            self.assertEqual(r_login.status_code, 200)
+            self.assertTrue(r_login.get_json()["success"])
+            self.assertEqual(r_login.get_json()["accessToken"], "jwt123")
+            m_login.assert_called_once()
+
+            r_logout = self.client.post("/api/supabase/logout-account")
+            self.assertEqual(r_logout.status_code, 200)
+            m_logout.assert_called_once()
 
         # Invalid URL returns 400
         with patch.object(self.sb_mod, "ENV_PATH", self.tmp_env):

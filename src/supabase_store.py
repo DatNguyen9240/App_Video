@@ -27,11 +27,15 @@ BASE_DIR = SRC_DIR.parent
 ENV_PATH = BASE_DIR / ".env"
 SCHEMA_SQL_PATH = BASE_DIR / "supabase" / "studio_schema.sql"
 SNAPSHOT_BUCKET = "studio-snapshots"
+DEFAULT_RAILWAY_ORIGIN = "https://appvideo-production-6d1ac14a.up.railway.app"
 
 _ENV_LOCK = threading.Lock()
 _HTTP_LOCAL = threading.local()
 _RUNTIME_LOCK = threading.Lock()
 _RUNTIME_CONFIG: Optional[Dict[str, str]] = None
+_RUNTIME_ACCOUNT: Dict[str, str] = {}
+_RUNTIME_VAULT_CACHE: Dict[str, str] = {}
+_RUNTIME_VAULT_WS: str = ""
 _RUNTIME_LAST_FAIL_TS: float = 0.0
 _RUNTIME_LAST_ERROR: str = ""
 _BUCKET_READY: set = set()
@@ -52,6 +56,8 @@ STUDIO_TABLES = (
     "studio_creator_reup_jobs",
     "studio_market_items",
     "studio_market_reports",
+    "studio_platform_cookies",
+    "studio_account_vault",
 )
 
 
@@ -116,25 +122,62 @@ def _write_env_updates(updates: Dict[str, str], *, remove_keys: tuple = ()) -> N
             os.environ[k] = v
 
 
-def set_runtime_supabase_config(url: str, service_key: str, workspace: str = "default") -> Dict[str, str]:
+def set_runtime_supabase_config(
+    url: str,
+    service_key: str,
+    workspace: str = "default",
+    *,
+    account_info: Optional[Dict[str, str]] = None,
+) -> Dict[str, str]:
     """Store Supabase credentials in process RAM only (never written to local `.env`)."""
-    global _RUNTIME_CONFIG, _RUNTIME_LAST_FAIL_TS, _RUNTIME_LAST_ERROR
+    global _RUNTIME_CONFIG, _RUNTIME_ACCOUNT, _RUNTIME_VAULT_CACHE, _RUNTIME_VAULT_WS
+    global _RUNTIME_LAST_FAIL_TS, _RUNTIME_LAST_ERROR
     clean_url = _normalize_supabase_url(url)
     clean_key = (service_key or "").strip()
     clean_ws = (workspace or "").strip() or "default"
     with _RUNTIME_LOCK:
         _RUNTIME_CONFIG = {"url": clean_url, "key": clean_key, "workspace": clean_ws}
+        if account_info is not None:
+            _RUNTIME_ACCOUNT = {
+                "user_id": str(account_info.get("user_id") or ""),
+                "email": str(account_info.get("email") or ""),
+                "name": str(account_info.get("name") or ""),
+                "jwt": str(account_info.get("jwt") or ""),
+                "railway_url": str(account_info.get("railway_url") or ""),
+            }
+        if _RUNTIME_VAULT_WS != clean_ws:
+            _RUNTIME_VAULT_CACHE = {}
+            _RUNTIME_VAULT_WS = clean_ws
         _RUNTIME_LAST_FAIL_TS = 0.0
         _RUNTIME_LAST_ERROR = ""
+        # Ensure RAM session overrides any stale process env from previous local `.env` saves
+        for k in ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_WORKSPACE"):
+            os.environ.pop(k, None)
         return dict(_RUNTIME_CONFIG)
 
 
 def clear_runtime_supabase_config() -> None:
-    global _RUNTIME_CONFIG, _RUNTIME_LAST_FAIL_TS, _RUNTIME_LAST_ERROR
+    global _RUNTIME_CONFIG, _RUNTIME_ACCOUNT, _RUNTIME_VAULT_CACHE, _RUNTIME_VAULT_WS
+    global _RUNTIME_LAST_FAIL_TS, _RUNTIME_LAST_ERROR
     with _RUNTIME_LOCK:
         _RUNTIME_CONFIG = None
+        _RUNTIME_ACCOUNT = {}
+        _RUNTIME_VAULT_CACHE = {}
+        _RUNTIME_VAULT_WS = ""
         _RUNTIME_LAST_FAIL_TS = 0.0
         _RUNTIME_LAST_ERROR = ""
+
+
+def get_runtime_account_info() -> Dict[str, Any]:
+    with _RUNTIME_LOCK:
+        acc = dict(_RUNTIME_ACCOUNT)
+    return {
+        "logged_in": bool(acc.get("user_id") and acc.get("jwt")),
+        "user_id": acc.get("user_id", ""),
+        "email": acc.get("email", ""),
+        "name": acc.get("name", ""),
+        "railway_url": acc.get("railway_url", ""),
+    }
 
 
 def _get_bootstrap_env() -> Dict[str, str]:
@@ -144,7 +187,7 @@ def _get_bootstrap_env() -> Dict[str, str]:
         or file_env.get("RAILWAY_BOOTSTRAP_URL")
         or os.environ.get("AUTOPUB_API_URL")
         or file_env.get("AUTOPUB_API_URL")
-        or ""
+        or DEFAULT_RAILWAY_ORIGIN
     )
     password = (
         os.environ.get("STUDIO_BOOTSTRAP_PASSWORD")
@@ -152,6 +195,353 @@ def _get_bootstrap_env() -> Dict[str, str]:
         or ""
     ).strip()
     return {"railway_url": railway_url, "password": password}
+
+
+def _load_vault_cache_locked() -> Dict[str, str]:
+    global _RUNTIME_VAULT_CACHE, _RUNTIME_VAULT_WS
+    ws = get_workspace()
+    client = get_client()
+    if client is None:
+        return {}
+    try:
+        rows = client.select("studio_account_vault", {"workspace": f"eq.{ws}", "select": "key_name,value_text"})
+        data = {str(r["key_name"]): str(r.get("value_text") or "") for r in rows if r.get("key_name")}
+        with _RUNTIME_LOCK:
+            _RUNTIME_VAULT_CACHE = data
+            _RUNTIME_VAULT_WS = ws
+        return dict(data)
+    except Exception:
+        return {}
+
+
+def get_all_vault_items() -> Dict[str, str]:
+    ws = get_workspace()
+    with _RUNTIME_LOCK:
+        if _RUNTIME_VAULT_WS == ws and _RUNTIME_VAULT_CACHE:
+            return dict(_RUNTIME_VAULT_CACHE)
+    return _load_vault_cache_locked()
+
+
+def get_vault_item(key_name: str, default: str = "") -> str:
+    clean_name = (key_name or "").strip()
+    if not clean_name or not is_configured():
+        return default
+    ws = get_workspace()
+    with _RUNTIME_LOCK:
+        if _RUNTIME_VAULT_WS == ws and clean_name in _RUNTIME_VAULT_CACHE:
+            return _RUNTIME_VAULT_CACHE[clean_name]
+    data = _load_vault_cache_locked()
+    return data.get(clean_name, default)
+
+
+def set_vault_item(key_name: str, value_text: str) -> bool:
+    global _RUNTIME_VAULT_WS
+    clean_name = (key_name or "").strip()
+    if not clean_name:
+        return False
+    client = get_client()
+    if client is None:
+        return False
+    ws = get_workspace()
+    client.upsert(
+        "studio_account_vault",
+        [{"workspace": ws, "key_name": clean_name, "value_text": str(value_text or "")}],
+        on_conflict="workspace,key_name",
+        returning="minimal",
+    )
+    with _RUNTIME_LOCK:
+        if _RUNTIME_VAULT_WS != ws:
+            _RUNTIME_VAULT_CACHE.clear()
+            _RUNTIME_VAULT_WS = ws
+        _RUNTIME_VAULT_CACHE[clean_name] = str(value_text or "")
+    return True
+
+
+def delete_vault_item(key_name: str) -> bool:
+    clean_name = (key_name or "").strip()
+    if not clean_name:
+        return False
+    client = get_client()
+    if client is None:
+        return False
+    ws = get_workspace()
+    client.delete("studio_account_vault", {"workspace": f"eq.{ws}", "key_name": f"eq.{clean_name}"})
+    with _RUNTIME_LOCK:
+        if _RUNTIME_VAULT_WS == ws:
+            _RUNTIME_VAULT_CACHE.pop(clean_name, None)
+    return True
+
+
+def get_runtime_studio_api_token() -> str:
+    if os.environ.get("APP_VIDEO_DISABLE_SUPABASE", "").strip() == "1":
+        return ""
+    if not is_configured():
+        return ""
+    return (get_vault_item("studio_api_token", "") or "").strip()
+
+
+def list_platform_cookies() -> List[Dict[str, Any]]:
+    client = get_client()
+    if client is None:
+        return []
+    ws = get_workspace()
+    try:
+        return client.select("studio_platform_cookies", {"workspace": f"eq.{ws}", "order": "platform.asc"})
+    except Exception:
+        return []
+
+
+def save_platform_cookie(
+    platform: str,
+    netscape_text: str,
+    cookie_count: int = 0,
+    domains: Optional[List[str]] = None,
+) -> bool:
+    clean_plat = (platform or "").strip().lower()
+    if not clean_plat:
+        return False
+    client = get_client()
+    if client is None:
+        return False
+    ws = get_workspace()
+    client.upsert(
+        "studio_platform_cookies",
+        [{
+            "workspace": ws,
+            "platform": clean_plat,
+            "netscape_text": str(netscape_text or ""),
+            "cookie_count": int(cookie_count or 0),
+            "domains_json": list(domains or []),
+        }],
+        on_conflict="workspace,platform",
+        returning="minimal",
+    )
+    return True
+
+
+def delete_platform_cookies(platform: Optional[str] = None) -> bool:
+    client = get_client()
+    if client is None:
+        return False
+    ws = get_workspace()
+    filters = {"workspace": f"eq.{ws}"}
+    if platform:
+        filters["platform"] = f"eq.{platform.strip().lower()}"
+    client.delete("studio_platform_cookies", filters)
+    return True
+
+
+def migrate_workspace_if_empty(source_ws: str = "default", target_ws: Optional[str] = None) -> Dict[str, Any]:
+    """Copy existing Studio tables & storage snapshots from `source_ws` into `target_ws` when `target_ws` is empty."""
+    client = get_client()
+    if client is None:
+        return {"migrated": False, "reason": "unconfigured", "counts": {}}
+    dst = (target_ws or get_workspace()).strip() or "default"
+    src = (source_ws or "default").strip() or "default"
+    if dst == src:
+        return {"migrated": False, "reason": "same_workspace", "counts": {}}
+
+    check_tables = (
+        ("studio_gemini_keys", "id"),
+        ("studio_proxies", "id"),
+        ("studio_settings", "id"),
+        ("studio_reup_settings", "workspace"),
+        ("studio_platform_cookies", "platform"),
+        ("studio_account_vault", "key_name"),
+    )
+    for tbl, col in check_tables:
+        try:
+            if client.count(tbl, {"workspace": f"eq.{dst}", "select": col}) > 0:
+                return {"migrated": False, "reason": "target_not_empty", "counts": {}}
+        except Exception:
+            pass
+    for snap in ("market_intel", "creator_reup"):
+        try:
+            if client.download_object(SNAPSHOT_BUCKET, f"{dst}/{snap}.db.gz"):
+                return {"migrated": False, "reason": "target_snapshot_exists", "counts": {}}
+        except Exception:
+            pass
+
+    migrated_counts: Dict[str, int] = {}
+    table_specs = (
+        ("studio_gemini_keys", "workspace,api_key", True),
+        ("studio_proxies", "workspace,proxy_url", True),
+        ("studio_settings", "workspace,key", True),
+        ("studio_reup_settings", "workspace", False),
+        ("studio_reup_jobs", "job_id", False),
+        ("studio_platform_cookies", "workspace,platform", False),
+        ("studio_account_vault", "workspace,key_name", False),
+    )
+    for tbl, conflict, strip_id in table_specs:
+        try:
+            rows = client.select(tbl, {"workspace": f"eq.{src}"})
+            if not rows:
+                continue
+            payload = []
+            for r in rows:
+                item = dict(r)
+                if strip_id:
+                    item.pop("id", None)
+                item.pop("created_at", None)
+                item.pop("updated_at", None)
+                item["workspace"] = dst
+                if tbl == "studio_reup_jobs" and item.get("job_id"):
+                    item["job_id"] = f"{dst}_{item['job_id']}"
+                payload.append(item)
+            for batch in _chunks(payload, 100):
+                client.upsert(tbl, batch, on_conflict=conflict, returning="minimal")
+            migrated_counts[tbl] = len(payload)
+        except Exception:
+            pass
+
+    for snap in ("creator_reup", "market_intel"):
+        try:
+            gz = client.download_object(SNAPSHOT_BUCKET, f"{src}/{snap}.db.gz")
+            if gz:
+                client.upload_object(SNAPSHOT_BUCKET, f"{dst}/{snap}.db.gz", gz, content_type="application/gzip")
+                migrated_counts[f"snapshot_{snap}"] = 1
+        except Exception:
+            pass
+
+    return {"migrated": bool(migrated_counts), "source": src, "target": dst, "counts": migrated_counts}
+
+
+def unlock_from_railway_jwt(
+    railway_url: str,
+    jwt_token: str,
+    *,
+    user_info: Optional[Dict[str, Any]] = None,
+    migrate_default: bool = True,
+) -> Dict[str, Any]:
+    """Unlock Supabase credentials and per-account workspace (`user_<id>`) in RAM via Railway JWT."""
+    global _RUNTIME_LAST_FAIL_TS, _RUNTIME_LAST_ERROR
+    origin = _normalize_railway_origin(railway_url or _get_bootstrap_env()["railway_url"])
+    token = (jwt_token or "").strip()
+    if token.lower().startswith("bearer "):
+        token = token[7:].strip()
+    if not origin or not origin.startswith(("http://", "https://")):
+        raise ValueError("URL Railway không hợp lệ.")
+    if not token:
+        raise ValueError("Thiếu JWT đăng nhập tài khoản.")
+
+    endpoint = f"{origin}/api/settings/supabase-session"
+    try:
+        resp = _get_session().get(
+            endpoint,
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+            timeout=10.0,
+        )
+    except Exception as exc:
+        with _RUNTIME_LOCK:
+            _RUNTIME_LAST_FAIL_TS = time.time()
+            _RUNTIME_LAST_ERROR = f"Không kết nối được tới Railway: {exc}"
+        raise RuntimeError(_RUNTIME_LAST_ERROR) from exc
+
+    if resp.status_code >= 400:
+        msg = resp.text[:240]
+        try:
+            ej = resp.json()
+            msg = str(ej.get("message") or ej.get("error") or msg)
+        except Exception:
+            pass
+        raise ValueError(f"Railway ({resp.status_code}): {msg}")
+
+    data = resp.json() if resp.text.strip() else {}
+    sb_url = _normalize_supabase_url(str(data.get("url") or ""))
+    sb_key = str(data.get("service_key") or data.get("key") or "").strip()
+    uid = str(data.get("user_id") or (user_info or {}).get("id") or "").strip()
+    sb_ws = str(data.get("workspace") or (f"user_{uid}" if uid else "default")).strip() or "default"
+    if not sb_url or not sb_key:
+        raise RuntimeError("Railway chưa cấu hình SUPABASE_URL hoặc SUPABASE_SERVICE_ROLE_KEY.")
+
+    set_runtime_supabase_config(
+        sb_url,
+        sb_key,
+        sb_ws,
+        account_info={
+            "user_id": uid,
+            "email": str((user_info or {}).get("email") or ""),
+            "name": str((user_info or {}).get("name") or ""),
+            "jwt": token,
+            "railway_url": origin,
+        },
+    )
+    mig_res = {"migrated": False, "counts": {}}
+    if migrate_default and sb_ws != "default":
+        try:
+            mig_res = migrate_workspace_if_empty("default", sb_ws)
+        except Exception:
+            pass
+    _load_vault_cache_locked()
+
+    return {
+        "configured": True,
+        "source": "railway_ram",
+        "url": sb_url,
+        "masked_key": mask_secret(sb_key),
+        "workspace": sb_ws,
+        "user": get_runtime_account_info(),
+        "migration": mig_res,
+    }
+
+
+def login_with_railway_account(
+    railway_url: str,
+    email: str,
+    password: str,
+    *,
+    migrate_default: bool = True,
+) -> Dict[str, Any]:
+    """Authenticate email/password against Railway and immediately unlock that account's Supabase workspace in RAM."""
+    origin = _normalize_railway_origin(railway_url or _get_bootstrap_env()["railway_url"])
+    clean_email = (email or "").strip()
+    clean_pw = (password or "")
+    if not origin or not origin.startswith(("http://", "https://")):
+        raise ValueError("URL Railway không hợp lệ.")
+    if not clean_email or not clean_pw:
+        raise ValueError("Vui lòng nhập đầy đủ Email và Mật khẩu tài khoản.")
+
+    try:
+        resp = _get_session().post(
+            f"{origin}/api/auth/login",
+            json={"email": clean_email, "password": clean_pw},
+            headers={"Content-Type": "application/json"},
+            timeout=10.0,
+        )
+    except Exception as exc:
+        raise RuntimeError(f"Không kết nối được tới Railway: {exc}") from exc
+
+    if resp.status_code >= 400:
+        msg = resp.text[:240]
+        try:
+            ej = resp.json()
+            msg = str(ej.get("message") or ej.get("error") or msg)
+        except Exception:
+            pass
+        raise ValueError(f"Đăng nhập thất bại ({resp.status_code}): {msg}")
+
+    login_data = resp.json() if resp.text.strip() else {}
+    jwt_token = str(login_data.get("accessToken") or login_data.get("access_token") or "").strip()
+    user_info = login_data.get("user") if isinstance(login_data.get("user"), dict) else {"email": clean_email}
+    if not jwt_token:
+        raise RuntimeError("Railway không trả về accessToken khi đăng nhập.")
+
+    unlocked = unlock_from_railway_jwt(
+        origin,
+        jwt_token,
+        user_info=user_info,
+        migrate_default=migrate_default,
+    )
+    return {
+        **unlocked,
+        "accessToken": jwt_token,
+        "auth_user": user_info,
+    }
+
+
+def logout_account_session() -> None:
+    flush_all_snapshots(force=False)
+    clear_runtime_supabase_config()
 
 
 def unlock_from_railway(
@@ -234,14 +624,27 @@ def get_supabase_config() -> Dict[str, str]:
     if os.environ.get("APP_VIDEO_DISABLE_SUPABASE", "").strip() == "1":
         return {"url": "", "key": "", "workspace": "default"}
 
-    file_env = _read_env_file()
-    url = _normalize_supabase_url(os.environ.get("SUPABASE_URL") or file_env.get("SUPABASE_URL") or "")
-    key = (
+    env_url = _normalize_supabase_url(os.environ.get("SUPABASE_URL") or "")
+    env_key = (
         os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
-        or file_env.get("SUPABASE_SERVICE_ROLE_KEY")
         or os.environ.get("SUPABASE_KEY")
-        or file_env.get("SUPABASE_KEY")
         or os.environ.get("SUPABASE_ANON_KEY")
+        or ""
+    ).strip()
+    env_ws = (os.environ.get("SUPABASE_WORKSPACE") or "default").strip() or "default"
+    if env_url and env_key:
+        return {"url": env_url, "key": env_key, "workspace": env_ws}
+
+    with _RUNTIME_LOCK:
+        if _RUNTIME_CONFIG and _RUNTIME_CONFIG.get("url") and _RUNTIME_CONFIG.get("key"):
+            return dict(_RUNTIME_CONFIG)
+        too_soon = (time.time() - _RUNTIME_LAST_FAIL_TS) < 15.0
+
+    file_env = _read_env_file()
+    url = _normalize_supabase_url(file_env.get("SUPABASE_URL") or "")
+    key = (
+        file_env.get("SUPABASE_SERVICE_ROLE_KEY")
+        or file_env.get("SUPABASE_KEY")
         or file_env.get("SUPABASE_ANON_KEY")
         or ""
     ).strip()
@@ -252,11 +655,6 @@ def get_supabase_config() -> Dict[str, str]:
     ).strip() or "default"
     if url and key:
         return {"url": url, "key": key, "workspace": workspace}
-
-    with _RUNTIME_LOCK:
-        if _RUNTIME_CONFIG and _RUNTIME_CONFIG.get("url") and _RUNTIME_CONFIG.get("key"):
-            return dict(_RUNTIME_CONFIG)
-        too_soon = (time.time() - _RUNTIME_LAST_FAIL_TS) < 15.0
 
     boot = _get_bootstrap_env()
     if boot["railway_url"] and boot["password"] and not too_soon:
@@ -644,6 +1042,7 @@ def check_connection() -> Dict[str, Any]:
         "source": "railway_ram" if is_ram else ("env" if (cfg["url"] and cfg["key"]) else "none"),
         "railway_url": boot["railway_url"],
         "has_bootstrap_password": bool(boot["password"]),
+        "account": get_runtime_account_info(),
         "url": cfg["url"],
         "masked_key": mask_secret(cfg["key"]),
         "workspace": cfg["workspace"],
@@ -661,6 +1060,8 @@ def check_connection() -> Dict[str, Any]:
         "studio_reup_jobs": "job_id",
         "studio_creator_reup_jobs": "job_id",
         "studio_market_reports": "report_id",
+        "studio_platform_cookies": "platform",
+        "studio_account_vault": "key_name",
     }
     for tbl in STUDIO_TABLES:
         try:

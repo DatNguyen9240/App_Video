@@ -116,6 +116,33 @@ class CreatorReupStore:
             self._mem_conn.row_factory = sqlite3.Row
             self._mem_conn.execute("PRAGMA foreign_keys=ON;")
 
+    def rehydrate_from_supabase(self) -> None:
+        """Switch to / refresh in-memory SQLite snapshot from the currently active Supabase workspace."""
+        with self._lock:
+            if not _should_use_supabase_memory(None):
+                return
+            if self._mem_conn is not None:
+                try:
+                    self._mem_conn.close()
+                except Exception:
+                    pass
+            self._in_memory = True
+            self.db_path = ":memory:"
+            self._mem_conn = sqlite3.connect(
+                ":memory:",
+                timeout=30.0,
+                isolation_level="",
+                check_same_thread=False,
+            )
+            self._mem_conn.row_factory = sqlite3.Row
+            self._hydrate_memory_from_supabase()
+            try:
+                import supabase_store
+                supabase_store.register_snapshot_serializer("creator_reup", self._serialize_snapshot)
+            except Exception:
+                pass
+            self._init_schema()
+
     @contextmanager
     def _connect(self, *, manual_tx: bool = False) -> Iterator[sqlite3.Connection]:
         if self._in_memory and self._mem_conn is not None:

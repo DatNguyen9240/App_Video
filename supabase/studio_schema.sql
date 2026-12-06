@@ -153,3 +153,21 @@ CREATE TABLE IF NOT EXISTS public.studio_market_reports (
   payload JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TEXT NOT NULL DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS public.studio_platform_cookies (
+  workspace TEXT NOT NULL DEFAULT 'default',
+  platform TEXT NOT NULL,
+  netscape_text TEXT NOT NULL DEFAULT '',
+  cookie_count INTEGER NOT NULL DEFAULT 0,
+  domains_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (workspace, platform)
+);
+
+CREATE TABLE IF NOT EXISTS public.studio_account_vault (
+  workspace TEXT NOT NULL DEFAULT 'default',
+  key_name TEXT NOT NULL,
+  value_text TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (workspace, key_name)
+);

@@ -465,6 +465,9 @@
             this.autopub.user = res.user || { email: f.email };
             this.autopub.authModalOpen = false;
             await this.apSaveLocalDrivePrefs();
+            if (typeof this.syncSupabaseSessionFromAutopub === 'function') {
+              await this.syncSupabaseSessionFromAutopub(res.accessToken, res.user || { email: f.email });
+            }
             this.notify('Đăng nhập AutoPub Workspace thành công!', 'success');
             await this.loadAutopubAll();
             await this.apSyncDriveWorkspaceConfig(true);
@@ -481,6 +484,9 @@
         localStorage.removeItem('autopub_user');
         this.autopub.token = '';
         this.autopub.user = null;
+        if (typeof fetch !== 'undefined' && !this.isStudioStandalone) {
+          fetch('/api/supabase/logout-account', { method: 'POST' }).catch(() => {});
+        }
         if (this.autopub.standalone) {
           this.autopub.accounts = [];
           this.autopub.contents = [];

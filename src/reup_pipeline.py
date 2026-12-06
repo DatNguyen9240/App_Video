@@ -407,8 +407,41 @@ def _cookie_file_has_domain(path: str, target_domain: str) -> bool:
     return False
 
 
+def _hydrate_cookies_from_supabase() -> bool:
+    """Pull platform cookies from Supabase `studio_platform_cookies` into runtime cookie paths."""
+    try:
+        import supabase_store
+        if not supabase_store.is_configured():
+            return False
+        rows = supabase_store.list_platform_cookies()
+    except Exception:
+        return False
+    if not rows:
+        return False
+
+    header = "# Netscape HTTP Cookie File\n# Hydrated from Supabase Cloud Vault\n"
+    combined_lines: List[str] = []
+    with _cookie_write_lock:
+        for row in rows:
+            plat = str(row.get("platform") or "").strip().lower()
+            text = str(row.get("netscape_text") or "")
+            if not plat or not text.strip():
+                continue
+            _atomic_write_text(_platform_cookie_path(plat), text)
+            for ln in text.splitlines():
+                s = ln.strip()
+                if s and not s.startswith("#"):
+                    combined_lines.append(s)
+        if combined_lines:
+            _atomic_write_text(REUP_MANUAL_COOKIES_PATH, header + "\n".join(combined_lines) + "\n")
+            return True
+    return False
+
+
 def get_manual_cookies_status(cookies_path: Optional[str] = None) -> Dict:
     """Return non-sensitive metadata for saved manual/root cookie files."""
+    if cookies_path is None:
+        _hydrate_cookies_from_supabase()
     target_path = cookies_path or REUP_MANUAL_COOKIES_PATH
     manual_info = _inspect_netscape_cookie_file(target_path)
     platform_status: Dict[str, Dict] = {}
@@ -551,8 +584,16 @@ def save_manual_cookies(
                 p = _domain_to_platform(parts[0]) if parts else None
                 per_plat_lines.setdefault(p or fallback_plat, []).append(s)
             for plat_key, lines in per_plat_lines.items():
+                plat_body = header + "\n".join(lines) + "\n"
                 p_path = _platform_cookie_path(plat_key)
-                _atomic_write_text(p_path, header + "\n".join(lines) + "\n")
+                _atomic_write_text(p_path, plat_body)
+                try:
+                    import supabase_store
+                    if supabase_store.is_configured():
+                        doms = sorted({ln.split("\t")[0].strip().lstrip(".").lower() for ln in lines if "\t" in ln})
+                        supabase_store.save_platform_cookie(plat_key, plat_body, cookie_count=len(lines), domains=doms)
+                except Exception:
+                    pass
 
     st = get_manual_cookies_status(cookies_path=target_path)
     return {**st, "format": meta["format"]}
@@ -568,6 +609,13 @@ def clear_manual_cookies(cookies_path: Optional[str] = None) -> Dict:
                     os.remove(p)
                 except OSError:
                     pass
+    if cookies_path is None:
+        try:
+            import supabase_store
+            if supabase_store.is_configured():
+                supabase_store.delete_platform_cookies()
+        except Exception:
+            pass
     return get_manual_cookies_status(cookies_path=target_path)
 
 
@@ -612,6 +660,8 @@ def _build_ytdlp_auth_and_net_args(
     target_domain = _infer_cookie_domain(url, platform_source)
     target_plat = _domain_to_platform(target_domain) or "douyin"
     plat_cookie_path = _platform_cookie_path(target_plat)
+    if not os.path.exists(REUP_MANUAL_COOKIES_PATH) and not os.path.exists(plat_cookie_path):
+        _hydrate_cookies_from_supabase()
     root_cookies = os.path.join(BASE_DIR, "cookies.txt")
 
     if custom_cookies and custom_cookies.strip():

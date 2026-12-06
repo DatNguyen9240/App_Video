@@ -47,8 +47,21 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+_DEFAULT_CONFIG_PATH = CONFIG_PATH
+
+
+def _use_supabase_vault() -> bool:
+    if CONFIG_PATH != _DEFAULT_CONFIG_PATH:
+        return False
+    try:
+        import supabase_store
+        return supabase_store.is_configured()
+    except Exception:
+        return False
+
+
 def load_drive_sync_config() -> Dict[str, Any]:
-    """Load Drive sync folder configuration, falling back to safe defaults."""
+    """Load Drive sync folder configuration, preferring Supabase account vault when configured."""
     cfg: Dict[str, Any] = {
         "meme_folder_id": DEFAULT_MEME_FOLDER_ID,
         "bg_folder_id": DEFAULT_BG_FOLDER_ID,
@@ -57,27 +70,36 @@ def load_drive_sync_config() -> Dict[str, Any]:
         "last_sync_at": None,
         "last_sync_summary": None,
     }
-    if CONFIG_PATH.is_file():
+    raw = None
+    if _use_supabase_vault():
+        try:
+            import supabase_store
+            raw_text = supabase_store.get_vault_item("drive_sync_config", "")
+            if raw_text:
+                raw = json.loads(raw_text)
+        except Exception:
+            raw = None
+    if raw is None and CONFIG_PATH.is_file():
         try:
             raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                if str(raw.get("meme_folder_id") or "").strip():
-                    cfg["meme_folder_id"] = str(raw["meme_folder_id"]).strip()
-                if str(raw.get("bg_folder_id") or "").strip():
-                    cfg["bg_folder_id"] = str(raw["bg_folder_id"]).strip()
-                if "auto_sync_on_auth" in raw:
-                    cfg["auto_sync_on_auth"] = bool(raw["auto_sync_on_auth"])
-                if raw.get("prewarm_media_count") is not None:
-                    cfg["prewarm_media_count"] = max(0, int(raw["prewarm_media_count"]))
-                cfg["last_sync_at"] = raw.get("last_sync_at")
-                cfg["last_sync_summary"] = raw.get("last_sync_summary")
         except Exception:
-            pass
+            raw = None
+    if isinstance(raw, dict):
+        if str(raw.get("meme_folder_id") or "").strip():
+            cfg["meme_folder_id"] = str(raw["meme_folder_id"]).strip()
+        if str(raw.get("bg_folder_id") or "").strip():
+            cfg["bg_folder_id"] = str(raw["bg_folder_id"]).strip()
+        if "auto_sync_on_auth" in raw:
+            cfg["auto_sync_on_auth"] = bool(raw["auto_sync_on_auth"])
+        if raw.get("prewarm_media_count") is not None:
+            cfg["prewarm_media_count"] = max(0, int(raw["prewarm_media_count"]))
+        cfg["last_sync_at"] = raw.get("last_sync_at")
+        cfg["last_sync_summary"] = raw.get("last_sync_summary")
     return cfg
 
 
 def save_drive_sync_config(updates: Dict[str, Any]) -> Dict[str, Any]:
-    """Persist Drive sync configuration updates atomically."""
+    """Persist Drive sync configuration updates to Supabase vault (or local JSON fallback)."""
     cfg = load_drive_sync_config()
     if "meme_folder_id" in updates:
         val = str(updates.get("meme_folder_id") or "").strip()
@@ -93,6 +115,14 @@ def save_drive_sync_config(updates: Dict[str, Any]) -> Dict[str, Any]:
         cfg["last_sync_at"] = updates["last_sync_at"]
     if "last_sync_summary" in updates:
         cfg["last_sync_summary"] = updates["last_sync_summary"]
+
+    if _use_supabase_vault():
+        try:
+            import supabase_store
+            supabase_store.set_vault_item("drive_sync_config", json.dumps(cfg, ensure_ascii=False))
+            return cfg
+        except Exception:
+            pass
 
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     tmp = CONFIG_PATH.with_suffix(".tmp.json")

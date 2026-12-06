@@ -83,4 +83,23 @@ describe('SettingsController (Supabase Bootstrap)', () => {
     expect(resHeader.success).toBe(true);
     expect(resHeader.service_key).toBe('sb_secret_demo_999');
   });
+
+  it('rejects missing or default user in getSupabaseSession and returns user_<id> workspace for authenticated JWT user', () => {
+    process.env.SUPABASE_URL = 'https://demo.supabase.co/';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb_secret_demo_999';
+
+    expect(() => controller.getSupabaseSession('')).toThrow(UnauthorizedException);
+    expect(() => controller.getSupabaseSession('demo-user-id-00000000-0000-0000')).toThrow(
+      UnauthorizedException,
+    );
+
+    const res = controller.getSupabaseSession('user-abc-123');
+    expect(res).toEqual({
+      success: true,
+      url: 'https://demo.supabase.co',
+      service_key: 'sb_secret_demo_999',
+      workspace: 'user_user-abc-123',
+      user_id: 'user-abc-123',
+    });
+  });
 });

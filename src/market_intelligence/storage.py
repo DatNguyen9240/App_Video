@@ -204,6 +204,33 @@ class MarketIntelligenceStore:
             raw_conn.row_factory = sqlite3.Row
             raw_conn.execute("PRAGMA foreign_keys=ON;")
 
+    def rehydrate_from_supabase(self) -> None:
+        """Switch to / refresh in-memory SQLite snapshot from the currently active Supabase workspace."""
+        with self._lock:
+            if not _should_use_supabase_memory(None):
+                return
+            if self._conn is not None:
+                try:
+                    self._conn.close()
+                except Exception:
+                    pass
+            self._in_memory = True
+            self.db_path = ":memory:"
+            raw_conn = sqlite3.connect(":memory:", check_same_thread=False, timeout=30.0)
+            raw_conn.row_factory = sqlite3.Row
+            self._hydrate_memory_conn(raw_conn)
+            self._raw_conn = raw_conn
+            self._conn = _ObservableSqliteConn(raw_conn, self._lock, self._schedule_cloud_upload)
+            try:
+                import supabase_store
+                supabase_store.register_snapshot_serializer("market_intel", self._serialize_snapshot)
+            except Exception:
+                pass
+            self._conn.execute("PRAGMA foreign_keys=ON;")
+            self._init_schema()
+            self._cleanup_orphaned_running_syncs()
+            self._conn.mark_clean()
+
     def close(self):
         if self._in_memory:
             try:
