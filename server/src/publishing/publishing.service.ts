@@ -3,7 +3,9 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
+import { GoogleDriveService } from '../storage/google-drive.service';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service';
@@ -26,6 +28,7 @@ export class PublishingService {
     private readonly prisma: PrismaService,
     private readonly adapterRegistry: PlatformAdapterRegistry,
     @InjectQueue(QUEUE_NAMES.PUBLISHING) private readonly publishingQueue: Queue,
+    @Optional() private readonly googleDriveService?: GoogleDriveService,
   ) {}
 
   /**
@@ -428,5 +431,36 @@ export class PublishingService {
       where: { id: contentId },
       data: { status: newStatus },
     });
+
+    if (
+      allPublished &&
+      this.googleDriveService &&
+      process.env.AUTO_DELETE_DRIVE_AFTER_PUBLISH !== '0'
+    ) {
+      await this.cleanupDriveMediaAfterPublish(contentId);
+    }
+  }
+
+  private async cleanupDriveMediaAfterPublish(contentId: string) {
+    try {
+      const mediaModel = (this.prisma as any)?.media;
+      if (!mediaModel || typeof mediaModel.findMany !== 'function') return;
+      const items = await mediaModel.findMany({ where: { contentId } });
+      if (!Array.isArray(items) || items.length === 0) return;
+
+      for (const m of items) {
+        const key = String(m?.storageKey || '');
+        if (!key.startsWith('gdrive:')) continue;
+        const parts = key.split(':');
+        if (parts.length < 3) continue;
+        const ownerUserId = parts[1];
+        const fileId = parts.slice(2).join(':');
+        if (!fileId) continue;
+        await this.googleDriveService!.deleteFile(fileId, ownerUserId || m?.userId || undefined);
+        this.logger.log(`Auto-trashed published Drive MP4 ${fileId} for content ${contentId}`);
+      }
+    } catch (err: any) {
+      this.logger.warn(`Drive cleanup skipped for ${contentId}: ${err?.message || err}`);
+    }
   }
 }

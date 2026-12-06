@@ -34,6 +34,7 @@ class Comment:
     pause_after_ms: int = 220              # Khoảng lặng sau khi đọc xong câu
     camera_motion: str = "none"            # none, punch_in, shake
     platform: str = "threads"              # threads, facebook, instagram
+    media: list[dict] = field(default_factory=list)  # Ảnh thật đính kèm bình luận (threads_unified v2)
 
 
 @dataclass

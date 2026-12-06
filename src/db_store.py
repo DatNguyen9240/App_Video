@@ -26,6 +26,7 @@ STUDIO_SETTING_DEFAULTS = {
     "TTS_RATE": "+0%",
     "BGM_CHOICE": "gentle_piano_satie.mp3",
     "BGM_VOLUME": "25",
+    "video_lifecycle_registry": "{}",
 }
 
 

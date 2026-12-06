@@ -242,6 +242,39 @@ def _build_threads_split_meme_timeline(post, timing: dict, card_w: int = 950, ca
         meme_y = cmt_y + min(cmt_h, 760)
         emo = str(cmt.get("emotion") or "funny")
         src_cmt = post.comments[idx - 1] if idx - 1 < len(getattr(post, "comments", []) or []) else None
+        raw_cmt_media = getattr(src_cmt, "media", None) or cmt.get("media") or []
+        if raw_cmt_media:
+            resolved_cmt_photos: list[str] = []
+            try:
+                from market_intelligence import market_media_cache
+                for cm_item in raw_cmt_media:
+                    if isinstance(cm_item, dict) and (cm_item.get("selected") is False or str(cm_item.get("type") or "photo").lower() == "video"):
+                        continue
+                    local_cm_img = market_media_cache.ensure_media_image_local(cm_item)
+                    if local_cm_img and os.path.exists(local_cm_img):
+                        resolved_cmt_photos.append(local_cm_img)
+            except Exception:
+                resolved_cmt_photos = []
+            if resolved_cmt_photos:
+                cm_dur = max(0.4, cmt_speech_end - speech_start)
+                cm_slice = cm_dur / len(resolved_cmt_photos)
+                for cm_i, cm_path in enumerate(resolved_cmt_photos):
+                    cm_s = speech_start + cm_i * cm_slice
+                    cm_e = cmt_speech_end if cm_i == len(resolved_cmt_photos) - 1 else (speech_start + (cm_i + 1) * cm_slice)
+                    timeline.append({
+                        "image": cm_path,
+                        "start": round(cm_s, 3),
+                        "end": round(cm_e, 3),
+                        "x": "(W-w)/2",
+                        "y": str(meme_y),
+                        "width": card_w,
+                        "max_height": max(360, 1840 - int(meme_y)),
+                        "is_video": False,
+                        "is_gif": False,
+                        "type": "comment_real_media",
+                        "transition": "slide_up" if cm_i == 0 else "none",
+                        "enable_slide": (cm_i == 0),
+                    })
         explicit_meme = str(getattr(src_cmt, "meme_file", "") or cmt.get("meme_file") or "")
         cmt_meme_dur = _add_post_speech_meme(
             cmt_speech_end,

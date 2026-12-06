@@ -302,6 +302,25 @@ def upload_studio_video_to_drive(
             pass
 
     save_published_registry(registry_path, registry)
+    try:
+        import video_lifecycle_store
+
+        sync_db = registry_path.parent == final_dir.parent and not bool(os.environ.get("PYTEST_CURRENT_TEST"))
+        video_lifecycle_store.upsert_lifecycle_record(
+            {
+                "file_name": safe_name,
+                "status": "ready_on_drive",
+                "drive_file_id": file_id,
+                "drive_url": drive_url,
+                "media_id": media_obj.get("id"),
+                "local_deleted": deleted_local,
+                "title": prev.get("title") or meta_payload.get("fileName") or safe_name,
+            },
+            registry_path=registry_path.parent / "video_lifecycle_registry.json",
+            sync_db=sync_db,
+        )
+    except Exception:
+        pass
     return {
         **media_obj,
         "driveFileId": file_id,

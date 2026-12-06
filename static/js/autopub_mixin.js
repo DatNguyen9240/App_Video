@@ -53,6 +53,9 @@
           healthError: '',
           apiUrl: readConfiguredApiUrl(),
           loading: false,
+          _healthCheckedAt: 0,
+          _gdriveCheckedAt: 0,
+          _localPrefsLoaded: false,
 
           // Auth
           token: (typeof localStorage !== 'undefined' && localStorage.getItem('autopub_token')) || '',
@@ -347,7 +350,11 @@
         this.openAutopub('create', item);
       },
 
-      async checkAutopubHealth() {
+      async checkAutopubHealth(force = false) {
+        const now = Date.now();
+        if (!force && this.autopub.online && this.autopub.dbReady && (now - (this.autopub._healthCheckedAt || 0)) < 60000) {
+          return;
+        }
         try {
           if (this.autopub.standalone) {
             const base = String(this.autopub.apiUrl || '').replace(/\/+$/, '');
@@ -356,6 +363,7 @@
             this.autopub.online = r.ok;
             this.autopub.dbReady = Boolean(d.db_ready !== undefined ? d.db_ready : r.ok);
             this.autopub.healthError = d.db_error || d.error || '';
+            this.autopub._healthCheckedAt = Date.now();
             return;
           }
           const r = await fetch('/api/autopub/health');
@@ -364,28 +372,32 @@
           this.autopub.dbReady = Boolean(d.db_ready);
           this.autopub.healthError = d.error || '';
           if (d.api_url) this.autopub.apiUrl = d.api_url;
+          this.autopub._healthCheckedAt = Date.now();
         } catch (e) {
           this.autopub.online = false;
           this.autopub.dbReady = false;
           this.autopub.healthError = e && e.message ? e.message : 'Network error';
+          this.autopub._healthCheckedAt = 0;
         }
       },
 
       async loadAutopubAll() {
-        await this.checkAutopubHealth();
-        await this.loadAutopubSubtab(this.autopub.subtab || 'overview');
+        await this.checkAutopubHealth(true);
+        await this.loadAutopubSubtab(this.autopub.subtab || 'overview', true);
       },
 
       async switchAutopubSubtab(subtab) {
         this.autopub.subtab = subtab;
-        await this.loadAutopubSubtab(subtab);
+        await this.loadAutopubSubtab(subtab, false);
       },
 
-      async loadAutopubSubtab(subtab) {
+      async loadAutopubSubtab(subtab, forceMeta = false) {
         this.autopub.loading = true;
         try {
-          await this.checkAutopubHealth();
-          await this.apLoadLocalDrivePrefs();
+          await Promise.all([
+            this.checkAutopubHealth(forceMeta),
+            this.apLoadLocalDrivePrefs(forceMeta)
+          ]);
           if (!this.autopub.online || !this.autopub.dbReady) return;
           if (this.autopub.standalone && !this.autopub.token) {
             this.autopub.authMode = 'login';
@@ -393,36 +405,31 @@
             this.autopub.authModalOpen = true;
             return;
           }
-          await this.apLoadGdriveStatus();
+          const jobs = [this.apLoadGdriveStatus(forceMeta)];
           if (subtab === 'overview') {
-            await Promise.all([
-              this.loadAutopubOverview(),
-              this.loadAutopubAccounts()
-            ]);
+            jobs.push(this.loadAutopubOverview(), this.loadAutopubAccounts());
           } else if (subtab === 'accounts') {
-            await this.loadAutopubAccounts();
+            jobs.push(this.loadAutopubAccounts());
           } else if (subtab === 'create') {
             const hasStudio = !this.autopub.standalone || Boolean(window.__studioHasBackend && window.__studioHasBackend());
-            await Promise.all([
+            jobs.push(
               this.loadAutopubAccounts(),
               hasStudio ? this.loadAutopubStudioVideos(true) : this.loadAutopubMedia()
-            ]);
+            );
           } else if (subtab === 'content') {
-            await this.loadAutopubContents();
+            jobs.push(this.loadAutopubContents());
           } else if (subtab === 'media') {
-            await Promise.all([
-              this.loadAutopubMedia(),
-              this.loadAutopubStudioVideos(false)
-            ]);
+            jobs.push(this.loadAutopubMedia(), this.loadAutopubStudioVideos(false));
           } else if (subtab === 'calendar') {
-            await this.loadAutopubCalendar();
+            jobs.push(this.loadAutopubCalendar());
           } else if (subtab === 'queue') {
-            await this.loadAutopubQueue();
+            jobs.push(this.loadAutopubQueue());
           } else if (subtab === 'history') {
-            await this.loadAutopubHistory();
+            jobs.push(this.loadAutopubHistory());
           } else if (subtab === 'settings') {
-            await this.loadAutopubSettings();
+            jobs.push(this.loadAutopubSettings());
           }
+          await Promise.all(jobs);
         } catch (e) {
           this.notify('Lỗi tải dữ liệu AutoPub: ' + e.message, 'error');
         } finally {
@@ -527,11 +534,16 @@
         } catch (e) {}
       },
 
-      async apLoadGdriveStatus() {
+      async apLoadGdriveStatus(force = false) {
+        const now = Date.now();
+        if (!force && (now - (this.autopub._gdriveCheckedAt || 0)) < 60000) {
+          return;
+        }
         try {
           const st = await this.apFetch('/media/gdrive/status');
           if (st) {
             this.autopub.gdriveStatus = Object.assign({}, this.autopub.gdriveStatus, st);
+            this.autopub._gdriveCheckedAt = Date.now();
             if (st.connected && localStorage.getItem('autopub_auto_upload_set') === null) {
               this.autopub.autoUploadDrive = true;
               await this.apSaveLocalDrivePrefs();
@@ -539,6 +551,7 @@
           }
         } catch (e) {
           this.autopub.gdriveStatus.connected = false;
+          this.autopub._gdriveCheckedAt = 0;
         }
       },
 
@@ -570,14 +583,16 @@
         }
       },
 
-      async apLoadLocalDrivePrefs() {
+      async apLoadLocalDrivePrefs(force = false) {
         if (this.autopub.standalone) return;
+        if (!force && this.autopub._localPrefsLoaded) return;
         try {
           const r = await fetch('/api/autopub/local-drive-prefs');
           const d = await r.json();
           this.autopub.autoUploadDrive = Boolean(d.auto_upload);
           this.autopub.deleteLocalAfterDrive = Boolean(d.delete_local);
           this.autopub.driveRetentionMode = d.retention_mode || (d.delete_local ? 'immediate' : 'keep_latest_5');
+          this.autopub._localPrefsLoaded = true;
           if (this.autopub.token && !d.has_token) {
             await this.apSaveLocalDrivePrefs();
           }
@@ -961,6 +976,31 @@
         const q = st ? `?status=${encodeURIComponent(st)}` : '';
         const res = await this.apFetch(`/contents${q}`);
         this.autopub.contents = Array.isArray(res) ? res : (res?.data || []);
+      },
+
+      getContentPostTasks(post) {
+        const raw = Array.isArray(post?.publishingTasks) ? post.publishingTasks : [];
+        const list = raw
+          .filter(t => t && (t.platform || t.externalPostUrl || t.status))
+          .map(t => ({
+            id: t.id || `${post?.id || 'p'}-${t.platform || ''}`,
+            platform: String(t.platform || '').toUpperCase(),
+            status: String(t.status || '').toUpperCase(),
+            externalPostUrl: String(t.externalPostUrl || '').trim(),
+            publishedAt: t.publishedAt || null,
+            errorMessage: t.errorMessage || '',
+          }));
+        if (!list.length && Array.isArray(post?.targetPlatforms)) {
+          return post.targetPlatforms.map(pl => ({
+            id: `${post?.id || 'p'}-${pl}`,
+            platform: String(pl || '').toUpperCase(),
+            status: String(post?.status || '').toUpperCase(),
+            externalPostUrl: '',
+            publishedAt: null,
+            errorMessage: '',
+          }));
+        }
+        return list;
       },
 
       async apPublishContentNow(contentId) {
