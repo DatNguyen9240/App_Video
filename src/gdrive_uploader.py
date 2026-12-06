@@ -261,14 +261,36 @@ def upload_studio_video_to_drive(
 
     registry = load_published_registry(registry_path)
     prev = registry.get(safe_name) if isinstance(registry.get(safe_name), dict) else {}
+    uploaded_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    drive_url = f"https://drive.google.com/file/d/{file_id}/view"
     registry[safe_name] = {
         **prev,
         "gdriveFileId": file_id,
         "gdriveFolderId": folder_id,
-        "gdriveUrl": f"https://drive.google.com/file/d/{file_id}/view",
+        "gdriveUrl": drive_url,
         "mediaId": media_obj.get("id"),
-        "driveUploadedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "driveUploadedAt": uploaded_at,
     }
+
+    # Write lightweight drive_meta.json next to video so retention cleaner & Dashboard know it's safe on Drive
+    try:
+        meta_path = (
+            file_path.parent / "drive_meta.json"
+            if file_path.parent != final_dir.resolve()
+            else file_path.with_name(f"{file_path.stem}_drive_meta.json")
+        )
+        meta_payload = {
+            "fileName": safe_name,
+            "driveFileId": file_id,
+            "driveFolderId": folder_id,
+            "driveUrl": drive_url,
+            "mediaId": media_obj.get("id"),
+            "uploadedAt": uploaded_at,
+            "fileSize": meta["fileSize"],
+        }
+        meta_path.write_text(json.dumps(meta_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
 
     deleted_local = False
     if delete_local:
@@ -280,10 +302,29 @@ def upload_studio_video_to_drive(
             pass
 
     save_published_registry(registry_path, registry)
+    try:
+        import video_lifecycle_store
+
+        sync_db = registry_path.parent == final_dir.parent and not bool(os.environ.get("PYTEST_CURRENT_TEST"))
+        video_lifecycle_store.upsert_lifecycle_record(
+            {
+                "file_name": safe_name,
+                "status": "ready_on_drive",
+                "drive_file_id": file_id,
+                "drive_url": drive_url,
+                "media_id": media_obj.get("id"),
+                "local_deleted": deleted_local,
+                "title": prev.get("title") or meta_payload.get("fileName") or safe_name,
+            },
+            registry_path=registry_path.parent / "video_lifecycle_registry.json",
+            sync_db=sync_db,
+        )
+    except Exception:
+        pass
     return {
         **media_obj,
         "driveFileId": file_id,
-        "driveUrl": f"https://drive.google.com/file/d/{file_id}/view",
+        "driveUrl": drive_url,
         "deletedLocal": deleted_local,
     }
 
@@ -295,9 +336,13 @@ def _drive_prefs_path(final_dir: Path) -> Path:
 def save_drive_prefs(final_dir: Path, prefs: Dict[str, Any]) -> Dict[str, Any]:
     path = _drive_prefs_path(final_dir)
     current = load_drive_prefs(final_dir)
+    retention = str(prefs.get("retention_mode", current.get("retention_mode", "keep_latest_5")) or "keep_latest_5").strip().lower()
+    if retention not in ("immediate", "keep_latest_5", "keep_24h", "keep_all"):
+        retention = "keep_latest_5"
     merged = {
         "auto_upload": bool(prefs.get("auto_upload", current.get("auto_upload", False))),
-        "delete_local": bool(prefs.get("delete_local", current.get("delete_local", False))),
+        "delete_local": bool(prefs.get("delete_local", current.get("delete_local", False))) or retention == "immediate",
+        "retention_mode": retention,
         "token": str(prefs.get("token", current.get("token", "")) or "").strip(),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -305,6 +350,7 @@ def save_drive_prefs(final_dir: Path, prefs: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "auto_upload": merged["auto_upload"],
         "delete_local": merged["delete_local"],
+        "retention_mode": merged["retention_mode"],
         "has_token": bool(merged["token"]),
     }
 
@@ -312,18 +358,22 @@ def save_drive_prefs(final_dir: Path, prefs: Dict[str, Any]) -> Dict[str, Any]:
 def load_drive_prefs(final_dir: Path) -> Dict[str, Any]:
     path = _drive_prefs_path(final_dir)
     if not path.is_file():
-        return {"auto_upload": False, "delete_local": False, "token": ""}
+        return {"auto_upload": False, "delete_local": False, "retention_mode": "keep_latest_5", "token": ""}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(data, dict):
+            retention = str(data.get("retention_mode") or ("immediate" if data.get("delete_local") else "keep_latest_5")).strip().lower()
+            if retention not in ("immediate", "keep_latest_5", "keep_24h", "keep_all"):
+                retention = "keep_latest_5"
             return {
                 "auto_upload": bool(data.get("auto_upload", False)),
                 "delete_local": bool(data.get("delete_local", False)),
+                "retention_mode": retention,
                 "token": str(data.get("token", "") or "").strip(),
             }
     except Exception:
         pass
-    return {"auto_upload": False, "delete_local": False, "token": ""}
+    return {"auto_upload": False, "delete_local": False, "retention_mode": "keep_latest_5", "token": ""}
 
 
 def maybe_auto_upload_rendered_video(
@@ -344,14 +394,24 @@ def maybe_auto_upload_rendered_video(
     try:
         if log_fn:
             log_fn(f"☁️ Đang tự động đẩy {file_name} lên Google Drive...")
+        retention_mode = prefs.get("retention_mode", "keep_latest_5")
+        delete_now = bool(prefs.get("delete_local")) or retention_mode == "immediate"
         res = upload_studio_video_to_drive(
             file_name=file_name,
             final_dir=final_dir,
             registry_path=final_dir.parent / "published_registry.json",
             api_base=api_base,
             auth_headers=headers,
-            delete_local=bool(prefs.get("delete_local")),
+            delete_local=delete_now,
         )
+        try:
+            import storage_cleaner
+            clean_res = storage_cleaner.cleanup_uploaded_local_mp4s(final_dir, retention_mode=retention_mode)
+            storage_cleaner.cleanup_temp_render_files(final_dir.parent, max_age_hours=24.0)
+            if clean_res.get("deleted_files") and log_fn:
+                log_fn(f"🧹 Đã dọn {len(clean_res['deleted_files'])} MP4 cũ đã lên Drive (giải phóng {clean_res['freed_mb']} MB)")
+        except Exception:
+            pass
         if log_fn:
             suffix = " (đã xóa bản local)" if res.get("deletedLocal") else ""
             log_fn(f"☁️ Đã lưu lên Google Drive thành công: {res.get('driveFileId')}{suffix}")

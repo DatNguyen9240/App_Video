@@ -25,6 +25,8 @@ THREADS_QUALITY_POLICY_SPEC: Dict[str, Any] = {
     "traffic_content_requires_buyer_intent_or_affiliate": False,
     "requires_verified_views": True,
     "requires_verified_likes": True,
+    "min_top_comments": 6,
+    "include_comment_images": True,
     "tiers": {
         "very_hot": "views >= 50000 OR likes >= 1000",
         "hot": "views > 5000 OR likes >= 200",
@@ -141,12 +143,14 @@ THREADS_TOPIC_PRESETS: List[Dict[str, Any]] = [
 THREADS_TOPIC_BY_ID: Dict[str, Dict[str, Any]] = {t["id"]: t for t in THREADS_TOPIC_PRESETS}
 THREADS_TOPIC_BY_LABEL_LOWER: Dict[str, Dict[str, Any]] = {t["label"].lower(): t for t in THREADS_TOPIC_PRESETS}
 
-THREADS_EXCLUSION_DEFAULTS: Dict[str, bool] = {
+THREADS_EXCLUSION_DEFAULTS: Dict[str, Any] = {
     "exclude_celebrity": True,
     "exclude_fandom": True,
     "exclude_pure_ads": True,
     "exclude_video_posts": True,
     "include_post_images": True,
+    "include_comment_images": True,
+    "min_top_comments": 6,
     "vn_only": True,
 }
 
@@ -252,7 +256,15 @@ def validate_threads_strategy_options(raw_body: Dict[str, Any], opts: Dict[str, 
     exclusions = {}
     for k, def_val in THREADS_EXCLUSION_DEFAULTS.items():
         v = excl_src.get(k, out.get(k, def_val))
-        exclusions[k] = bool(v) if isinstance(v, bool) else def_val
+        if isinstance(def_val, bool):
+            exclusions[k] = bool(v) if isinstance(v, bool) else def_val
+        elif isinstance(def_val, int):
+            try:
+                exclusions[k] = int(v)
+            except (TypeError, ValueError):
+                exclusions[k] = def_val
+        else:
+            exclusions[k] = v if v is not None else def_val
     out["exclusions"] = exclusions
     out["strategy_version"] = THREADS_STRATEGY_VERSION
     return out

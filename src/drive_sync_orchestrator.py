@@ -224,6 +224,14 @@ def _prewarm_recent_market_media(market_rt: Any, limit: int = 12, oauth_token: s
                     continue
                 if market_media_cache.ensure_media_image_local(m, oauth_token=oauth_token):
                     cached_count += 1
+            for cmt in meta.get("comments_top") or []:
+                if not isinstance(cmt, dict):
+                    continue
+                for cm in cmt.get("media") or []:
+                    if not isinstance(cm, dict) or str(cm.get("type") or "photo").lower() == "video":
+                        continue
+                    if market_media_cache.ensure_media_image_local(cm, oauth_token=oauth_token):
+                        cached_count += 1
         return {"checked_posts": len(items), "cached_images": cached_count}
     except Exception as exc:
         return {"checked_posts": 0, "cached_images": 0, "error": str(exc)}

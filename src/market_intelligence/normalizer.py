@@ -386,6 +386,7 @@ def normalize_threads_comments(item: Dict[str, Any]) -> Tuple[Optional[Dict[str,
             if av_str and av_str.startswith(("https://", "http://")):
                 av_url = av_str
                 break
+        cmt_media = normalize_threads_media(raw)
         comments.append({
             "comment_id": _clean_str(raw.get("comment_id")),
             "username": _clean_str(raw.get("username")),
@@ -396,6 +397,7 @@ def normalize_threads_comments(item: Dict[str, Any]) -> Tuple[Optional[Dict[str,
             "rank": rank if rank is not None and rank > 0 else None,
             "permalink": permalink,
             "created_at_ts": _clean_int(raw.get("created_at_ts")),
+            "media": cmt_media,
         })
     comments.sort(key=lambda c: (
         c["rank"] if c["rank"] is not None else float("inf"),
@@ -895,8 +897,15 @@ def normalize_record(
     if platform == "threads" and ("comments_top" in item or "comments_crawl" in item):
         comments_crawl, comments_top = normalize_threads_comments(item)
         extra_meta["comments_top"] = comments_top
+        extra_meta["comment_media_count"] = sum(len(c.get("media") or []) for c in comments_top)
         if comments_crawl is not None:
             extra_meta["comments_crawl"] = comments_crawl
+    cs_src = item.get("comments_summary") if isinstance(item.get("comments_summary"), dict) else (envelope.get("comments_summary") if isinstance(envelope, dict) else None)
+    if isinstance(cs_src, dict):
+        extra_meta["comments_summary"] = cs_src
+    ex_src = item.get("exclusions") if isinstance(item.get("exclusions"), dict) else (envelope.get("exclusions") if isinstance(envelope, dict) else None)
+    if isinstance(ex_src, dict):
+        extra_meta["exclusions"] = ex_src
     if "media" in item:
         media_photos = normalize_threads_media(item)
         extra_meta["media"] = media_photos
