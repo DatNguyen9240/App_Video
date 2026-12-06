@@ -102,3 +102,27 @@ class TestContentModels(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestEmptyCommentFilter(unittest.TestCase):
+    def test_load_from_json_drops_empty_comments(self):
+        import tempfile
+        data = {
+            "username": "u",
+            "content": "bai viet",
+            "comments": [
+                {"username": "a", "content": "binh luan that"},
+                {"username": "b", "content": "   "},
+                {"username": "c", "content": ""},
+                {"username": "d", "content": "\u25af"},
+                {"username": "e", "content": "ok 123"},
+            ],
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
+            json.dump(data, f)
+            path = f.name
+        try:
+            post = content_mod.load_from_json(path)
+        finally:
+            os.remove(path)
+        self.assertEqual([c.username for c in post.comments], ["a", "e"])

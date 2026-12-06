@@ -89,6 +89,11 @@ def _filter_dataclass_kwargs(cls, data: dict):
     return {k: v for k, v in data.items() if k in valid_keys}
 
 
+def comment_has_text(content) -> bool:
+    """True nếu bình luận có ít nhất 1 chữ/số thật (bỏ qua rỗng, khoảng trắng, ký tự lỗi/icon không hiển thị được)."""
+    return any(ch.isalnum() for ch in str(content or ""))
+
+
 def load_from_json(filepath: str) -> Post:
     """Load bài đăng từ file JSON với cơ chế lọc thuộc tính an toàn."""
     with open(filepath, "r", encoding="utf-8") as f:
@@ -98,6 +103,8 @@ def load_from_json(filepath: str) -> Post:
     comments = []
     for c in raw_comments:
         c_kwargs = _filter_dataclass_kwargs(Comment, c)
+        if not comment_has_text(c_kwargs.get("content")):
+            continue  # Không đưa bình luận rỗng vào video
         comments.append(Comment(**c_kwargs))
 
     post_kwargs = _filter_dataclass_kwargs(Post, {k: v for k, v in data.items() if k != "comments"})
