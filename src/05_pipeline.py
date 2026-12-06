@@ -707,9 +707,10 @@ def build_timeline_with_emotional_pacing(post, timing: dict, layout_preset: str 
                 overlay_sfx.append({
                     "time": max(0.0, react_start - 0.05),
                     "file": sfx_file,
-                    "vol": sfx_info.get("vol", 0.50)
+                    "vol": sfx_info.get("vol", 0.50),
+                    "is_meme": True,
                 })
-                print(f"     🔊 [TỰ ĐỘNG PHÁT TIẾNG TỪ VIDEO MEME MP4]: {os.path.basename(cand_sfx)} tại t={react_start:.2f}s")
+                print(f"     🔊 [TỰ ĐỘNG PHÁT TIẾNG TỪ VIDEO MEME MP4]: {os.path.basename(sfx_file)} tại t={react_start:.2f}s")
 
 
         # Kiểm tra thẻ bằng chứng / tư liệu:

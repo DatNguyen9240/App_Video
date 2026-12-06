@@ -740,6 +740,26 @@ def _synthesize_single_chunk(
         ):
             return True
 
+    # 1b. Google Gemini Native Audio TTS
+    elif v_low.startswith("gemini:"):
+        is_gem_female = any(
+            k in v_low for k in ("aoede", "kore", "leda", "zephyr", "callirrhoe", "autonoe", "sulafat", "despina")
+        )
+        gem_capcut_fb = "capcut:BV074_streaming" if is_gem_female else "capcut:BV075_streaming"
+        if tts_providers.synthesize_gemini_tts(
+            cleaned, output_path, voice=voice, rate=rate, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return True
+        print(f"  ⚠️ Gemini TTS không khả dụng, chuyển sang CapCut TTS ({gem_capcut_fb}) dự phòng...")
+        if tts_providers.synthesize_capcut_tts(
+            cleaned, output_path, voice=gem_capcut_fb, rate=rate or "+12%", extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return True
+        if tts_providers.synthesize_vieneu_tts(
+            cleaned, output_path, voice=vieneu_fallback_voice, rate=rate, extra_filter=extra_filter, standardize_fn=verify_and_standardize_mp3
+        ):
+            return True
+
     # 2. VieNeu-TTS (local offline / voice cloning)
     elif v_low.startswith("vieneu:"):
         if tts_providers.synthesize_vieneu_tts(
@@ -822,7 +842,9 @@ def text_to_speech(text: str, output_path: str,
     # Tự động đồng bộ tốc độ nói tự nhiên theo hình tượng giọng đọc nếu chưa truyền tốc độ đặc thù
     if rate in ["+0%", "0%", "", None]:
         v_clean = (voice or "").lower().strip()
-        if v_clean in VOICE_PROFILES:
+        if v_clean.startswith("gemini:"):
+            rate = "+0%"
+        elif v_clean in VOICE_PROFILES:
             rate = VOICE_PROFILES[v_clean].get("rate", "+18%")
         elif v_clean in VOICE_MAP and VOICE_MAP[v_clean] in VOICE_PROFILES:
             rate = VOICE_PROFILES[VOICE_MAP[v_clean]].get("rate", "+18%")

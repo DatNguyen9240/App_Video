@@ -1665,7 +1665,9 @@ def mix_reup_audio(
         final_audio = tts_track.overlay(bg_track)
 
     if meme_inserts and meme_volume > 0:
-        meme_gain_db = 20 * math.log10(max(0.05, float(meme_volume)))
+        norm_mv = (float(meme_volume) / 100.0) if float(meme_volume) > 1.5 else float(meme_volume)
+        eff_gain = (norm_mv ** 1.65) * 0.65 if norm_mv <= 1.0 else (norm_mv ** 1.30) * 0.65
+        meme_gain_db = 20 * math.log10(max(0.002, eff_gain))
         for idx_m, m in enumerate(meme_inserts):
             aud_p = m.get("audio_path")
             if not aud_p or not os.path.exists(aud_p):

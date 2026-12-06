@@ -7693,16 +7693,46 @@ HTML_TEMPLATE = """
           commentCountInput: 'auto',
           authorVoiceInput: 'capcut:BV075_streaming',
           ttsVoices: [
-            { id: 'capcut:BV075_streaming', name: '🎙️ [CapCut] Thanh Niên Tự Tin (Review Phim)', engine: 'capcut' },
-            { id: 'capcut:BV074_streaming', name: '🎙️ [CapCut] Cô Gái Hoạt Ngôn (Thịnh hành)', engine: 'capcut' },
-            { id: 'capcut:multi_female_richgirl_uranus_bigtts', name: '🎙️ [CapCut] Nữ Review Phim Hot', engine: 'capcut' },
-            { id: 'capcut:multi_male_felipe_uranus_bigtts', name: '🎙️ [CapCut] Giọng Nam Trầm', engine: 'capcut' },
-            { id: 'capcut:BV421_vivn_streaming', name: '🎙️ [CapCut] Nhỏ Ngọt Ngào', engine: 'capcut' },
-            { id: 'capcut:multi_female_yangguangnv_uranus_bigtts', name: '🎙️ [CapCut] Nữ Ban Mai', engine: 'capcut' },
-            { id: 'capcut:BV074_streaming_dsp', name: '🎙️ [CapCut] Giọng Bé Đáng Yêu', engine: 'capcut' },
-            { id: 'capcut:BV562_streaming', name: '🎙️ [CapCut] Nữ Mai Trầm Ấm', engine: 'capcut' },
-            { id: 'capcut:multi_female_quanweinv_uranus_bigtts', name: '🎙️ [CapCut] Nữ Bản Tin 1', engine: 'capcut' },
-            { id: 'capcut:BV075_streaming_demon_dsp', name: '🎙️ [CapCut] Kenny Đại Đế (Biến giọng)', engine: 'capcut' },
+            { id: 'capcut:BV075_streaming', name: '🎙️ [CapCut] Thanh Niên Tự Tin (Nam Review Phim)', engine: 'capcut' },
+            { id: 'capcut:BV560_streaming', name: '🎙️ [CapCut] Alex Đại Đế (Nam Cá Tính / Ngầu)', engine: 'capcut' },
+            { id: 'capcut:multi_male_felipe_uranus_bigtts', name: '🎙️ [CapCut] Felipe (Giọng Nam Trầm Ấm)', engine: 'capcut' },
+            { id: 'capcut:multi_female_xinwenjieshuo_uranus_bigtts', name: '🎙️ [CapCut] Nam Bản Tin Thời Sự', engine: 'capcut' },
+            { id: 'capcut:vi-VN-NamMinhNeural', name: '🎙️ [CapCut] Nam Minh (Nam Chuẩn Bắc)', engine: 'capcut' },
+            { id: 'capcut:BV074_streaming', name: '🎙️ [CapCut] Cô Gái Hoạt Ngôn (Nữ Thịnh Hành)', engine: 'capcut' },
+            { id: 'capcut:vi_female_huong', name: '🎙️ [CapCut] Hương (Nữ Phổ Thông Tự Nhiên)', engine: 'capcut' },
+            { id: 'capcut:multi_female_peiqi_uranus_bigtts', name: '🎙️ [CapCut] Gái Mới Lớn (Nữ Gen Z Trẻ Trung)', engine: 'capcut' },
+            { id: 'capcut:multi_female_kiwi_uranus_bigtts', name: '🎙️ [CapCut] Sunny Idol (Nữ Tươi Tắn)', engine: 'capcut' },
+            { id: 'capcut:BV421_vivn_streaming', name: '🎙️ [CapCut] Nhỏ Ngọt Ngào (Nữ Dễ Thương)', engine: 'capcut' },
+            { id: 'capcut:BV562_streaming', name: '🎙️ [CapCut] Mai (Nữ Trầm Ấm Tâm Sự)', engine: 'capcut' },
+            { id: 'capcut:multi_female_richgirl_uranus_bigtts', name: '🎙️ [CapCut] Nữ Review Phim Hot 1', engine: 'capcut' },
+            { id: 'capcut:multi_female_xyf04auto_uranus_bigtts', name: '🎙️ [CapCut] Nữ Review Phim 2 (Nhịp Nhanh)', engine: 'capcut' },
+            { id: 'capcut:multi_female_daqi_uranus_bigtts', name: '🎙️ [CapCut] Nữ Review Phim 3 (Sắc Sảo)', engine: 'capcut' },
+            { id: 'capcut:multi_female_stokie_uranus_bigtts', name: '🎙️ [CapCut] Nữ Review Phim 4 (Kể Chuyện)', engine: 'capcut' },
+            { id: 'capcut:multi_female_tianmeijieshuo_uranus_bigtts', name: '🎙️ [CapCut] Nữ Ngọt Ngào Thuyết Minh', engine: 'capcut' },
+            { id: 'capcut:multi_female_yangguangnv_uranus_bigtts', name: '🎙️ [CapCut] Nữ Ban Mai (Trong Trẻo)', engine: 'capcut' },
+            { id: 'capcut:multi_female_quanweinv_uranus_bigtts', name: '🎙️ [CapCut] Nữ Bản Tin 1 (Rõ Nét)', engine: 'capcut' },
+            { id: 'capcut:multi_female_sisi_uranus_bigtts', name: '🎙️ [CapCut] Nữ Bản Tin 2 (Đĩnh Đạc)', engine: 'capcut' },
+            { id: 'capcut:vi-VN-HoaiMyNeural', name: '🎙️ [CapCut] Hoài My (Nữ Chuẩn Nam)', engine: 'capcut' },
+            { id: 'capcut:BV074_streaming_dsp', name: '🎭 [CapCut DSP] Giọng Bé Đáng Yêu', engine: 'capcut' },
+            { id: 'capcut:BV075_streaming_demon_dsp', name: '🎭 [CapCut DSP] Kenny Đại Đế (Trầm Biến Giọng)', engine: 'capcut' },
+            { id: 'capcut:BV075_streaming_vibrato_dsp', name: '🎭 [CapCut DSP] Việt Méo (Meme Run Giọng Hài)', engine: 'capcut' },
+            { id: 'capcut:BV075_streaming_robot_dsp', name: '🎭 [CapCut DSP] Robot VN (Hài Công Nghệ)', engine: 'capcut' },
+            { id: 'gemini:Puck', name: '✨ [Gemini AI] Puck (Nam Gen Z Hài Hước, Hoạt Bát)', engine: 'gemini' },
+            { id: 'gemini:Fenrir', name: '✨ [Gemini AI] Fenrir (Nam Kịch Tính, Cao Trào Drama)', engine: 'gemini' },
+            { id: 'gemini:Charon', name: '✨ [Gemini AI] Charon (Nam Trầm Ấm, Tự Sự Sâu Lắng)', engine: 'gemini' },
+            { id: 'gemini:Orus', name: '✨ [Gemini AI] Orus (Nam Điềm Tĩnh, Chắc Chắn)', engine: 'gemini' },
+            { id: 'gemini:Achird', name: '✨ [Gemini AI] Achird (Nam Thân Thiện, Đời Thường)', engine: 'gemini' },
+            { id: 'gemini:Alnilam', name: '✨ [Gemini AI] Alnilam (Nam Bản Lĩnh, Thuyết Phục)', engine: 'gemini' },
+            { id: 'gemini:Algenib', name: '✨ [Gemini AI] Algenib (Nam Giọng Khàn Cá Tính)', engine: 'gemini' },
+            { id: 'gemini:Schedar', name: '✨ [Gemini AI] Schedar (Nam Podcast Đều Đặn)', engine: 'gemini' },
+            { id: 'gemini:Aoede', name: '✨ [Gemini AI] Aoede (Nữ Tự Nhiên, Thư Thái Đời Thường)', engine: 'gemini' },
+            { id: 'gemini:Kore', name: '✨ [Gemini AI] Kore (Nữ Sắc Sảo, Cà Khịa Tự Tin)', engine: 'gemini' },
+            { id: 'gemini:Leda', name: '✨ [Gemini AI] Leda (Nữ Gen Z Tươi Trẻ, Năng Động)', engine: 'gemini' },
+            { id: 'gemini:Zephyr', name: '✨ [Gemini AI] Zephyr (Nữ Trong Trẻo, Sáng Giọng)', engine: 'gemini' },
+            { id: 'gemini:Callirrhoe', name: '✨ [Gemini AI] Callirrhoe (Nữ Gần Gũi, Tám Chuyện)', engine: 'gemini' },
+            { id: 'gemini:Autonoe', name: '✨ [Gemini AI] Autonoe (Nữ Vui Tươi, Rạng Rỡ)', engine: 'gemini' },
+            { id: 'gemini:Sulafat', name: '✨ [Gemini AI] Sulafat (Nữ Ấm Áp, Tâm Sự)', engine: 'gemini' },
+            { id: 'gemini:Despina', name: '✨ [Gemini AI] Despina (Nữ Dịu Dàng, Êm Ái)', engine: 'gemini' },
             { id: 'vieneu:default', name: '🧠 [VieNeu] Mặc định tiếng Việt', engine: 'vieneu' },
             { id: 'vieneu:thanh_nien', name: '🧠 [VieNeu] Clone Thanh Niên Tự Tin', engine: 'vieneu' },
             { id: 'vieneu:hoat_ngon', name: '🧠 [VieNeu] Clone Cô Gái Hoạt Ngôn', engine: 'vieneu' },
@@ -12148,6 +12178,8 @@ def api_create_video_one_click():
     bgm_choice = sets.get("bgm_choice", "random")
     raw_vol = sets.get("bgm_volume")
     bgm_volume = (float(raw_vol) / 100.0) if raw_vol is not None else None
+    raw_meme_vol = sets.get("meme_volume")
+    meme_volume = (float(raw_meme_vol) / 100.0) if raw_meme_vol is not None else None
 
     author_voice = data.get("voice") or sets.get("voice") or "nam_hai"
 
@@ -12329,6 +12361,7 @@ def api_create_video_one_click():
                 layout_preset=layout_preset,
                 bgm_choice=bgm_choice,
                 bgm_volume=bgm_volume,
+                meme_volume=meme_volume,
                 platform=platform
             )
             _auto_push_rendered_to_drive(out_path)

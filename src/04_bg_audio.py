@@ -454,6 +454,20 @@ def prepare_background(duration_sec: float, output_path: str, mode: str = "infin
         return cut_background_video(duration_sec, output_path)
 
 
+def compute_perceptual_meme_gain(meme_vol: float) -> float:
+    """Convert linear UI slider fraction (0.0..1.5) to psychoacoustic audio gain.
+
+    Raw meme MP4s from TikTok/CapCut are brickwall-mastered (~ -6 LUFS vs TTS at ~ -16 LUFS),
+    and human loudness perception follows a power curve rather than linear amplitude.
+    """
+    v = max(0.0, float(meme_vol or 0.0))
+    if v <= 0.01:
+        return 0.0
+    if v <= 1.0:
+        return round((v ** 1.65) * 0.65, 4)
+    return round((v ** 1.30) * 0.65, 4)
+
+
 def build_mixed_audio_with_sfx(audio_sequence: list[str], output_path: str, bg_music_path: str = None, overlay_sfx: list[dict] = None, bg_volume: float = None) -> str:
     """
     Nối tuần tự các file âm thanh (giọng đọc + hiệu ứng âm thanh meme SFX)
@@ -533,14 +547,17 @@ def build_mixed_audio_with_sfx(audio_sequence: list[str], output_path: str, bg_m
                 else:
                     foley_cmd.extend(["-i", item["file"]])
                 delay_ms = max(0, int(item.get("time", 0.0) * 1000))
-                vol = item.get("vol", 0.35)
+                raw_vol = float(item.get("vol", 0.35))
+                is_meme_item = bool(item.get("is_meme"))
+                vol = compute_perceptual_meme_gain(raw_vol) if is_meme_item else raw_vol
                 max_dur = item.get("max_dur")
                 trim_chain = ""
                 if max_dur and float(max_dur) > 0.25:
                     md = float(max_dur)
                     fade_st = max(0.05, md - 0.15)
                     trim_chain = f"atrim=0:{md:.2f},asetpts=PTS-STARTPTS,afade=t=out:st={fade_st:.2f}:d=0.15,"
-                foley_filters.append(f"[{j+1}:a]{trim_chain}aformat=sample_rates=44100:channel_layouts=stereo,volume={vol},adelay={delay_ms}|{delay_ms}[ov{j}]")
+                tame_chain = "acompressor=threshold=-16dB:ratio=3.5:attack=5:release=60," if is_meme_item else ""
+                foley_filters.append(f"[{j+1}:a]{trim_chain}aformat=sample_rates=44100:channel_layouts=stereo,{tame_chain}volume={vol},adelay={delay_ms}|{delay_ms}[ov{j}]")
             ov_streams = "".join(f"[ov{j}]" for j in range(len(valid_overlays)))
             # QUAN TRỌNG: normalize=0 giữ nguyên 100% âm lượng giọng đọc, kèm alimiter ngăn ngừa triệt để méo rè/clipping
             foley_filters.append(f"[0:a]{ov_streams}amix=inputs={1+len(valid_overlays)}:duration=first:dropout_transition=0:normalize=0,alimiter=limit=-1.0dB:attack=5:release=50[v_foley]")

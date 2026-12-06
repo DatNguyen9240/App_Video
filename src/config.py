@@ -98,15 +98,15 @@ DEFAULT_CONFIG = {
             {"voice": "vi-VN-NamMinhNeural", "rate": "+22%", "pitch": "+2Hz",  "style": "angry"}
         ],
         "roles": {
-            "author": {"voice": "adam", "rate": "+12%", "pitch": "-4Hz", "style": "narrative"},
-            "commenter_1": {"voice": "vi-VN-HoaiMyNeural", "rate": "+20%", "pitch": "+6Hz", "style": "cheerful"},
-            "commenter_2": {"voice": "vi-VN-NamMinhNeural", "rate": "+22%", "pitch": "+2Hz", "style": "chat"},
-            "commenter_3": {"voice": "ava", "rate": "+16%", "pitch": "+4Hz", "style": "sarcastic"},
-            "commenter_4": {"voice": "adam", "rate": "+14%", "pitch": "-4Hz", "style": "dramatic"},
-            "commenter_5": {"voice": "vi-VN-HoaiMyNeural", "rate": "+18%", "pitch": "+3Hz", "style": "cheerful"},
-            "commenter_6": {"voice": "brian", "rate": "+16%", "pitch": "-2Hz", "style": "chat"},
-            "commenter_7": {"voice": "emma", "rate": "+14%", "pitch": "+2Hz", "style": "sad"},
-            "commenter_8": {"voice": "vi-VN-NamMinhNeural", "rate": "+20%", "pitch": "+2Hz", "style": "chat"}
+            "author": {"voice": "capcut:BV075_streaming", "rate": "+0%", "pitch": "+0Hz", "style": "narrative"},
+            "commenter_1": {"voice": "capcut:BV074_streaming", "rate": "+0%", "pitch": "+0Hz", "style": "cheerful"},
+            "commenter_2": {"voice": "capcut:BV560_streaming", "rate": "+0%", "pitch": "+0Hz", "style": "chat"},
+            "commenter_3": {"voice": "capcut:multi_female_peiqi_uranus_bigtts", "rate": "+0%", "pitch": "+0Hz", "style": "sarcastic"},
+            "commenter_4": {"voice": "capcut:multi_male_felipe_uranus_bigtts", "rate": "+0%", "pitch": "+0Hz", "style": "dramatic"},
+            "commenter_5": {"voice": "capcut:multi_female_kiwi_uranus_bigtts", "rate": "+0%", "pitch": "+0Hz", "style": "cheerful"},
+            "commenter_6": {"voice": "capcut:multi_female_xinwenjieshuo_uranus_bigtts", "rate": "+0%", "pitch": "+0Hz", "style": "chat"},
+            "commenter_7": {"voice": "capcut:vi_female_huong", "rate": "+0%", "pitch": "+0Hz", "style": "sad"},
+            "commenter_8": {"voice": "capcut:BV421_vivn_streaming", "rate": "+0%", "pitch": "+0Hz", "style": "chat"}
         },
         "emotion_style_map": {
             "funny":      {"style": "cheerful",    "rate_boost": "+8%",  "pitch_boost": "+4Hz"},
