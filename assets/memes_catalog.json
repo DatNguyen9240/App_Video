@@ -56,34 +56,6 @@
     "is_greenscreen": false
   },
   {
-    "id": "ah_ha_ha_ha_meme_laugh",
-    "filename": "ah_ha_ha_ha_meme_laugh.mp4",
-    "drive_id": "1na50qxXFcYx6zVrTb4aGQiARlnwqoG3W",
-    "original_drive_name": "ah-ha-ha-ha-meme-laugh.mp4",
-    "label_vi": "😂 Cười hả hả hả",
-    "emotions": [
-      "funny",
-      "roast",
-      "sarcastic"
-    ],
-    "context_vi": "Chèn khi cười vào mặt ai đó hoặc chế giễu một tình huống trớ trêu.",
-    "keywords_vi": [
-      "cười",
-      "hả hả",
-      "đồ ngốc",
-      "kém",
-      "haha",
-      "😂",
-      "💀",
-      "cay"
-    ],
-    "duration_sec": 9.73,
-    "width": 608,
-    "height": 1080,
-    "has_audio": true,
-    "is_greenscreen": false
-  },
-  {
     "id": "ah_shit_here_we_go_again",
     "filename": "ah_shit_here_we_go_again.mp4",
     "drive_id": "1lf9BgbollClxhIba5iPf01S9DfbrqZSc",
@@ -136,33 +108,6 @@
     "duration_sec": 20.81,
     "width": 1280,
     "height": 720,
-    "has_audio": true,
-    "is_greenscreen": false
-  },
-  {
-    "id": "anime_wow",
-    "filename": "anime_wow.mp4",
-    "drive_id": "1V_T0R_ol5ECPXKEs2OAAu13MKk7Svcl0",
-    "original_drive_name": "anime-wow.mp4",
-    "label_vi": "😲 Ồ bất ngờ chưa",
-    "emotions": [
-      "shock",
-      "funny"
-    ],
-    "context_vi": "Chèn khi nghe một thông tin bất ngờ hoặc trầm trồ trước một thứ gì đó.",
-    "keywords_vi": [
-      "wow",
-      "bất ngờ",
-      "kinh ngạc",
-      "ghê vậy",
-      "thật á",
-      "😲",
-      "😱",
-      "đỉnh"
-    ],
-    "duration_sec": 4.0,
-    "width": 854,
-    "height": 480,
     "has_audio": true,
     "is_greenscreen": false
   },
@@ -1081,34 +1026,6 @@
     "is_greenscreen": false
   },
   {
-    "id": "dramatic_sound_effect",
-    "filename": "dramatic_sound_effect.mp4",
-    "drive_id": "1r6vcTLmZkcRRrja6gqg-bPNiGHz8vwtN",
-    "original_drive_name": "dramatic-sound-effect.mp4",
-    "label_vi": "💥 Âm thanh kịch tính",
-    "emotions": [
-      "dramatic",
-      "shock",
-      "funny"
-    ],
-    "context_vi": "Chèn vào thời điểm cần nhấn mạnh sự bất ngờ, biến cố hoặc cú quay xe.",
-    "keywords_vi": [
-      "kịch tính",
-      "dramatic",
-      "bất ngờ",
-      "biến",
-      "quay xe",
-      "💥",
-      "😱",
-      "⚡"
-    ],
-    "duration_sec": 4.02,
-    "width": 854,
-    "height": 480,
-    "has_audio": true,
-    "is_greenscreen": false
-  },
-  {
     "id": "dun_dun_duuuun",
     "filename": "dun_dun_duuuun.mp4",
     "drive_id": "1GNSyxJjqomdccv6Yyt-oZTf5MRROXSpp",
@@ -1297,28 +1214,6 @@
     "duration_sec": 1.11,
     "width": 854,
     "height": 480,
-    "has_audio": true,
-    "is_greenscreen": false
-  },
-  {
-    "id": "fbi_open_up",
-    "filename": "fbi_open_up.mp4",
-    "drive_id": "1r63A2p2UEwW2_anPtJvKFNxtJXlQI0Tu",
-    "original_drive_name": "fbi-open-up.mp4",
-    "label_vi": "🎬 Fbi Open Up",
-    "emotions": [
-      "shock"
-    ],
-    "context_vi": "Phù hợp khi nội dung mang sắc thái shock (Fbi Open Up).",
-    "keywords_vi": [
-      "fbi",
-      "open",
-      "up",
-      "shock"
-    ],
-    "duration_sec": 4.97,
-    "width": 1920,
-    "height": 1080,
     "has_audio": true,
     "is_greenscreen": false
   },
@@ -1777,28 +1672,6 @@
     "duration_sec": 16.52,
     "width": 1280,
     "height": 720,
-    "has_audio": true,
-    "is_greenscreen": false
-  },
-  {
-    "id": "i_got_this_fahhhh",
-    "filename": "i_got_this_fahhhh.mp4",
-    "drive_id": "129cUKOff8rpiUZIf_u48J70OarBjBB25",
-    "original_drive_name": "i-got-this-fahhhh.mp4",
-    "label_vi": "🎬 I Got This Fahhhh",
-    "emotions": [
-      "funny"
-    ],
-    "context_vi": "Phù hợp khi nội dung mang sắc thái funny (I Got This Fahhhh).",
-    "keywords_vi": [
-      "got",
-      "this",
-      "fahhhh",
-      "funny"
-    ],
-    "duration_sec": 10.96,
-    "width": 270,
-    "height": 480,
     "has_audio": true,
     "is_greenscreen": false
   },
@@ -2877,27 +2750,6 @@
     "is_greenscreen": false
   },
   {
-    "id": "sad_violin",
-    "filename": "sad_violin.mp4",
-    "drive_id": "1sRpW7h2_n6if5B4cGU06m46RycxtckqU",
-    "original_drive_name": "sad-violin.mp4",
-    "label_vi": "🎬 Sad Violin",
-    "emotions": [
-      "sad"
-    ],
-    "context_vi": "Phù hợp khi nội dung mang sắc thái sad (Sad Violin).",
-    "keywords_vi": [
-      "sad",
-      "violin",
-      "sad"
-    ],
-    "duration_sec": 22.41,
-    "width": 1280,
-    "height": 720,
-    "has_audio": true,
-    "is_greenscreen": false
-  },
-  {
     "id": "screaming_chicken_in_tree",
     "filename": "screaming_chicken_in_tree.mp4",
     "drive_id": "16JeeZ604yHeX_lTzwZ9lsvYHv0w1ADb-",
@@ -3205,77 +3057,6 @@
       "confused"
     ],
     "duration_sec": 4.27,
-    "width": 1280,
-    "height": 720,
-    "has_audio": true,
-    "is_greenscreen": false
-  },
-  {
-    "id": "sound_effects_bone_crack",
-    "filename": "sound_effects_bone_crack.mp4",
-    "drive_id": "1KGosuN8qYQtgT7dXQGl2OR6che8M3A3D",
-    "original_drive_name": "sound-effects-bone-crack.mp4",
-    "label_vi": "🎬 Sound Effects Bone Crack",
-    "emotions": [
-      "funny"
-    ],
-    "context_vi": "Phù hợp khi nội dung mang sắc thái funny (Sound Effects Bone Crack).",
-    "keywords_vi": [
-      "sound",
-      "effects",
-      "bone",
-      "crack",
-      "funny"
-    ],
-    "duration_sec": 1.63,
-    "width": 702,
-    "height": 480,
-    "has_audio": true,
-    "is_greenscreen": false
-  },
-  {
-    "id": "sound_effects_heavenly_choir",
-    "filename": "sound_effects_heavenly_choir.mp4",
-    "drive_id": "1ULElKzY0NJlWA7o9TUANnB0FOnkefOeL",
-    "original_drive_name": "sound-effects-heavenly-choir.mp4",
-    "label_vi": "🎬 Sound Effects Heavenly Choir",
-    "emotions": [
-      "funny"
-    ],
-    "context_vi": "Phù hợp khi nội dung mang sắc thái funny (Sound Effects Heavenly Choir).",
-    "keywords_vi": [
-      "sound",
-      "effects",
-      "heavenly",
-      "choir",
-      "funny"
-    ],
-    "duration_sec": 4.83,
-    "width": 1280,
-    "height": 720,
-    "has_audio": true,
-    "is_greenscreen": false
-  },
-  {
-    "id": "sound_effects_wah_wah_wah_wahhhhhh",
-    "filename": "sound_effects_wah_wah_wah_wahhhhhh.mp4",
-    "drive_id": "1e9aWr_ZD5yCdIhW1JW2V08bagbleZUEw",
-    "original_drive_name": "sound-effects-wah-wah-wah-wahhhhhh.mp4",
-    "label_vi": "🎬 Sound Effects Wah Wah Wah Wahhhhhh",
-    "emotions": [
-      "funny"
-    ],
-    "context_vi": "Phù hợp khi nội dung mang sắc thái funny (Sound Effects Wah Wah Wah Wahhhhhh).",
-    "keywords_vi": [
-      "sound",
-      "effects",
-      "wah",
-      "wah",
-      "wah",
-      "wahhhhhh",
-      "funny"
-    ],
-    "duration_sec": 4.99,
     "width": 1280,
     "height": 720,
     "has_audio": true,
@@ -4493,32 +4274,6 @@
     "is_greenscreen": false
   },
   {
-    "id": "who_wants_to_be_a_millionaire_suspense_theme",
-    "filename": "who_wants_to_be_a_millionaire_suspense_theme.mp4",
-    "drive_id": "1lr29V3Iq7ZrpR2kAwjB9zTHL4iLs_sUU",
-    "original_drive_name": "who-wants-to-be-a-millionaire-suspense-theme.mp4",
-    "label_vi": "🎬 Who Wants To Be A Millionaire Suspense Theme",
-    "emotions": [
-      "funny"
-    ],
-    "context_vi": "Phù hợp khi nội dung mang sắc thái funny (Who Wants To Be A Millionaire Suspense Theme).",
-    "keywords_vi": [
-      "who",
-      "wants",
-      "to",
-      "be",
-      "millionaire",
-      "suspense",
-      "theme",
-      "funny"
-    ],
-    "duration_sec": 30.13,
-    "width": 854,
-    "height": 480,
-    "has_audio": true,
-    "is_greenscreen": false
-  },
-  {
     "id": "why_are_you_running",
     "filename": "why_are_you_running.mp4",
     "drive_id": "10AbUgm8Yq0GtYgfO5TocK7_Qz8KpHqUS",
@@ -4743,26 +4498,6 @@
       "funny"
     ],
     "duration_sec": 7.01,
-    "width": 854,
-    "height": 480,
-    "has_audio": true,
-    "is_greenscreen": false
-  },
-  {
-    "id": "yippee",
-    "filename": "yippee.mp4",
-    "drive_id": "1WZRNAbCdASBCqi5eG4HB-WEp1V9MEqk1",
-    "original_drive_name": "yippee.mp4",
-    "label_vi": "🎬 Yippee",
-    "emotions": [
-      "funny"
-    ],
-    "context_vi": "Phù hợp khi nội dung mang sắc thái funny (Yippee).",
-    "keywords_vi": [
-      "yippee",
-      "funny"
-    ],
-    "duration_sec": 4.04,
     "width": 854,
     "height": 480,
     "has_audio": true,
