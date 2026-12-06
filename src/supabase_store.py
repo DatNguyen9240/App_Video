@@ -10,6 +10,7 @@ tự động fallback về SQLite/JSON local khi chưa cấu hình hoặc mất 
 from __future__ import annotations
 
 import atexit
+import copy
 import gzip
 import hashlib
 import json
@@ -713,6 +714,16 @@ def save_supabase_config(url: str, service_key: str = "", workspace: str = "defa
     }
 
 
+_SELECT_CACHE: Dict[Any, Any] = {}
+_SELECT_CACHE_LOCK = threading.Lock()
+_SELECT_CACHE_TTL = 15.0
+
+
+def _invalidate_select_cache() -> None:
+    with _SELECT_CACHE_LOCK:
+        _SELECT_CACHE.clear()
+
+
 def _get_session() -> requests.Session:
     sess = getattr(_HTTP_LOCAL, "session", None)
     if sess is None:
@@ -746,6 +757,12 @@ class SupabaseRestClient:
         return f"{self.url}/rest/v1/{table}"
 
     def select(self, table: str, params: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
+        cache_key = (self.url, self.key, table, json.dumps(params or {}, sort_keys=True))
+        now = time.monotonic()
+        with _SELECT_CACHE_LOCK:
+            hit = _SELECT_CACHE.get(cache_key)
+            if hit and now - hit[0] < _SELECT_CACHE_TTL:
+                return copy.deepcopy(hit[1])
         resp = _get_session().get(
             self._endpoint(table),
             headers=self._headers(),
@@ -755,7 +772,10 @@ class SupabaseRestClient:
         if resp.status_code >= 400:
             raise RuntimeError(f"Supabase SELECT {table} ({resp.status_code}): {resp.text[:240]}")
         data = resp.json()
-        return data if isinstance(data, list) else []
+        out = data if isinstance(data, list) else []
+        with _SELECT_CACHE_LOCK:
+            _SELECT_CACHE[cache_key] = (now, copy.deepcopy(out))
+        return out
 
     def upsert(
         self,
@@ -769,6 +789,7 @@ class SupabaseRestClient:
         if on_conflict:
             params["on_conflict"] = on_conflict
         prefer = f"resolution=merge-duplicates,return={returning}"
+        _invalidate_select_cache()
         resp = _get_session().post(
             self._endpoint(table),
             headers=self._headers({"Prefer": prefer}),
@@ -784,6 +805,7 @@ class SupabaseRestClient:
         return data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
 
     def patch(self, table: str, filters: Dict[str, str], payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+        _invalidate_select_cache()
         resp = _get_session().patch(
             self._endpoint(table),
             headers=self._headers({"Prefer": "return=representation"}),
@@ -797,6 +819,7 @@ class SupabaseRestClient:
         return data if isinstance(data, list) else []
 
     def delete(self, table: str, filters: Dict[str, str]) -> List[Dict[str, Any]]:
+        _invalidate_select_cache()
         resp = _get_session().delete(
             self._endpoint(table),
             headers=self._headers({"Prefer": "return=representation"}),
@@ -950,7 +973,7 @@ def register_snapshot_serializer(name: str, serialize_fn: Callable[[], Optional[
 def schedule_snapshot_upload(
     name: str,
     serialize_fn: Optional[Callable[[], Optional[bytes]]] = None,
-    delay_sec: float = 1.5,
+    delay_sec: float = 6.0,
 ) -> None:
     """Schedule a debounced background snapshot upload to Supabase Storage."""
     def _run():
@@ -1063,17 +1086,25 @@ def check_connection() -> Dict[str, Any]:
         "studio_platform_cookies": "platform",
         "studio_account_vault": "key_name",
     }
-    for tbl in STUDIO_TABLES:
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _count_one(tbl: str):
         try:
             col = table_select_col.get(tbl, "id")
-            status["counts"][tbl] = client.count(tbl, {"workspace": f"eq.{ws}", "select": col})
+            return tbl, client.count(tbl, {"workspace": f"eq.{ws}", "select": col}), None
         except Exception as exc:
-            msg = str(exc)
-            if "404" in msg or "42P01" in msg or "Could not find the table" in msg or "relation" in msg:
-                status["missing_tables"].append(tbl)
-            else:
-                status["error"] = msg
-                return status
+            return tbl, None, str(exc)
+
+    with ThreadPoolExecutor(max_workers=len(STUDIO_TABLES)) as pool:
+        results = list(pool.map(_count_one, STUDIO_TABLES))
+    for tbl, cnt, msg in results:
+        if msg is None:
+            status["counts"][tbl] = cnt
+        elif "404" in msg or "42P01" in msg or "Could not find the table" in msg or "relation" in msg:
+            status["missing_tables"].append(tbl)
+        else:
+            status["error"] = msg
+            return status
 
     status["connected"] = len(status["missing_tables"]) == 0
     if status["missing_tables"]:
