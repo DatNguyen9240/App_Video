@@ -12,6 +12,7 @@ and syncs Profile configs + AutoPub account bindings via `db_store` (`studio_set
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -19,6 +20,7 @@ import shutil
 import threading
 import time
 import unicodedata
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -38,16 +40,89 @@ def slugify_profile(text: str, *, fallback: str = "default") -> str:
     raw = str(text or "").strip()
     if not raw:
         return fallback
+    raw = raw.replace("đ", "d").replace("Đ", "D")
     norm = unicodedata.normalize("NFKD", raw).encode("ascii", "ignore").decode("ascii")
     slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", norm).strip("_").lower()
     if not slug:
         # Preserve non-Latin creators deterministically
-        import hashlib
-        h = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:8]
+        h = hashlib.sha1(str(text).encode("utf-8")).hexdigest()[:8]
         return f"ch_{h}"
     if slug in VALID_VAULTS:
         slug = f"{slug}_ch"
     return slug[:48]
+
+
+def slugify_vietnamese(
+    text: str,
+    *,
+    max_len: int = 56,
+    sep: str = "-",
+    fallback: str = "video",
+) -> str:
+    """Turn a Vietnamese/Unicode title into a clean, readable hyphenated filename slug (preserving đ->d)."""
+    raw = str(text or "").strip()
+    if not raw:
+        return fallback
+    cleaned = re.sub(
+        r"^(?:🎬\s*)?(?:TIÊU ĐỀ|Tiêu đề|Topic|Chủ đề)\s*:\s*",
+        "",
+        raw,
+        flags=re.IGNORECASE,
+    ).strip()
+    cleaned = cleaned.replace("đ", "d").replace("Đ", "D")
+    norm = unicodedata.normalize("NFKD", cleaned).encode("ascii", "ignore").decode("ascii")
+    norm = re.sub(r"[^a-zA-Z0-9]+", sep, norm).strip(sep).lower()
+    if not norm:
+        h = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:6]
+        return f"{fallback}-{h}"
+    if len(norm) <= max_len:
+        return norm
+    cut = norm[:max_len].rstrip(sep)
+    if sep in cut and len(cut) > int(max_len * 0.6):
+        cut = cut.rsplit(sep, 1)[0].rstrip(sep)
+    return cut or norm[:max_len]
+
+
+def build_readable_video_folder_name(
+    title: str = "",
+    *,
+    dt: Optional[datetime] = None,
+    fallback: str = "video",
+    existing_parent: Optional[Path | str] = None,
+) -> str:
+    """Build a human-readable folder/file stem `YYYY-MM-DD_HHhMM_<readable-slug>` with collision deduplication."""
+    stamp = (dt or datetime.now()).strftime("%Y-%m-%d_%Hh%M")
+    slug = slugify_vietnamese(title, max_len=56, sep="-", fallback=fallback)
+    base_name = f"{stamp}_{slug}"
+    if not existing_parent:
+        return base_name
+    parent_p = Path(existing_parent)
+    cand = base_name
+    suffix = 2
+    while (parent_p / cand).exists():
+        cand = f"{base_name}_{suffix}"
+        suffix += 1
+    return cand
+
+
+def _find_video_mp4_in_dir(entry_dir: Path, meta: Optional[Dict[str, Any]] = None) -> Optional[Path]:
+    """Resolve primary rendered MP4 inside a video folder (`<folder>.mp4`, `meta['video_file']`, or legacy `video.mp4`)."""
+    if isinstance(meta, dict):
+        vf = str(meta.get("video_file") or "").strip()
+        if vf:
+            cand = entry_dir / vf
+            if cand.is_file():
+                return cand
+    same_name = entry_dir / f"{entry_dir.name}.mp4"
+    if same_name.is_file():
+        return same_name
+    legacy_vid = entry_dir / "video.mp4"
+    if legacy_vid.is_file():
+        return legacy_vid
+    for p in sorted(entry_dir.iterdir()):
+        if p.is_file() and p.suffix.lower() == ".mp4" and not p.name.startswith("_"):
+            return p
+    return None
 
 
 def _default_profiles_data() -> Dict[str, List[Dict[str, Any]]]:
@@ -348,9 +423,6 @@ def _read_video_dir_record(
     vault_hint: Optional[str] = None,
     profile_slug_hint: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
-    vid_p = entry_dir / "video.mp4"
-    if not vid_p.is_file():
-        return None
     meta: Dict[str, Any] = {}
     meta_p = entry_dir / "meta.json"
     if meta_p.is_file():
@@ -358,6 +430,9 @@ def _read_video_dir_record(
             meta = json.loads(meta_p.read_text(encoding="utf-8"))
         except Exception:
             meta = {}
+    vid_p = _find_video_mp4_in_dir(entry_dir, meta)
+    if not vid_p:
+        return None
     cap_txt = ""
     cap_p = entry_dir / "caption.txt"
     if cap_p.is_file():
@@ -366,7 +441,7 @@ def _read_video_dir_record(
         except Exception:
             pass
     rel_dir = entry_dir.resolve().relative_to(final_root).as_posix()
-    rel_video = f"{rel_dir}/video.mp4"
+    rel_video = f"{rel_dir}/{vid_p.name}"
     thumb_p = entry_dir / "thumbnail.jpg"
     rel_thumb = f"{rel_dir}/thumbnail.jpg" if thumb_p.is_file() else ""
 
@@ -644,58 +719,329 @@ def compute_profile_runway(
     return result
 
 
-def migrate_legacy_videos_to_vaults(final_dir: Path | str) -> Dict[str, Any]:
-    """Safely move legacy flat folders under `output/final/` into `threads/default/` or `reup/default/`."""
+def _extract_title_from_caption(cap_text: str) -> str:
+    for line in str(cap_text or "").splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        s = re.sub(r"^(?:🎬\s*)?(?:TIÊU ĐỀ|Tiêu đề)\s*:\s*", "", s, flags=re.IGNORECASE).strip()
+        if s and not s.startswith("#"):
+            return s
+    return ""
+
+
+def _extract_title_from_ass(ass_path: Path) -> str:
+    if not ass_path.is_file():
+        return ""
+    try:
+        for line in ass_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("Dialogue:") and ",Title," in line:
+                parts = line.split(",", 9)
+                if len(parts) == 10:
+                    return parts[9].replace("\\N", " ").strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _parse_timestamp_from_legacy(name: str, created_at: str = "", mtime: float = 0.0) -> datetime:
+    m = re.search(r"(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})", str(name or ""))
+    if m:
+        try:
+            return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4)), int(m.group(5)), int(m.group(6)))
+        except ValueError:
+            pass
+    if created_at:
+        try:
+            return datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+        except Exception:
+            pass
+    if mtime and mtime > 0:
+        return datetime.fromtimestamp(mtime)
+    return datetime.now()
+
+
+def _migrate_single_folder_into_vault(
+    entry: Path,
+    final_root: Path,
+    *,
+    vault: str,
+    pslug: str,
+    title: str,
+    dt: datetime,
+    meta: Dict[str, Any],
+    old_rel: str,
+    job_map: Dict[str, Path],
+) -> Tuple[str, str]:
+    vid_p = _find_video_mp4_in_dir(entry, meta)
+    if not vid_p:
+        raise FileNotFoundError(f"No MP4 found in {entry}")
+
+    dest_parent = final_root / vault / pslug
+    dest_parent.mkdir(parents=True, exist_ok=True)
+    fallback = "reup" if vault == "reup" else "threads"
+    # Skip move if already neatly inside dest_parent with exact readable folder + matching mp4 name
+    readable_name = build_readable_video_folder_name(title, dt=dt, fallback=fallback, existing_parent=dest_parent)
+    dest_dir = dest_parent / readable_name
+    shutil.move(str(entry), str(dest_dir))
+
+    moved_vid = _find_video_mp4_in_dir(dest_dir, meta)
+    target_mp4 = dest_dir / f"{readable_name}.mp4"
+    if moved_vid and moved_vid != target_mp4:
+        moved_vid.replace(target_mp4)
+
+    new_rel = f"{vault}/{pslug}/{readable_name}/{readable_name}.mp4"
+    new_meta_p = dest_dir / "meta.json"
+    meta.update({
+        "folder": f"{vault}/{pslug}/{readable_name}",
+        "source": "reup" if vault == "reup" else (meta.get("source") or "threads"),
+        "vault": vault,
+        "profile_slug": pslug,
+        "title": title or meta.get("title") or readable_name,
+        "video_file": f"{readable_name}.mp4",
+    })
+    new_meta_p.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    return old_rel, new_rel
+
+
+def migrate_legacy_videos_to_vaults(
+    final_dir: Path | str,
+    *,
+    reup_work_dir: Optional[Path | str] = None,
+) -> Dict[str, Any]:
+    """Reorganize legacy flat folders & loose MP4s under `output/final/` into clean readable Dual-Vault folders."""
     final_root = Path(final_dir).resolve()
     if not final_root.is_dir():
-        return {"moved": 0, "errors": []}
-    moved = 0
+        return {"moved": 0, "items": [], "errors": []}
+
+    work_dir_p: Optional[Path] = None
+    if reup_work_dir is not None:
+        work_dir_p = Path(reup_work_dir)
+    elif final_root == (BASE_DIR / "output" / "final").resolve():
+        cand = BASE_DIR / "output" / "reup_work"
+        if cand.is_dir():
+            work_dir_p = cand
+
+    # Build lookup from reup_work/<job_id>/job.json by output_filename or folder stem
+    job_by_out: Dict[str, Tuple[Path, Dict[str, Any]]] = {}
+    job_by_stem: Dict[str, Tuple[Path, Dict[str, Any]]] = {}
+    if work_dir_p and work_dir_p.is_dir():
+        for jp in work_dir_p.glob("*/job.json"):
+            try:
+                jdata = json.loads(jp.read_text(encoding="utf-8"))
+                ofn = str(jdata.get("output_filename") or "").strip().replace("\\", "/")
+                if ofn:
+                    job_by_out[ofn] = (jp, jdata)
+                job_by_stem[jp.parent.name] = (jp, jdata)
+            except Exception:
+                continue
+
+    # Load lifecycle registry once so we can also recover titles & update file_name pointers
+    reg = None
+    reg_by_fname: Dict[str, Dict[str, Any]] = {}
+    try:
+        import video_lifecycle_store
+        reg = video_lifecycle_store.load_lifecycle_registry()
+        for _, lrec in (reg.get("items") or {}).items():
+            fn = str(lrec.get("file_name") or "").strip().replace("\\", "/")
+            if fn:
+                reg_by_fname[fn] = lrec
+    except Exception:
+        reg = None
+
+    moved_items: List[Dict[str, str]] = []
     errors: List[str] = []
+    renames: Dict[str, Tuple[str, str]] = {}
+
+    # 1. Migrate legacy flat folders directly under output/final/
     for entry in list(final_root.iterdir()):
-        if entry.name in VALID_VAULTS:
-            continue
-        if not entry.is_dir() or not (entry / "video.mp4").is_file():
+        if entry.name in VALID_VAULTS or not entry.is_dir():
             continue
         meta: Dict[str, Any] = {}
         mp = entry / "meta.json"
-        if mp.is_file():
+        if mp.is_file() and mp.stat().st_size > 2:
             try:
                 meta = json.loads(mp.read_text(encoding="utf-8"))
             except Exception:
                 meta = {}
-        vault, pslug = infer_vault_and_profile(entry.name, meta)
-        dest_parent = final_root / vault / pslug
-        dest_parent.mkdir(parents=True, exist_ok=True)
-        dest_dir = dest_parent / entry.name
-        if dest_dir.exists():
+        vid_p = _find_video_mp4_in_dir(entry, meta)
+        if not vid_p:
             continue
+        old_rel = f"{entry.name}/{vid_p.name}"
+        vault, pslug = infer_vault_and_profile(old_rel, meta)
+        cap_txt = (entry / "caption.txt").read_text(encoding="utf-8", errors="ignore") if (entry / "caption.txt").is_file() else ""
+        lrec = reg_by_fname.get(old_rel) or reg_by_fname.get(f"{entry.name}/video.mp4") or {}
+        title = (
+            str(meta.get("title") or "").strip()
+            or _extract_title_from_caption(cap_txt)
+            or str(lrec.get("title") or "").strip()
+            or entry.name
+        )
+        dt = _parse_timestamp_from_legacy(entry.name, str(meta.get("created_at") or ""), vid_p.stat().st_mtime)
         try:
-            old_rel = f"{entry.name}/video.mp4"
-            new_rel = f"{vault}/{pslug}/{entry.name}/video.mp4"
-            shutil.move(str(entry), str(dest_dir))
-            if mp.name:
-                new_mp = dest_dir / "meta.json"
-                meta["vault"] = vault
-                meta["profile_slug"] = pslug
-                meta["folder"] = f"{vault}/{pslug}/{entry.name}"
-                try:
-                    new_mp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-                except Exception:
-                    pass
-            try:
-                import video_lifecycle_store
-                reg = video_lifecycle_store.load_lifecycle_registry()
-                changed = False
-                for _, rec in (reg.get("items") or {}).items():
-                    if rec.get("file_name") == old_rel:
-                        rec["file_name"] = new_rel
-                        rec["profile_slug"] = pslug
-                        changed = True
-                if changed:
-                    video_lifecycle_store.save_lifecycle_registry(reg)
-            except Exception:
-                pass
-            moved += 1
+            o_rel, n_rel = _migrate_single_folder_into_vault(
+                entry, final_root, vault=vault, pslug=pslug, title=title, dt=dt, meta=meta, old_rel=old_rel, job_map={}
+            )
+            renames[o_rel] = (n_rel, pslug)
+            renames[f"{entry.name}/video.mp4"] = (n_rel, pslug)
+            moved_items.append({"old": o_rel, "new": n_rel})
         except Exception as exc:
             errors.append(f"{entry.name}: {exc}")
-    return {"moved": moved, "errors": errors}
+
+    # 2. Migrate loose MP4 files directly under output/final/ (e.g. reup_*.mp4, final_doc_*.mp4, final_meme_pro_*.mp4)
+    for mp4 in list(final_root.iterdir()):
+        if not mp4.is_file() or mp4.suffix.lower() != ".mp4" or mp4.name.startswith("_"):
+            continue
+        old_rel = mp4.name
+        stem = mp4.stem
+        vault, pslug = infer_vault_and_profile(mp4.name, None)
+        cap_p = mp4.with_name(f"{stem}_caption.txt")
+        thumb_p = mp4.with_name(f"{stem}_thumbnail.jpg")
+        dmeta_p = mp4.with_name(f"{stem}_drive_meta.json")
+        cap_txt = cap_p.read_text(encoding="utf-8", errors="ignore") if cap_p.is_file() else ""
+
+        # Check matching reup_work/<stem>/reup_subs.ass or job_dir/reup_subs.ass or job.json
+        jpath, jdata = job_by_out.get(old_rel) or job_by_stem.get(stem) or (None, {})
+        ass_title = ""
+        if work_dir_p and (work_dir_p / stem / "reup_subs.ass").is_file():
+            ass_title = _extract_title_from_ass(work_dir_p / stem / "reup_subs.ass")
+        elif jpath and (jpath.parent / "reup_subs.ass").is_file():
+            ass_title = _extract_title_from_ass(jpath.parent / "reup_subs.ass")
+        lrec = reg_by_fname.get(old_rel) or {}
+        if jdata.get("profile_slug"):
+            pslug = slugify_profile(str(jdata["profile_slug"]), fallback=pslug)
+
+        raw_j_title = str(jdata.get("title") or "").strip()
+        if raw_j_title.startswith(("douyin:", "bilibili:", "reup_")):
+            raw_j_title = ""
+        title = (
+            ass_title
+            or _extract_title_from_caption(cap_txt)
+            or raw_j_title
+            or (str(lrec.get("title") or "").strip() if not str(lrec.get("title") or "").startswith(("douyin:", "bilibili:")) else "")
+            or stem
+        )
+        dt = _parse_timestamp_from_legacy(stem, str(jdata.get("created_at") or lrec.get("created_at") or ""), mp4.stat().st_mtime)
+
+        dest_parent = final_root / vault / pslug
+        dest_parent.mkdir(parents=True, exist_ok=True)
+        readable_name = build_readable_video_folder_name(title, dt=dt, fallback=vault, existing_parent=dest_parent)
+        dest_dir = dest_parent / readable_name
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            target_mp4 = dest_dir / f"{readable_name}.mp4"
+            shutil.move(str(mp4), str(target_mp4))
+            if cap_p.is_file():
+                shutil.move(str(cap_p), str(dest_dir / "caption.txt"))
+            if thumb_p.is_file():
+                shutil.move(str(thumb_p), str(dest_dir / "thumbnail.jpg"))
+            if dmeta_p.is_file():
+                shutil.move(str(dmeta_p), str(dest_dir / "drive_meta.json"))
+            meta_payload = {
+                "folder": f"{vault}/{pslug}/{readable_name}",
+                "source": "reup" if vault == "reup" else "threads",
+                "vault": vault,
+                "profile_slug": pslug,
+                "title": title,
+                "video_file": f"{readable_name}.mp4",
+                "thumbnail_file": "thumbnail.jpg" if (dest_dir / "thumbnail.jpg").is_file() else "",
+                "caption_file": "caption.txt" if (dest_dir / "caption.txt").is_file() else "",
+                "migrated_from": old_rel,
+                "created_at": dt.isoformat(),
+            }
+            (dest_dir / "meta.json").write_text(json.dumps(meta_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            new_rel = f"{vault}/{pslug}/{readable_name}/{readable_name}.mp4"
+            renames[old_rel] = (new_rel, pslug)
+            moved_items.append({"old": old_rel, "new": new_rel})
+        except Exception as exc:
+            errors.append(f"{mp4.name}: {exc}")
+
+    # 3. Also normalize any ugly existing job_id/old dirs inside output/final/{threads,reup}/<profile>/<dir>/video.mp4
+    for v_name in VALID_VAULTS:
+        v_dir = final_root / v_name
+        if not v_dir.is_dir():
+            continue
+        for p_dir in v_dir.iterdir():
+            if not p_dir.is_dir():
+                continue
+            pslug = p_dir.name
+            for entry in list(p_dir.iterdir()):
+                if not entry.is_dir():
+                    continue
+                meta_p = entry / "meta.json"
+                meta: Dict[str, Any] = {}
+                if meta_p.is_file() and meta_p.stat().st_size > 2:
+                    try:
+                        meta = json.loads(meta_p.read_text(encoding="utf-8"))
+                    except Exception:
+                        meta = {}
+                vid_p = _find_video_mp4_in_dir(entry, meta)
+                if not vid_p:
+                    continue
+                is_ugly_dir = bool(re.match(r"^(?:reup_|final_doc_|vid_|story_|20\d{6}_\d{6}_)", entry.name))
+                is_generic_mp4 = (vid_p.name == "video.mp4" and entry.name != "video")
+                if not (is_ugly_dir or is_generic_mp4):
+                    continue
+                old_rel = f"{v_name}/{pslug}/{entry.name}/{vid_p.name}"
+                cap_txt = (entry / "caption.txt").read_text(encoding="utf-8", errors="ignore") if (entry / "caption.txt").is_file() else ""
+                lrec = reg_by_fname.get(old_rel) or {}
+                _, jdata = job_by_out.get(old_rel) or job_by_stem.get(entry.name) or (None, {})
+                title = (
+                    str(meta.get("title") or "").strip()
+                    or _extract_title_from_caption(cap_txt)
+                    or str(jdata.get("title") or "").strip()
+                    or str(lrec.get("title") or "").strip()
+                    or entry.name
+                )
+                dt = _parse_timestamp_from_legacy(entry.name, str(meta.get("created_at") or ""), vid_p.stat().st_mtime)
+                try:
+                    if is_ugly_dir:
+                        o_rel, n_rel = _migrate_single_folder_into_vault(
+                            entry, final_root, vault=v_name, pslug=pslug, title=title, dt=dt, meta=meta, old_rel=old_rel, job_map={}
+                        )
+                    else:
+                        # Folder name is already readable; just rename `video.mp4` -> `<entry.name>.mp4`
+                        target_mp4 = entry / f"{entry.name}.mp4"
+                        if vid_p != target_mp4 and not target_mp4.exists():
+                            vid_p.replace(target_mp4)
+                        n_rel = f"{v_name}/{pslug}/{entry.name}/{target_mp4.name}"
+                        meta["video_file"] = target_mp4.name
+                        meta["folder"] = f"{v_name}/{pslug}/{entry.name}"
+                        meta_p.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+                        o_rel = old_rel
+                    renames[o_rel] = (n_rel, pslug)
+                    moved_items.append({"old": o_rel, "new": n_rel})
+                except Exception as exc:
+                    errors.append(f"{old_rel}: {exc}")
+
+    # 4. Propagate renamed file paths back to video_lifecycle_store and job.json
+    if renames and reg is not None:
+        try:
+            import video_lifecycle_store
+            changed = False
+            for _, rec in (reg.get("items") or {}).items():
+                fn = str(rec.get("file_name") or "").strip().replace("\\", "/")
+                if fn in renames:
+                    new_rel, new_pslug = renames[fn]
+                    rec["file_name"] = new_rel
+                    rec["profile_slug"] = new_pslug
+                    changed = True
+            if changed:
+                video_lifecycle_store.save_lifecycle_registry(reg)
+        except Exception:
+            pass
+
+    if renames and work_dir_p and work_dir_p.is_dir():
+        for jp, jdata in list(job_by_out.values()) + list(job_by_stem.values()):
+            ofn = str(jdata.get("output_filename") or "").strip().replace("\\", "/")
+            if ofn in renames:
+                new_rel, _ = renames[ofn]
+                jdata["output_filename"] = new_rel
+                jdata["video_path"] = str(final_root / new_rel)
+                try:
+                    jp.write_text(json.dumps(jdata, ensure_ascii=False, indent=2), encoding="utf-8")
+                except Exception:
+                    pass
+
+    return {"moved": len(moved_items), "items": moved_items, "errors": errors}

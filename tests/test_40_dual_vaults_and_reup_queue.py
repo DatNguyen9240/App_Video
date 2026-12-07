@@ -171,6 +171,8 @@ def test_reup_multi_worker_queue_allows_adding_while_threads_and_reup_running(tm
     monkeypatch.setattr(vault_manager, "DEFAULT_PROFILES_PATH", prof_path)
     monkeypatch.setattr(vls, "DEFAULT_REGISTRY_PATH", tmp_path / "lifecycle.json")
     monkeypatch.setattr(vls, "_load_db_registry_payload", lambda: None)
+    monkeypatch.setattr(vls, "_save_db_registry_payload", lambda *_a, **_kw: None)
+    monkeypatch.setattr(app_ui, "_auto_push_rendered_to_drive", lambda *_a, **_kw: None)
 
     rs_mod = app_ui.load_mod("reup_settings", "reup_settings.py")
     monkeypatch.setattr(rs_mod, "DEFAULT_REUP_SETTINGS_PATH", rs_path)
@@ -262,14 +264,14 @@ def test_reup_multi_worker_queue_allows_adding_while_threads_and_reup_running(tm
         assert all_done_event.wait(timeout=15), f"Timed out waiting for 3 parallel reup jobs: {state}"
         assert state["peak"] == 2
         assert len(outputs) == 3
-        assert all(o.startswith("reup/") and o.endswith("/video.mp4") for o in outputs)
+        assert all(o.startswith("reup/") and o.endswith(".mp4") for o in outputs)
     finally:
         _set_tracker_idle()
         if getattr(app_ui, "_creator_reup_executor", None) is not None:
-            app_ui._creator_reup_executor.shutdown(wait=False)
+            app_ui._creator_reup_executor.shutdown(wait=True)
             app_ui._creator_reup_executor = None
         if getattr(reup_studio.service, "_REUP_EXECUTOR", None) is not None:
-            reup_studio.service._REUP_EXECUTOR.shutdown(wait=False)
+            reup_studio.service._REUP_EXECUTOR.shutdown(wait=True)
             reup_studio.service._REUP_EXECUTOR = None
 
 

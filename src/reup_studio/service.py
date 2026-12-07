@@ -674,16 +674,24 @@ def run_render_stage(
         profile_name = str(job.get("profile_name") or "").strip()
         try:
             import vault_manager
+            pslug_clean = vault_manager.slugify_profile(profile_slug, fallback="default")
+            folder_name = vault_manager.build_readable_video_folder_name(
+                str(job.get("title") or job_id),
+                fallback="reup",
+                existing_parent=os.path.join(reup_pipeline.FINAL_DIR, "reup", pslug_clean),
+            )
             rel_folder, vf_path = vault_manager.resolve_vault_output_dir(
-                reup_pipeline.FINAL_DIR, "reup", profile_slug, job_id
+                reup_pipeline.FINAL_DIR, "reup", profile_slug, folder_name
             )
             video_folder = str(vf_path)
-            out_name = f"{rel_folder}/video.mp4"
+            mp4_filename = f"{os.path.basename(rel_folder)}.mp4"
+            out_name = f"{rel_folder}/{mp4_filename}"
         except Exception:
+            mp4_filename = f"{job_id}.mp4"
             video_folder = os.path.join(reup_pipeline.FINAL_DIR, "reup", profile_slug, job_id)
             os.makedirs(video_folder, exist_ok=True)
-            out_name = f"reup/{profile_slug}/{job_id}/video.mp4"
-        out_mp4 = os.path.join(video_folder, "video.mp4")
+            out_name = f"reup/{profile_slug}/{job_id}/{mp4_filename}"
+        out_mp4 = os.path.join(video_folder, mp4_filename)
         reup_pipeline.render_reup_video(
             source_video=source_video,
             mixed_audio_wav=mixed_wav,
@@ -740,7 +748,7 @@ def run_render_stage(
                     "creator_name": str(job.get("creator_name") or ""),
                     "title": str(job.get("title") or job_id),
                     "duration_sec": round(float(dur_sec or 0.0), 2),
-                    "video_file": "video.mp4",
+                    "video_file": mp4_filename,
                     "thumbnail_file": "thumbnail.jpg" if os.path.exists(thumb_jpg) else "",
                     "thumbnail_source": thumb_meta.get("source", ""),
                     "thumbnail_variables": thumb_meta.get("variables", {}),

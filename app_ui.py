@@ -13809,7 +13809,18 @@ def api_create_video_one_click():
 
                 _render_all_cards_helper(post, theme=card_theme, platform="documentary")
 
-                out_name = f"final_doc_{datetime.now().strftime('%Y%m%d_%H%M%S')}.mp4"
+                import vault_manager
+                pslug_doc = vault_manager.slugify_profile(str(getattr(post, "profile_slug", "") or "default"), fallback="default")
+                doc_folder_name = vault_manager.build_readable_video_folder_name(
+                    story_title,
+                    fallback="phim-tu-lieu",
+                    existing_parent=os.path.join(FINAL_DIR, "threads", pslug_doc),
+                )
+                doc_rel_dir, doc_abs_dir = vault_manager.resolve_vault_output_dir(
+                    FINAL_DIR, "threads", pslug_doc, doc_folder_name
+                )
+                doc_mp4_name = f"{os.path.basename(doc_rel_dir)}.mp4"
+                out_name = f"{doc_rel_dir}/{doc_mp4_name}"
                 visual_builder_mod.render_visual_documentary_video(
                     story_title=story_title,
                     story_badge=story_badge,
@@ -13818,6 +13829,18 @@ def api_create_video_one_click():
                     tracker=tracker,
                     motion_style=sets.get("motion_style", "tiktok_split"),
                 )
+                try:
+                    with open(os.path.join(str(doc_abs_dir), "meta.json"), "w", encoding="utf-8") as mf:
+                        json.dump({
+                            "folder": doc_rel_dir,
+                            "source": "threads",
+                            "vault": "threads",
+                            "profile_slug": pslug_doc,
+                            "title": story_title,
+                            "video_file": doc_mp4_name,
+                        }, mf, ensure_ascii=False, indent=2)
+                except Exception:
+                    pass
                 _auto_push_rendered_to_drive(out_name)
                 return
 
@@ -14210,11 +14233,19 @@ def _async_render_worker(post_obj, bg_mode, card_theme, layout_preset="split_scr
                 if not sc.get("voice"):
                     sc["voice"] = p_voice
 
-            pslug = str(getattr(post_obj, "profile_slug", "") or "default").strip() or "default"
+            import vault_manager
+            pslug = vault_manager.slugify_profile(str(getattr(post_obj, "profile_slug", "") or "default"), fallback="default")
             pname = str(getattr(post_obj, "profile_name", "") or pslug)
-            doc_folder = f"threads/{pslug}/final_doc_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-            os.makedirs(os.path.join(FINAL_DIR, doc_folder), exist_ok=True)
-            out_name = f"{doc_folder}/video.mp4"
+            doc_folder_name = vault_manager.build_readable_video_folder_name(
+                story_title,
+                fallback="phim-tu-lieu",
+                existing_parent=os.path.join(FINAL_DIR, "threads", pslug),
+            )
+            doc_folder, doc_abs_dir = vault_manager.resolve_vault_output_dir(
+                FINAL_DIR, "threads", pslug, doc_folder_name
+            )
+            doc_mp4_name = f"{os.path.basename(doc_folder)}.mp4"
+            out_name = f"{doc_folder}/{doc_mp4_name}"
             visual_builder_mod.render_visual_documentary_video(
                 story_title=story_title,
                 story_badge=story_badge,
@@ -14223,6 +14254,19 @@ def _async_render_worker(post_obj, bg_mode, card_theme, layout_preset="split_scr
                 tracker=tracker,
                 motion_style=motion_style,
             )
+            try:
+                with open(os.path.join(str(doc_abs_dir), "meta.json"), "w", encoding="utf-8") as mf:
+                    json.dump({
+                        "folder": doc_folder,
+                        "source": "threads",
+                        "vault": "threads",
+                        "profile_slug": pslug,
+                        "profile_name": pname,
+                        "title": story_title,
+                        "video_file": doc_mp4_name,
+                    }, mf, ensure_ascii=False, indent=2)
+            except Exception:
+                pass
             _auto_push_rendered_to_drive(
                 out_name,
                 post_obj=post_obj,
@@ -16599,8 +16643,6 @@ def api_creator_reup_run_selected():
                 return
 
             merged_rs = rs_mod.merge_with_defaults({**rs_mod.load_reup_settings(), **body_rs})
-            out_rel = f"reup/{pslug}/{sj_id}/video.mp4"
-            os.makedirs(os.path.join(FINAL_DIR, "reup", pslug, sj_id), exist_ok=True)
             res = reup_mod.run_reup_pipeline(
                 source_url=job["source_url"],
                 voice=safe_job_cfg["voice"],
@@ -16614,11 +16656,11 @@ def api_creator_reup_run_selected():
                 browser_cookies=local_browser_cookies,
                 bgm_choice=safe_job_cfg["bgm_choice"],
                 custom_cookies=local_custom_cookies,
-                output_filename=out_rel,
+                output_filename="",
                 profile_slug=pslug,
                 reup_settings=merged_rs,
             )
-            vid_fname = res.get("video_filename") or out_rel
+            vid_fname = res.get("video_filename") or f"reup/{pslug}/{sj_id}/{sj_id}.mp4"
             out_path = str(res.get("video_path") or os.path.join(FINAL_DIR, vid_fname))
 
             # Ensure meta.json sits alongside video for Vault & Drive uploader
@@ -16629,12 +16671,13 @@ def api_creator_reup_run_selected():
                     with open(meta_p, "r", encoding="utf-8") as mf:
                         meta_data = json.load(mf)
                 meta_data.update({
-                    "title": res.get("title") or vtitle,
+                    "title": res.get("video_title") or res.get("title") or meta_data.get("title") or vtitle,
                     "source": "reup",
                     "vault": "reup",
                     "profile_slug": pslug,
                     "profile_name": pname,
                     "creator_name": cname,
+                    "video_file": os.path.basename(vid_fname),
                     "duration_sec": res.get("duration_sec") or meta_data.get("duration_sec") or 0,
                 })
                 with open(meta_p, "w", encoding="utf-8") as mf:

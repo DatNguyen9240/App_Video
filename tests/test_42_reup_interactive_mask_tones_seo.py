@@ -193,3 +193,112 @@ def test_regenerate_meta_and_ui_links_and_controls(tmp_path, monkeypatch):
         "Tùy chỉnh Hồ sơ & Từ điển Dịch Đa Tone",
     ):
         assert expected in html, f"Missing UI element: {expected}"
+
+
+def test_readable_vietnamese_naming_and_legacy_migration(tmp_path, monkeypatch):
+    from datetime import datetime
+    import vault_manager
+    import video_lifecycle_store
+
+    monkeypatch.setattr(video_lifecycle_store, "DEFAULT_REGISTRY_PATH", tmp_path / "lifecycle.json")
+    monkeypatch.setattr(video_lifecycle_store, "_load_db_registry_payload", lambda: None)
+    monkeypatch.setattr(video_lifecycle_store, "_save_db_registry_payload", lambda *_a, **_kw: None)
+
+    assert vault_manager.slugify_vietnamese("Topic: Đừng để mất tiền 2026!") == "dung-de-mat-tien-2026"
+    assert vault_manager.slugify_profile("Đời Sống Gen Z") == "doi_song_gen_z"
+
+    dt = datetime(2026, 12, 7, 9, 30)
+    base_parent = tmp_path / "collision"
+    base_parent.mkdir(parents=True)
+    first_name = vault_manager.build_readable_video_folder_name("Đừng bỏ lỡ clip này", dt=dt, existing_parent=base_parent)
+    assert first_name == "2026-12-07_09h30_dung-bo-lo-clip-nay"
+    (base_parent / first_name).mkdir()
+    second_name = vault_manager.build_readable_video_folder_name("Đừng bỏ lỡ clip này", dt=dt, existing_parent=base_parent)
+    assert second_name == "2026-12-07_09h30_dung-bo-lo-clip-nay_2"
+
+    # Backward-compatible reader supports both <folder>.mp4 and legacy video.mp4
+    final_dir = tmp_path / "final"
+    work_dir = tmp_path / "reup_work"
+
+    new_style_dir = final_dir / "threads" / "default" / "2026-12-07_10h00_test-ten-moi"
+    new_style_dir.mkdir(parents=True)
+    (new_style_dir / "2026-12-07_10h00_test-ten-moi.mp4").write_bytes(b"mp4-new")
+    (new_style_dir / "meta.json").write_text(json.dumps({"title": "Test Tên Mới", "vault": "threads"}), encoding="utf-8")
+    rec_new = vault_manager._read_video_dir_record(new_style_dir, final_dir.resolve(), vault_hint="threads", profile_slug_hint="default")
+    assert rec_new is not None
+    assert rec_new["rel_video"] == "threads/default/2026-12-07_10h00_test-ten-moi/2026-12-07_10h00_test-ten-moi.mp4"
+
+    legacy_dir = final_dir / "threads" / "default" / "2026-12-07_10h01_legacy-video"
+    legacy_dir.mkdir(parents=True)
+    (legacy_dir / "video.mp4").write_bytes(b"mp4-old")
+    (legacy_dir / "meta.json").write_text(json.dumps({"title": "Legacy Video", "vault": "threads"}), encoding="utf-8")
+    rec_old = vault_manager._read_video_dir_record(legacy_dir, final_dir.resolve(), vault_hint="threads", profile_slug_hint="default")
+    assert rec_old is not None
+    assert rec_old["rel_video"] == "threads/default/2026-12-07_10h01_legacy-video/video.mp4"
+
+    # Prepare 3 unreadable legacy items to migrate:
+    # 1) Flat timestamp folder under output/final
+    flat_dir = final_dir / "20261205_144417_abc"
+    flat_dir.mkdir(parents=True)
+    (flat_dir / "video.mp4").write_bytes(b"flat-mp4")
+    (flat_dir / "meta.json").write_text(
+        json.dumps({"title": "Topic: Đến độ tuổi này đừng nghe ai", "vault": "threads", "profile_slug": "default"}),
+        encoding="utf-8",
+    )
+
+    # 2) Loose reup_*.mp4 paired with an ASS title in reup_work_dir
+    (final_dir / "reup_12345.mp4").write_bytes(b"loose-reup")
+    job_ass_dir = work_dir / "job_12345"
+    job_ass_dir.mkdir(parents=True)
+    (job_ass_dir / "reup_subs.ass").write_text(
+        "[Events]\nDialogue: 0,0:00:00.00,0:00:03.00,Title,,0,0,0,,THẢM HỌA ĐẶC BIỆT P1\n",
+        encoding="utf-8",
+    )
+    (job_ass_dir / "job.json").write_text(
+        json.dumps({"job_id": "job_12345", "output_filename": "reup_12345.mp4", "video_path": str(final_dir / "reup_12345.mp4")}),
+        encoding="utf-8",
+    )
+
+    # 3) Ugly reup/<profile>/<job_id>/video.mp4 folder
+    ugly_reup_dir = final_dir / "reup" / "default" / "reup_job_99"
+    ugly_reup_dir.mkdir(parents=True)
+    (ugly_reup_dir / "video.mp4").write_bytes(b"ugly-reup")
+    (ugly_reup_dir / "caption.txt").write_text("Cú lừa ngoạn mục đêm khuya\n\n#drama #xuhuong", encoding="utf-8")
+    (work_dir / "reup_job_99").mkdir(parents=True)
+    (work_dir / "reup_job_99" / "job.json").write_text(
+        json.dumps({"job_id": "reup_job_99", "output_filename": "reup/default/reup_job_99/video.mp4"}),
+        encoding="utf-8",
+    )
+
+    video_lifecycle_store.upsert_lifecycle_record(
+        {"id": "rec_ugly", "file_name": "reup/default/reup_job_99/video.mp4", "title": "Cú lừa ngoạn mục đêm khuya", "status": "rendered"},
+        registry_path=tmp_path / "lifecycle.json",
+        sync_db=False,
+    )
+
+    res = vault_manager.migrate_legacy_videos_to_vaults(final_dir, reup_work_dir=work_dir)
+    assert res["errors"] == []
+    assert res["moved"] >= 4  # 3 legacy items + new_style already clean or legacy_dir renamed if needed
+
+    assert not flat_dir.exists()
+    assert not (final_dir / "reup_12345.mp4").exists()
+    assert not ugly_reup_dir.exists()
+
+    threads_folders = [p.name for p in (final_dir / "threads" / "default").iterdir() if p.is_dir()]
+    assert any("den-do-tuoi-nay-dung-nghe-ai" in name for name in threads_folders)
+
+    reup_folders = [p.name for p in (final_dir / "reup" / "default").iterdir() if p.is_dir()]
+    assert any("tham-hoa-dac-biet-p1" in name for name in reup_folders)
+    assert any("cu-lua-ngoan-muc-dem-khuya" in name for name in reup_folders)
+
+    for folder_path in (final_dir / "reup" / "default").iterdir():
+        assert (folder_path / f"{folder_path.name}.mp4").is_file()
+
+    updated_job99 = json.loads((work_dir / "reup_job_99" / "job.json").read_text(encoding="utf-8"))
+    assert updated_job99["output_filename"].endswith(".mp4")
+    assert not updated_job99["output_filename"].endswith("/video.mp4")
+    assert "cu-lua-ngoan-muc-dem-khuya" in updated_job99["output_filename"]
+
+    reg = video_lifecycle_store.load_lifecycle_registry(tmp_path / "lifecycle.json", sync_db=False)
+    assert reg["items"]["rec_ugly"]["file_name"] == updated_job99["output_filename"]
+

@@ -51,6 +51,7 @@ def test_reup_studio_job_store_crud_and_segments(tmp_path):
 
 def test_dashboard_and_reup_jobs_flask_endpoints(tmp_path, monkeypatch):
     monkeypatch.setenv("REUP_STUDIO_WORK_DIR", str(tmp_path / "reup_work"))
+    monkeypatch.setattr(reup_studio, "start_job_async", lambda *a, **kw: None)
     monkeypatch.setattr(reup_studio.service, "start_job_async", lambda *a, **kw: None)
 
     app_ui.app.config["TESTING"] = True

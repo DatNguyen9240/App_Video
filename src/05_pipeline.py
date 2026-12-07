@@ -1622,22 +1622,29 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
 
         # BƯỚC 5: DỰNG PHIM ĐA LỚP & CAMERA MOTION (60 FPS + SLIDE-UP + LOSSLESS CRF 18)
         tracker.start_step("composite", "FFmpeg dựng phim 60 FPS, hiệu ứng trượt thẻ Slide-Up & Camera Shake...", 85)
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        safe_slug = re.sub(r"[^a-zA-Z0-9]+", "_", raw_title)[:32].strip("_").lower() or "threads"
-        folder_name = f"{timestamp}_{safe_slug}"
         profile_slug = str(getattr(post, "profile_slug", "") or "default").strip() or "default"
         profile_name = str(getattr(post, "profile_name", "") or "").strip()
         try:
             import vault_manager
+            pslug_clean = vault_manager.slugify_profile(profile_slug, fallback="default")
+            folder_name = vault_manager.build_readable_video_folder_name(
+                raw_title,
+                fallback="threads",
+                existing_parent=os.path.join(FINAL_DIR, "threads", pslug_clean),
+            )
             rel_folder, vf_path = vault_manager.resolve_vault_output_dir(
                 FINAL_DIR, "threads", profile_slug, folder_name
             )
             video_folder = str(vf_path)
         except Exception:
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            safe_slug = re.sub(r"[^a-zA-Z0-9]+", "_", raw_title)[:32].strip("_").lower() or "threads"
+            folder_name = f"{timestamp}_{safe_slug}"
             rel_folder = f"threads/{profile_slug}/{folder_name}"
             video_folder = os.path.join(FINAL_DIR, "threads", profile_slug, folder_name)
             os.makedirs(video_folder, exist_ok=True)
-        final_video = os.path.join(video_folder, "video.mp4")
+        mp4_filename = f"{os.path.basename(rel_folder)}.mp4"
+        final_video = os.path.join(video_folder, mp4_filename)
 
         ass_sub_path = None
         if layout.get("enable_kinetic_subtitles", False):
@@ -1710,7 +1717,7 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
                 "author": getattr(post, "username", ""),
                 "post_text": getattr(post, "content", ""),
                 "duration_sec": round(float(total_duration or 0.0), 2),
-                "video_file": "video.mp4",
+                "video_file": mp4_filename,
                 "thumbnail_file": "thumbnail.jpg" if os.path.exists(thumb_out_path) else "",
                 "caption_file": "caption.txt",
                 "created_at": datetime.now().isoformat(),
@@ -1727,7 +1734,7 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
                 pass
 
         tracker.finish_step("export")
-        rel_video_path = f"{rel_folder}/video.mp4"
+        rel_video_path = f"{rel_folder}/{mp4_filename}"
         tracker.finish_pipeline(rel_video_path, caption_full, total_duration)
 
         return final_video

@@ -2653,9 +2653,24 @@ def run_reup_pipeline(
     )
     if not output_filename:
         p_slug = str(profile_slug or "default").strip() or "default"
-        output_filename = f"reup/{p_slug}/{job_slug}/video.mp4"
+        try:
+            import vault_manager
+            p_slug = vault_manager.slugify_profile(p_slug, fallback="default")
+            folder_name = vault_manager.build_readable_video_folder_name(
+                script_data.get("video_title") or job_slug,
+                fallback="reup",
+                existing_parent=os.path.join(FINAL_DIR, "reup", p_slug),
+            )
+            rel_folder, _vf = vault_manager.resolve_vault_output_dir(
+                FINAL_DIR, "reup", p_slug, folder_name
+            )
+            file_base = os.path.basename(rel_folder)
+            output_filename = f"{rel_folder}/{file_base}.mp4"
+        except Exception:
+            output_filename = f"reup/{p_slug}/{job_slug}/{job_slug}.mp4"
     out_mp4 = os.path.join(FINAL_DIR, output_filename)
-    os.makedirs(os.path.dirname(out_mp4), exist_ok=True)
+    out_dir = os.path.dirname(out_mp4)
+    os.makedirs(out_dir, exist_ok=True)
     render_reup_video(
         source_video=source_video,
         mixed_audio_wav=mixed_wav,
@@ -2679,7 +2694,7 @@ def run_reup_pipeline(
     default_tracker.finish_step("composite")
 
     default_tracker.start_step("export", "Đang đóng gói video Reup, thumbnail & caption SEO...", percent=96)
-    thumb_path = os.path.join(os.path.dirname(out_mp4), "thumbnail.jpg")
+    thumb_path = os.path.join(out_dir, "thumbnail.jpg")
     try:
         from reup_studio.service import _extract_preview_frame
         _extract_preview_frame(get_ffmpeg_exe(), out_mp4, thumb_path, float(dur_sec or 0.0))
@@ -2687,6 +2702,24 @@ def run_reup_pipeline(
         thumb_path = ""
 
     caption_full = f"{script_data.get('video_caption', '')}\n\n{script_data.get('hashtags', '')}".strip()
+    try:
+        with open(os.path.join(out_dir, "caption.txt"), "w", encoding="utf-8") as cf:
+            cf.write(caption_full)
+        if not os.path.exists(os.path.join(out_dir, "meta.json")):
+            with open(os.path.join(out_dir, "meta.json"), "w", encoding="utf-8") as mf:
+                json.dump({
+                    "folder": os.path.relpath(out_dir, FINAL_DIR).replace("\\", "/"),
+                    "source": "reup",
+                    "vault": "reup",
+                    "profile_slug": str(profile_slug or "default"),
+                    "title": str(script_data.get("video_title") or ""),
+                    "duration_sec": round(float(dur_sec or 0.0), 2),
+                    "video_file": os.path.basename(out_mp4),
+                    "thumbnail_file": "thumbnail.jpg" if (thumb_path and os.path.exists(thumb_path)) else "",
+                    "caption_file": "caption.txt",
+                }, mf, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
     total_dur = max(dur_sec, (enriched_segs[-1]["end_ms"] / 1000.0) if enriched_segs else 0.0)
     default_tracker.finish_step("export")
 
