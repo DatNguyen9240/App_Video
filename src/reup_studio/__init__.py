@@ -18,6 +18,7 @@ from .service import (
     set_max_workers,
     start_job_async,
     start_render_async,
+    update_mask_config,
 )
 
 __all__ = [
@@ -31,6 +32,7 @@ __all__ = [
     "list_jobs",
     "set_max_workers",
     "update_job",
+    "update_mask_config",
     "update_segments",
     "run_prepare_stage",
     "run_render_stage",

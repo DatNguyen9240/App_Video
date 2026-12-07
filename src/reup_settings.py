@@ -34,10 +34,14 @@ DEFAULT_REUP_SETTINGS: Dict[str, Any] = {
     "ocr_engine": "auto",  # auto (Gemini Vision -> EasyOCR -> OpenCV) | easyocr
     "auto_detect_sub_box": True,
     "subtitle_cover_mode": "blur_band",  # blur_band | solid_box | none
-    "mask_y_percent": 0.76,
-    "mask_height_percent": 0.18,
+    "mask_x_percent": 0.04,
+    "mask_width_percent": 0.92,
+    "mask_y_percent": 0.72,
+    "mask_height_percent": 0.14,
     "mask_bg_opacity": 0.75,
+    "auto_sync_manual_mask_to_settings": True,
     "subtitles_enabled": True,
+    "subtitle_position_mode": "at_old_sub",  # at_old_sub | below_video
     "subtitle_y_percent": 0.76,
     "subtitle_font_size": 58,
     "subtitle_color": "#FFFFFF",
@@ -97,11 +101,15 @@ def merge_with_defaults(raw: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     merged["tts_volume"] = max(0.1, min(float(merged["tts_volume"]), 2.0))
     merged["bgm_volume"] = max(0.0, min(float(merged["bgm_volume"]), 1.5))
     merged["meme_volume"] = max(0.0, min(float(merged["meme_volume"]), 2.0))
+    merged["mask_x_percent"] = max(0.0, min(float(merged.get("mask_x_percent") or 0.04), 0.90))
+    merged["mask_width_percent"] = max(0.08, min(float(merged.get("mask_width_percent") or 0.92), 1.0 - merged["mask_x_percent"]))
     merged["mask_y_percent"] = max(0.0, min(float(merged["mask_y_percent"]), 0.92))
     merged["mask_height_percent"] = max(0.04, min(float(merged["mask_height_percent"]), 0.45))
     merged["mask_bg_opacity"] = max(0.0, min(float(merged["mask_bg_opacity"]), 1.0))
     merged["subtitle_y_percent"] = max(0.05, min(float(merged["subtitle_y_percent"]), 0.95))
     merged["subtitle_font_size"] = max(24, min(int(merged["subtitle_font_size"]), 120))
+    if merged.get("subtitle_position_mode") not in ("at_old_sub", "below_video"):
+        merged["subtitle_position_mode"] = "at_old_sub"
     merged["zoom_percent"] = max(100, min(int(merged["zoom_percent"]), 125))
     merged["logo_opacity"] = max(0.1, min(float(merged["logo_opacity"]), 1.0))
     merged["max_workers"] = max(1, min(int(merged.get("max_workers") or 2), 3))

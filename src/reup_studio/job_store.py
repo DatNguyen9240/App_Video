@@ -151,6 +151,14 @@ def create_job(
         "target_account_ids": [str(a).strip() for a in (target_account_ids or []) if str(a).strip()],
         "mask_mode": eff_mask_mode,
         "mask_boxes": [],
+        "manual_mask_boxes": [],
+        "source_width": 0,
+        "source_height": 0,
+        "preview_is_rendered": False,
+        "subtitle_position_mode": str(snap.get("subtitle_position_mode") or "at_old_sub"),
+        "subtitle_y_percent": float(snap.get("subtitle_y_percent") or 0.76),
+        "subtitle_font_size": int(snap.get("subtitle_font_size") or 58),
+        "hashtags": "",
         "status": "queued",  # queued | preparing | ready_for_edit | rendering | done | failed | cancelled
         "step": "queued",
         "progress": 0,
@@ -253,6 +261,13 @@ def update_segments(
     *,
     mask_mode: Optional[str] = None,
     mask_boxes: Optional[List[Dict[str, Any]]] = None,
+    manual_mask_boxes: Optional[List[Dict[str, Any]]] = None,
+    subtitle_position_mode: Optional[str] = None,
+    subtitle_y_percent: Optional[float] = None,
+    subtitle_font_size: Optional[int] = None,
+    title: Optional[str] = None,
+    caption: Optional[str] = None,
+    hashtags: Optional[str] = None,
     target_account_ids: Optional[List[str]] = None,
     work_root: Optional[str | Path] = None,
 ) -> Optional[Dict[str, Any]]:
@@ -297,6 +312,26 @@ def update_segments(
         updates["mask_mode"] = str(mask_mode)
     if mask_boxes is not None:
         updates["mask_boxes"] = list(mask_boxes)
+    if manual_mask_boxes is not None:
+        updates["manual_mask_boxes"] = list(manual_mask_boxes)
+    if subtitle_position_mode is not None and str(subtitle_position_mode).strip() in ("at_old_sub", "below_video"):
+        updates["subtitle_position_mode"] = str(subtitle_position_mode).strip()
+    if subtitle_y_percent is not None:
+        try:
+            updates["subtitle_y_percent"] = max(0.05, min(0.95, float(subtitle_y_percent)))
+        except (TypeError, ValueError):
+            pass
+    if subtitle_font_size is not None:
+        try:
+            updates["subtitle_font_size"] = max(24, min(120, int(subtitle_font_size)))
+        except (TypeError, ValueError):
+            pass
+    if title is not None:
+        updates["title"] = str(title).strip()
+    if caption is not None:
+        updates["caption"] = str(caption).strip()
+    if hashtags is not None:
+        updates["hashtags"] = str(hashtags).strip()
     if target_account_ids is not None:
         updates["target_account_ids"] = [str(a).strip() for a in target_account_ids if str(a).strip()]
 

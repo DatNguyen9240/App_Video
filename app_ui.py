@@ -1040,7 +1040,10 @@ HTML_TEMPLATE = """
             <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-500/20 pb-3">
               <div class="min-w-0">
                 <h2 class="text-base font-bold truncate">{{ selectedReupJob.title || selectedReupJob.job_id }}</h2>
-                <div class="text-xs opacity-70 truncate">{{ selectedReupJob.source_url }}</div>
+                <a v-if="selectedReupJob.source_url" :href="selectedReupJob.source_url" target="_blank" rel="noreferrer"
+                  class="text-xs opacity-75 hover:opacity-100 hover:text-[#789575] hover:underline inline-flex items-center gap-1 truncate max-w-full">
+                  🔗 {{ selectedReupJob.source_url }} ↗
+                </a>
               </div>
               <div class="flex flex-wrap items-center gap-2">
                 <button v-if="selectedReupJob.status === 'failed'" type="button" @click="retryReupJob(selectedReupJob)" class="px-3 py-1.5 rounded-lg text-xs bg-amber-600 hover:bg-amber-500 text-white font-semibold cursor-pointer">🔄 Thử Lại</button>
@@ -1078,60 +1081,138 @@ HTML_TEMPLATE = """
               </div>
             </div>
 
-            <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-              <!-- Frame Preview + AI OCR phát hiện & che chữ tự động -->
-              <div class="lg:col-span-4 space-y-2.5">
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              <!-- Frame Preview Lớn + Che Thủ Công Kéo/Resize + AI OCR + Vị trí Sub mới -->
+              <div class="lg:col-span-5 space-y-2.5">
                 <div class="flex items-center justify-between gap-2">
-                  <div class="text-xs font-bold">Preview Frame &amp; Che chữ</div>
-                  <div class="inline-flex rounded-lg border border-slate-500/30 p-0.5 text-[10px]">
+                  <div class="text-xs font-bold">Preview Frame 9:16 &amp; Che chữ</div>
+                  <div class="inline-flex rounded-lg border border-slate-500/30 p-0.5 text-[11px]">
                     <button type="button" @click="setReupMaskMode('auto_ocr')"
-                      :class="['px-2 py-0.5 rounded font-semibold cursor-pointer', (selectedReupJob.mask_mode || 'auto_ocr') !== 'manual' ? 'datta-btn-teal' : 'opacity-75']">🤖 AI OCR</button>
+                      :class="['px-2.5 py-1 rounded font-semibold cursor-pointer transition', (selectedReupJob.mask_mode || 'auto_ocr') !== 'manual' ? 'datta-btn-teal' : 'opacity-75']">🤖 AI OCR</button>
                     <button type="button" @click="setReupMaskMode('manual')"
-                      :class="['px-2 py-0.5 rounded font-semibold cursor-pointer', (selectedReupJob.mask_mode || 'auto_ocr') === 'manual' ? 'datta-btn-teal' : 'opacity-75']">✋ Thủ công</button>
+                      :class="['px-2.5 py-1 rounded font-semibold cursor-pointer transition', (selectedReupJob.mask_mode || 'auto_ocr') === 'manual' ? 'datta-btn-teal' : 'opacity-75']">✋ Thủ công</button>
                   </div>
                 </div>
-                <div class="relative rounded-lg overflow-hidden border border-slate-500/40 bg-black aspect-[9/16] max-h-80 mx-auto flex items-center justify-center">
-                  <img v-if="selectedReupJob.preview_frame || selectedReupJob.source_video || selectedReupJob.output_filename"
-                    :src="'/api/reup/jobs/' + encodeURIComponent(selectedReupJob.job_id) + '/preview_frame?t=' + reupPreviewBust"
-                    @error="$event.target.style.display='none'"
-                    class="w-full h-full object-contain">
-                  <span v-else class="text-xs text-slate-400 px-3 text-center">Chưa có preview frame</span>
-                  <!-- Multi-box AI OCR overlay when auto_ocr active -->
-                  <template v-if="reupSettings.subtitle_cover_mode !== 'none' && (selectedReupJob.mask_mode || 'auto_ocr') !== 'manual' && (selectedReupJob.mask_boxes || []).length">
-                    <div v-for="(box, bIdx) in selectedReupJob.mask_boxes" :key="'ocrb-' + bIdx"
-                      :style="{ left: ((box.x_percent || 0.03) * 100) + '%', width: ((box.width_percent || 0.94) * 100) + '%', top: ((box.y_percent || 0.72) * 100) + '%', height: ((box.height_percent || 0.14) * 100) + '%' }"
-                      :title="box.sample_text || ('AI OCR #' + (bIdx + 1))"
-                      class="absolute border-2 border-dashed border-emerald-400 bg-emerald-500/20 pointer-events-none flex items-center justify-center text-[9px] font-bold text-white px-1 text-center">
-                      AI OCR {{ box.region || ('#' + (bIdx + 1)) }}
+
+                <!-- Stage Preview Tỷ Lệ 9:16 Lớn (340x604) Khớp Pixel FFmpeg -->
+                <div ref="reupPreviewStage"
+                  class="relative rounded-xl overflow-hidden border border-slate-500/40 bg-black aspect-[9/16] w-full max-w-[340px] mx-auto select-none touch-none shadow-lg">
+                  <template v-if="selectedReupJob.preview_frame || selectedReupJob.source_video || selectedReupJob.output_filename">
+                    <!-- Blur Backdrop khi preview là video gốc ngang -->
+                    <img v-if="!selectedReupJob.preview_is_rendered && reupPreviewFgRect.h < 98.5"
+                      :src="'/api/reup/jobs/' + encodeURIComponent(selectedReupJob.job_id) + '/preview_frame?t=' + reupPreviewBust"
+                      @error="$event.target.style.display='none'"
+                      class="absolute inset-0 w-full h-full object-cover blur-md scale-110 opacity-70 pointer-events-none">
+                    <!-- Foreground Video Frame (khớp tọa độ FFmpeg 1:1) -->
+                    <div :style="{ left: reupPreviewFgRect.x + '%', top: reupPreviewFgRect.y + '%', width: reupPreviewFgRect.w + '%', height: reupPreviewFgRect.h + '%' }"
+                      class="absolute overflow-hidden">
+                      <img :src="'/api/reup/jobs/' + encodeURIComponent(selectedReupJob.job_id) + '/preview_frame?t=' + reupPreviewBust"
+                        @error="$event.target.style.display='none'"
+                        class="w-full h-full object-cover pointer-events-none">
+
+                      <!-- Multi-box AI OCR overlay khi chế độ AI OCR đang bật -->
+                      <template v-if="reupSettings.subtitle_cover_mode !== 'none' && (selectedReupJob.mask_mode || 'auto_ocr') !== 'manual'">
+                        <template v-if="(selectedReupJob.mask_boxes || []).length">
+                          <div v-for="(box, bIdx) in selectedReupJob.mask_boxes" :key="'ocrb-' + bIdx"
+                            :style="{ left: ((box.x_percent || 0.03) * 100) + '%', width: ((box.width_percent || 0.94) * 100) + '%', top: ((box.y_percent || 0.72) * 100) + '%', height: ((box.height_percent || 0.14) * 100) + '%' }"
+                            :title="box.sample_text || ('AI OCR #' + (bIdx + 1))"
+                            class="absolute border-2 border-dashed border-emerald-400 bg-emerald-500/20 pointer-events-none flex items-center justify-center text-[10px] font-bold text-white px-1 text-center">
+                            AI OCR {{ box.region || ('#' + (bIdx + 1)) }}
+                          </div>
+                        </template>
+                        <div v-else
+                          :style="{ left: ((reupSettings.mask_x_percent || 0.04) * 100) + '%', width: ((reupSettings.mask_width_percent || 0.92) * 100) + '%', top: ((reupSettings.mask_y_percent || 0.72) * 100) + '%', height: ((reupSettings.mask_height_percent || 0.14) * 100) + '%' }"
+                          class="absolute border-2 border-dashed border-emerald-400 bg-emerald-500/20 pointer-events-none flex items-center justify-center text-[10px] font-bold text-white">
+                          AI OCR tự che khi render
+                        </div>
+                      </template>
+
+                      <!-- Hộp Che Thủ Công Tương Tác Kéo & Resize 8 Tay Nắm -->
+                      <template v-if="reupSettings.subtitle_cover_mode !== 'none' && (selectedReupJob.mask_mode || 'auto_ocr') === 'manual'">
+                        <div v-for="(mbox, mIdx) in activeManualMaskBoxes" :key="'mbox-' + mIdx"
+                          @pointerdown.stop.prevent="startMaskBoxDrag($event, mIdx, 'move')"
+                          :style="{ left: ((mbox.x_percent ?? 0.04) * 100) + '%', width: ((mbox.width_percent ?? 0.92) * 100) + '%', top: ((mbox.y_percent ?? 0.72) * 100) + '%', height: ((mbox.height_percent ?? 0.14) * 100) + '%' }"
+                          class="reup-manual-mask-box absolute border-2 border-rose-400 bg-rose-500/25 cursor-move select-none flex items-center justify-center group shadow">
+                          <span class="text-[10px] font-bold text-white bg-black/70 px-1.5 py-0.5 rounded pointer-events-none">
+                            ✋ Che #{{ mIdx + 1 }} ({{ Math.round((mbox.width_percent ?? 0.92) * 100) }}%×{{ Math.round((mbox.height_percent ?? 0.14) * 100) }}%)
+                          </span>
+                          <button v-if="activeManualMaskBoxes.length > 1" type="button" @pointerdown.stop @click.stop="removeManualMaskBox(mIdx)"
+                            class="absolute -top-2.5 right-1 w-4 h-4 rounded-full bg-rose-600 text-white text-[10px] leading-none flex items-center justify-center cursor-pointer shadow">×</button>
+                          <!-- 8 Resize Handles -->
+                          <span @pointerdown.stop.prevent="startMaskBoxDrag($event, mIdx, 'nw')" class="reup-handle-nw absolute -top-1.5 -left-1.5 w-3 h-3 bg-white border-2 border-rose-500 rounded-sm cursor-nwse-resize"></span>
+                          <span @pointerdown.stop.prevent="startMaskBoxDrag($event, mIdx, 'n')" class="reup-handle-n absolute -top-1.5 left-1/2 -translate-x-1/2 w-5 h-2.5 bg-white border border-rose-500 rounded-sm cursor-ns-resize"></span>
+                          <span @pointerdown.stop.prevent="startMaskBoxDrag($event, mIdx, 'ne')" class="reup-handle-ne absolute -top-1.5 -right-1.5 w-3 h-3 bg-white border-2 border-rose-500 rounded-sm cursor-nesw-resize"></span>
+                          <span @pointerdown.stop.prevent="startMaskBoxDrag($event, mIdx, 'e')" class="reup-handle-e absolute top-1/2 -translate-y-1/2 -right-1.5 w-2.5 h-5 bg-white border border-rose-500 rounded-sm cursor-ew-resize"></span>
+                          <span @pointerdown.stop.prevent="startMaskBoxDrag($event, mIdx, 'se')" class="reup-handle-se absolute -bottom-1.5 -right-1.5 w-3 h-3 bg-white border-2 border-rose-500 rounded-sm cursor-nwse-resize"></span>
+                          <span @pointerdown.stop.prevent="startMaskBoxDrag($event, mIdx, 's')" class="reup-handle-s absolute -bottom-1.5 left-1/2 -translate-x-1/2 w-5 h-2.5 bg-white border border-rose-500 rounded-sm cursor-ns-resize"></span>
+                          <span @pointerdown.stop.prevent="startMaskBoxDrag($event, mIdx, 'sw')" class="reup-handle-sw absolute -bottom-1.5 -left-1.5 w-3 h-3 bg-white border-2 border-rose-500 rounded-sm cursor-nesw-resize"></span>
+                          <span @pointerdown.stop.prevent="startMaskBoxDrag($event, mIdx, 'w')" class="reup-handle-w absolute top-1/2 -translate-y-1/2 -left-1.5 w-2.5 h-5 bg-white border border-rose-500 rounded-sm cursor-ew-resize"></span>
+                        </div>
+                      </template>
+                    </div>
+
+                    <!-- Khung xem trước Sub mới (ASS) — bám vùng che hoặc kéo dưới video -->
+                    <div v-if="reupSettings.subtitles_enabled !== false"
+                      @pointerdown="startSubBarDrag($event)"
+                      :style="reupPreviewSubStyle"
+                      :title="(selectedReupJob.subtitle_position_mode || reupSettings.subtitle_position_mode || 'at_old_sub') === 'below_video' ? 'Kéo lên/xuống để chỉnh vị trí Sub Việt mới' : 'Sub Việt mới tự căn gọn trên hộp che'"
+                      :class="['reup-sub-preview-bar absolute -translate-y-1/2 px-2 py-1 rounded border border-amber-300/90 bg-black/75 text-center font-bold text-amber-200 leading-tight drop-shadow',
+                        (selectedReupJob.subtitle_position_mode || reupSettings.subtitle_position_mode || 'at_old_sub') === 'below_video' ? 'cursor-ns-resize' : 'pointer-events-none']">
+                      {{ (selectedReupJob.segments && selectedReupJob.segments[0]?.vi_text) ? selectedReupJob.segments[0].vi_text : 'Phụ đề Việt hóa Gen Z sẽ hiển thị tại đây' }}
                     </div>
                   </template>
-                  <!-- Single manual or fallback overlay -->
-                  <div v-else-if="reupSettings.subtitle_cover_mode !== 'none'"
-                    :style="{ top: ((reupSettings.mask_y_percent || 0.72) * 100) + '%', height: ((reupSettings.mask_height_percent || 0.14) * 100) + '%' }"
-                    class="absolute left-[6%] right-[6%] border-2 border-dashed border-rose-400 bg-rose-500/20 pointer-events-none flex items-center justify-center text-[10px] font-bold text-white">
-                    {{ (selectedReupJob.mask_mode || 'auto_ocr') === 'manual' ? 'Che thủ công' : 'AI OCR tự che khi render' }}
+                  <div v-else class="w-full h-full flex items-center justify-center text-xs text-slate-400 px-3 text-center">Chưa có preview frame</div>
+                </div>
+
+                <!-- Công cụ nhanh dưới Preview Frame -->
+                <div class="space-y-2 text-[11px]">
+                  <div v-if="(selectedReupJob.mask_mode || 'auto_ocr') === 'manual'" class="flex items-center justify-between gap-2">
+                    <button type="button" @click="addManualMaskBox()" class="flex-1 py-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-400 font-semibold cursor-pointer">+ Thêm vùng che</button>
+                    <button type="button" @click="resetManualMaskBoxes()" class="px-3 py-1.5 rounded-lg border border-slate-500/30 font-semibold cursor-pointer">Đặt lại</button>
+                  </div>
+                  <div v-else class="flex items-center justify-between gap-2">
+                    <button type="button" @click="detectSelectedJobOcr()" :disabled="isDetectingJobOcr"
+                      class="w-full py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-400 font-semibold cursor-pointer disabled:opacity-50">
+                      {{ isDetectingJobOcr ? '⏳ Đang quét AI OCR...' : '🔍 Quét AI OCR phát hiện chữ ngay' }}
+                    </button>
+                  </div>
+
+                  <!-- Tùy chọn Vị trí Sub Việt Mới -->
+                  <div class="p-2 rounded-lg border border-slate-500/25 space-y-1.5">
+                    <div class="font-semibold opacity-85">📍 Vị trí Sub Việt mới:</div>
+                    <div class="grid grid-cols-2 gap-1.5">
+                      <button type="button" @click="setReupSubtitlePositionMode('at_old_sub')"
+                        :class="['py-1.5 px-2 rounded-lg border font-semibold cursor-pointer transition', (selectedReupJob.subtitle_position_mode || reupSettings.subtitle_position_mode || 'at_old_sub') === 'at_old_sub' ? 'datta-btn-teal border-transparent' : 'border-slate-500/30 opacity-80']">📍 Tại vị trí sub cũ</button>
+                      <button type="button" @click="setReupSubtitlePositionMode('below_video')"
+                        :class="['py-1.5 px-2 rounded-lg border font-semibold cursor-pointer transition', (selectedReupJob.subtitle_position_mode || reupSettings.subtitle_position_mode || 'at_old_sub') === 'below_video' ? 'datta-btn-teal border-transparent' : 'border-slate-500/30 opacity-80']">⬇️ Ở dưới video</button>
+                    </div>
+                  </div>
+
+                  <label class="flex items-center gap-2 cursor-pointer px-1">
+                    <input type="checkbox" v-model="reupSettings.auto_sync_manual_mask_to_settings" class="accent-[#789575]">
+                    <span>Tự chỉnh cỡ chữ ({{ selectedReupJob.subtitle_font_size || reupSettings.subtitle_font_size || 58 }}px) &amp; Setup theo khung vừa kéo</span>
+                  </label>
+
+                  <div class="grid grid-cols-4 gap-1.5">
+                    <div>
+                      <label class="opacity-70 block truncate">Che Y</label>
+                      <input v-model.number="reupSettings.mask_y_percent" @change="onManualNumericMaskChange()" type="number" step="0.02" min="0" max="0.92" class="w-full glass-input rounded px-1.5 py-1">
+                    </div>
+                    <div>
+                      <label class="opacity-70 block truncate">Cao H</label>
+                      <input v-model.number="reupSettings.mask_height_percent" @change="onManualNumericMaskChange()" type="number" step="0.02" min="0.04" max="0.45" class="w-full glass-input rounded px-1.5 py-1">
+                    </div>
+                    <div>
+                      <label class="opacity-70 block truncate">Cỡ Sub</label>
+                      <input v-model.number="reupSettings.subtitle_font_size" @change="onManualFontOrSubYChange()" type="number" step="2" min="24" max="96" class="w-full glass-input rounded px-1.5 py-1">
+                    </div>
+                    <div>
+                      <label class="opacity-70 block truncate">Sub Y</label>
+                      <input v-model.number="reupSettings.subtitle_y_percent" @change="onManualFontOrSubYChange()" type="number" step="0.02" min="0.1" max="0.95" class="w-full glass-input rounded px-1.5 py-1">
+                    </div>
                   </div>
                 </div>
-                <div class="flex items-center justify-between gap-2 text-[11px]">
-                  <button type="button" @click="detectSelectedJobOcr()" :disabled="isDetectingJobOcr"
-                    class="w-full py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-400 font-semibold cursor-pointer disabled:opacity-50">
-                    {{ isDetectingJobOcr ? '⏳ Đang quét AI OCR...' : '🔍 Quét AI OCR phát hiện chữ ngay' }}
-                  </button>
-                </div>
-                <div class="grid grid-cols-3 gap-1.5 text-[11px]">
-                  <div>
-                    <label class="opacity-70">Che Y (0-0.9)</label>
-                    <input v-model.number="reupSettings.mask_y_percent" @input="setReupMaskMode('manual')" type="number" step="0.02" min="0" max="0.9" class="w-full glass-input rounded px-2 py-1">
-                  </div>
-                  <div>
-                    <label class="opacity-70">Cao H (0.06-0.4)</label>
-                    <input v-model.number="reupSettings.mask_height_percent" @input="setReupMaskMode('manual')" type="number" step="0.02" min="0.06" max="0.4" class="w-full glass-input rounded px-2 py-1">
-                  </div>
-                  <div>
-                    <label class="opacity-70">Sub mới Y</label>
-                    <input v-model.number="reupSettings.subtitle_y_percent" type="number" step="0.02" min="0.1" max="0.95" class="w-full glass-input rounded px-2 py-1">
-                  </div>
-                </div>
+
                 <div v-if="selectedReupJob.detected_subtitle_band?.detected" class="p-2 rounded bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-400">
                   🎯 AI OCR ({{ selectedReupJob.detected_subtitle_band.source }}): {{ (selectedReupJob.mask_boxes || []).length || 1 }} vùng chữ • Y={{ Math.round((selectedReupJob.detected_subtitle_band.mask_y_percent || 0.72) * 100) }}% • Cao {{ Math.round((selectedReupJob.detected_subtitle_band.mask_height_percent || 0.14) * 100) }}%
                 </div>
@@ -1141,17 +1222,42 @@ HTML_TEMPLATE = """
                 </div>
               </div>
 
-              <!-- Bảng sửa từng câu thoại (Segment Editor) -->
-              <div class="lg:col-span-8 space-y-3">
+              <!-- Cột phải: Title/Hashtag Gen Z SEO + Bảng sửa từng câu thoại -->
+              <div class="lg:col-span-7 space-y-3">
+                <!-- Title + Caption + Hashtags Editor -->
+                <div class="p-3 rounded-xl border border-[#789575]/35 bg-[#789575]/5 space-y-2 text-xs">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="font-bold">✨ Tiêu đề, Caption &amp; Hashtags ({{ reup.translationMode || 'genz_viet' }})</span>
+                    <button type="button" @click="regenerateSelectedReupMeta()" :disabled="isRegeneratingReupMeta"
+                      class="px-2.5 py-1 rounded-lg datta-btn-purple text-[11px] cursor-pointer disabled:opacity-50">
+                      {{ isRegeneratingReupMeta ? '⏳ Đang viết lại...' : '✨ AI Tạo Title & Hashtag' }}
+                    </button>
+                  </div>
+                  <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    <div>
+                      <label class="text-[11px] opacity-75 block mb-0.5">Tiêu đề video</label>
+                      <input v-model="selectedReupJob.title" @input="reupSegmentsDirty = true" type="text" placeholder="Tiêu đề bắt trend cuốn hút..." class="w-full glass-input rounded-lg px-2.5 py-1.5 text-xs">
+                    </div>
+                    <div>
+                      <label class="text-[11px] opacity-75 block mb-0.5">Hashtags</label>
+                      <input v-model="selectedReupJob.hashtags" @input="reupSegmentsDirty = true" type="text" placeholder="#genz #xuhuong #viral #shorts" class="w-full glass-input rounded-lg px-2.5 py-1.5 text-xs font-mono">
+                    </div>
+                  </div>
+                  <div>
+                    <label class="text-[11px] opacity-75 block mb-0.5">Caption mô tả khi đăng</label>
+                    <textarea v-model="selectedReupJob.caption" @input="reupSegmentsDirty = true" rows="2" placeholder="Caption kéo tương tác..." class="w-full glass-input rounded-lg px-2.5 py-1.5 text-xs"></textarea>
+                  </div>
+                </div>
+
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                  <div class="text-xs font-bold">Biên tập từng câu thoại Gen Z ({{ (selectedReupJob.segments || []).length }} câu)</div>
-                  <span class="text-[11px] opacity-70">Chuẩn khẩu ngữ Gen Z VN • Tự động tách &amp; lách từ nhạy cảm khi đọc TTS</span>
+                  <div class="text-xs font-bold">Biên tập từng câu thoại ({{ (selectedReupJob.segments || []).length }} câu)</div>
+                  <span class="text-[11px] opacity-70">Chuẩn theo Tone đã chọn • Lọc CJK &amp; sạch câu trước khi đọc TTS</span>
                 </div>
 
                 <div v-if="!(selectedReupJob.segments || []).length" class="p-6 rounded-xl border border-slate-500/25 text-center text-xs opacity-70">
                   Job đang xử lý hoặc chưa có danh sách câu thoại. Khi bóc thoại xong, toàn bộ câu thoại sẽ hiện ở đây để bạn chỉnh sửa trực tiếp.
                 </div>
-                <div v-else class="space-y-2 max-h-96 overflow-y-auto pr-1">
+                <div v-else class="space-y-2 max-h-[430px] overflow-y-auto pr-1">
                   <div v-for="(seg, sIdx) in (selectedReupJob.segments || [])" :key="sIdx" class="p-2.5 rounded-lg border border-slate-500/25 space-y-1">
                     <div class="flex items-center justify-between text-[11px] opacity-70 font-mono">
                       <span>Câu #{{ seg.id || (sIdx + 1) }} • {{ (seg.start_ms / 1000).toFixed(1) }}s - {{ (seg.end_ms / 1000).toFixed(1) }}s</span>
@@ -1166,7 +1272,7 @@ HTML_TEMPLATE = """
                   <div class="flex flex-wrap items-center gap-2">
                     <a :href="'/api/video/' + encodeURIComponent(selectedReupJob.output_filename)" target="_blank" class="px-3 py-1 rounded datta-btn-teal">Mở / Tải MP4</a>
                     <a v-if="selectedReupJob.drive_url" :href="selectedReupJob.drive_url" target="_blank" rel="noreferrer" class="px-3 py-1 rounded border border-emerald-500/40 text-emerald-400 font-semibold hover:underline">☁️ Drive ↗</a>
-                    <button type="button" @click="openAutopub('create', { rel_video: selectedReupJob.output_filename, title: selectedReupJob.title || selectedReupJob.output_filename, caption: selectedReupJob.caption || '', vault: 'reup', profileSlug: selectedReupJob.profile_slug || 'default', profileName: selectedReupJob.profile_name || '', creatorName: selectedReupJob.creator_name || '', targetAccountIds: selectedReupJob.target_account_ids || [] })" class="px-3 py-1 rounded datta-btn-purple cursor-pointer">🚀 Đăng 1-Click ({{ (selectedReupJob.target_account_ids || []).length || 'Profile' }})</button>
+                    <button type="button" @click="openAutopub('create', { rel_video: selectedReupJob.output_filename, title: selectedReupJob.title || selectedReupJob.output_filename, caption: [selectedReupJob.caption, selectedReupJob.hashtags].filter(Boolean).join(String.fromCharCode(10, 10)), vault: 'reup', profileSlug: selectedReupJob.profile_slug || 'default', profileName: selectedReupJob.profile_name || '', creatorName: selectedReupJob.creator_name || '', targetAccountIds: selectedReupJob.target_account_ids || [] })" class="px-3 py-1 rounded datta-btn-purple cursor-pointer">🚀 Đăng 1-Click ({{ (selectedReupJob.target_account_ids || []).length || 'Profile' }})</button>
                   </div>
                 </div>
               </div>
@@ -1186,6 +1292,7 @@ HTML_TEMPLATE = """
             <p class="text-[11px] opacity-70 mt-0.5">Tách biệt hoàn toàn khỏi Kho Threads · Chọn Profile để gán kênh AutoPub mặc định, xem Stock Runway &amp; đăng ngay 1-Click.</p>
           </div>
           <div class="flex flex-wrap items-center gap-2 text-xs">
+            <button v-if="hasLegacyReupFiles" type="button" @click="migrateLegacyVault('reup')" class="px-3 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-400 font-semibold cursor-pointer">📦 Gom video Reup cũ</button>
             <button type="button" @click="openProfileModal('reup')" class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">+ Tạo Profile Reup</button>
             <button type="button" @click="openDripModal('reup')" class="px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-400 font-semibold cursor-pointer">
               📅 Lên lịch nhỏ giọt ({{ reupDripSelectedFiles.length || reupVaultOutputs.filter(v => !v.local_deleted && v.lifecycle_status !== 'published').length }})
@@ -1313,8 +1420,38 @@ HTML_TEMPLATE = """
               </div>
               <label class="col-span-2 flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" v-model="reupSettings.auto_fit_speed" class="accent-sky-600">
-                <span>Tự động co tốc độ TTS khớp thời lượng câu gốc (max {{ reupSettings.max_fit_speed || 1.6 }}x)</span>
+                <span>Tự động co tốc độ TTS khớp thời lượng câu gốc (max {{ reupSettings.max_fit_speed || 1.35 }}x)</span>
               </label>
+              <div class="col-span-2 pt-2 border-t border-slate-500/20">
+                <button type="button" @click="showTranslationProfilesEditor = !showTranslationProfilesEditor; if (showTranslationProfilesEditor) loadTranslationProfiles();"
+                  class="text-[11px] font-semibold text-emerald-400 hover:underline cursor-pointer">
+                  {{ showTranslationProfilesEditor ? '▾ Ẩn Trình chỉnh sửa Hồ sơ & Từ điển Dịch Đa Tone' : '▸ 📝 Tùy chỉnh Hồ sơ & Từ điển Dịch Đa Tone (JSON — Không Hardcode)' }}
+                </button>
+                <div v-if="showTranslationProfilesEditor && activeEditingTranslationProfile" class="mt-2.5 p-3 rounded-lg border border-slate-500/30 bg-slate-500/5 space-y-2.5">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <select v-model="editingTranslationTone" class="glass-input rounded-lg px-2.5 py-1 text-xs font-semibold">
+                      <option v-for="(prof, pKey) in translationProfiles" :key="'tp-' + pKey" :value="pKey">{{ prof.label || pKey }}</option>
+                    </select>
+                    <button type="button" @click="saveTranslationProfiles()" class="px-3 py-1 rounded-lg datta-btn-teal text-[11px] cursor-pointer">💾 Lưu Quy tắc Dịch</button>
+                  </div>
+                  <div>
+                    <label class="block opacity-70 mb-0.5">Vai trò &amp; Văn phong AI (Persona)</label>
+                    <textarea v-model="activeEditingTranslationProfile.persona" rows="2" class="w-full glass-input rounded px-2 py-1 text-xs"></textarea>
+                  </div>
+                  <div>
+                    <label class="block opacity-70 mb-0.5">Nhịp thoại &amp; Cách diễn đạt</label>
+                    <textarea v-model="activeEditingTranslationProfile.rhythm_rules" rows="2" class="w-full glass-input rounded px-2 py-1 text-xs"></textarea>
+                  </div>
+                  <div>
+                    <label class="block opacity-70 mb-0.5">Chính sách xử lý chửi thề / từ nhạy cảm</label>
+                    <textarea v-model="activeEditingTranslationProfile.profanity_policy" rows="2" class="w-full glass-input rounded px-2 py-1 text-xs"></textarea>
+                  </div>
+                  <div>
+                    <label class="block opacity-70 mb-0.5">Phong cách Title &amp; Hashtags</label>
+                    <textarea v-model="activeEditingTranslationProfile.title_hashtag_guide" rows="2" class="w-full glass-input rounded px-2 py-1 text-xs"></textarea>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -1384,6 +1521,17 @@ HTML_TEMPLATE = """
                   <option value="easyocr">Ưu tiên EasyOCR Local (Offline)</option>
                 </select>
               </div>
+              <div class="col-span-2">
+                <label class="block opacity-70 mb-1">Vị trí đặt Sub Việt mới mặc định</label>
+                <select v-model="reupSettings.subtitle_position_mode" class="w-full glass-input rounded-lg px-2 py-1.5">
+                  <option value="at_old_sub">📍 Đặt ngay trên vùng che sub cũ</option>
+                  <option value="below_video">⬇️ Đặt phía dưới khung video (khi video ngang blur_bg)</option>
+                </select>
+              </div>
+              <label class="col-span-2 flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" v-model="reupSettings.auto_sync_manual_mask_to_settings" class="accent-[#789575]">
+                <span>Tự chỉnh cỡ chữ &amp; Setup theo kích thước khung che vừa kéo thủ công</span>
+              </label>
               <label class="col-span-2 flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" v-model="reupSettings.auto_detect_sub_box" class="accent-emerald-600">
                 <span>🤖 Tự động kích hoạt AI OCR quét nhiều vùng chữ (tiêu đề + phụ đề) khi không chỉnh thủ công</span>
@@ -7332,7 +7480,8 @@ HTML_TEMPLATE = """
               <img v-if="v.thumbnail" :src="v.thumbnail" referrerpolicy="no-referrer" @error="$event.target.style.display='none'"
                 class="w-16 h-20 object-cover rounded-lg bg-slate-800 shrink-0 border border-slate-500/20">
               <div class="min-w-0 flex-1 space-y-1">
-                <div class="font-bold line-clamp-2">{{ v.title || '(Thiếu tiêu đề)' }}</div>
+                <a v-if="v.video_url" :href="v.video_url" target="_blank" rel="noreferrer" class="font-bold line-clamp-2 hover:underline hover:text-[#789575] block">{{ v.title || '(Thiếu tiêu đề)' }}</a>
+                <div v-else class="font-bold line-clamp-2">{{ v.title || '(Thiếu tiêu đề)' }}</div>
                 <div class="text-[11px] opacity-80 truncate">👤 {{ v.creator_name || v.creator_id || 'Creator' }} • {{ v.platform || v.source_platform }}</div>
                 <div class="flex flex-wrap items-center gap-1 text-[10px]">
                   <span class="px-1.5 py-0.5 rounded bg-slate-500/15 font-mono">{{ v.crawl_id || v.request_id || 'legacy' }}</span>
@@ -7347,10 +7496,17 @@ HTML_TEMPLATE = """
                 </div>
               </div>
             </div>
-            <div class="flex items-center justify-end gap-1.5 pt-1.5 border-t border-slate-500/20">
-              <button type="button" @click="updateCreatorVideoRights(v.video_key, 'approved_for_reup')" class="px-2.5 py-1 rounded-lg border border-slate-500/30 text-[11px] font-semibold cursor-pointer hover:border-[#789575]">Duyệt</button>
-              <button type="button" @click="openCreatorVideoInReupEditor(v)" class="px-2.5 py-1 rounded-lg datta-btn-purple text-[11px] cursor-pointer">Biên tập</button>
-              <button type="button" @click="runSingleCreatorVideo(v)" class="px-2.5 py-1 rounded-lg datta-btn-teal text-[11px] cursor-pointer">Reup</button>
+            <div class="flex items-center justify-between gap-1.5 pt-1.5 border-t border-slate-500/20">
+              <div v-if="v.video_url" class="flex items-center gap-1">
+                <a :href="v.video_url" target="_blank" rel="noreferrer" class="px-2 py-1 rounded-lg border border-[#789575]/40 bg-[#789575]/10 text-[#789575] text-[11px] font-semibold hover:bg-[#789575]/20">🔗 Link gốc ↗</a>
+                <button type="button" @click="copyLinkQuick(v.video_url)" class="px-1.5 py-1 rounded-lg border border-slate-500/30 text-[11px] cursor-pointer hover:border-[#789575]" title="Copy link gốc">📋</button>
+              </div>
+              <span v-else class="text-[10px] opacity-50">—</span>
+              <div class="flex items-center gap-1.5">
+                <button type="button" @click="updateCreatorVideoRights(v.video_key, 'approved_for_reup')" class="px-2.5 py-1 rounded-lg border border-slate-500/30 text-[11px] font-semibold cursor-pointer hover:border-[#789575]">Duyệt</button>
+                <button type="button" @click="openCreatorVideoInReupEditor(v)" class="px-2.5 py-1 rounded-lg datta-btn-purple text-[11px] cursor-pointer">Biên tập</button>
+                <button type="button" @click="runSingleCreatorVideo(v)" class="px-2.5 py-1 rounded-lg datta-btn-teal text-[11px] cursor-pointer">Reup</button>
+              </div>
             </div>
           </div>
         </div>
@@ -7748,10 +7904,14 @@ HTML_TEMPLATE = """
             ocr_engine: 'auto',
             auto_detect_sub_box: true,
             subtitle_cover_mode: 'blur_band',
-            mask_y_percent: 0.76,
-            mask_height_percent: 0.18,
+            mask_x_percent: 0.04,
+            mask_width_percent: 0.92,
+            mask_y_percent: 0.72,
+            mask_height_percent: 0.14,
             mask_bg_opacity: 0.75,
+            auto_sync_manual_mask_to_settings: true,
             subtitles_enabled: true,
+            subtitle_position_mode: 'at_old_sub',
             subtitle_y_percent: 0.76,
             subtitle_font_size: 58,
             enable_meme_inserts: false,
@@ -7968,6 +8128,13 @@ HTML_TEMPLATE = """
           isSyncingBg: false,
           isSyncingBgm: false,
           isDetectingJobOcr: false,
+          isRegeneratingReupMeta: false,
+          isMaskDragging: false,
+          reupMaskDirty: false,
+          reupDragState: null,
+          showTranslationProfilesEditor: false,
+          translationProfiles: {},
+          editingTranslationTone: 'genz_viet',
           bgmList: [
             { id: 'random', name: '🎲 Ngẫu nhiên (Toàn bộ kho nhạc Drive)' },
             { id: 'none', name: '🔇 Tắt nhạc nền (Chỉ giọng đọc & SFX)' }
@@ -8384,6 +8551,72 @@ HTML_TEMPLATE = """
           return baseDefs
             .filter(d => (byTier[d.key] || []).length > 0 || this.runTab === 'overview')
             .map(d => ({ ...d, items: byTier[d.key] || [] }));
+        },
+        reupPreviewFgRect() {
+          const job = this.selectedReupJob;
+          if (!job || job.preview_is_rendered) return { x: 0, y: 0, w: 100, h: 100 };
+          const sw = Number(job.source_width || 0);
+          const sh = Number(job.source_height || 0);
+          if (!sw || !sh) return { x: 0, y: 0, w: 100, h: 100 };
+          const fm = String(this.reup?.frameMode || job.settings_snapshot?.frame_mode || 'blur_bg');
+          if (['fill_crop', 'crop_fill', 'ratio_4x5'].includes(fm)) return { x: 0, y: 0, w: 100, h: 100 };
+          const outW = 1080;
+          const outH = fm === 'ratio_4x5' ? 1350 : 1920;
+          const scale = Math.min(outW / sw, outH / sh);
+          const fgW = sw * scale;
+          const fgH = sh * scale;
+          const fgX = (outW - fgW) / 2;
+          const fgY = (outH - fgH) / 2;
+          return {
+            x: (fgX / outW) * 100,
+            y: (fgY / outH) * 100,
+            w: (fgW / outW) * 100,
+            h: (fgH / outH) * 100
+          };
+        },
+        activeManualMaskBoxes() {
+          const job = this.selectedReupJob;
+          if (job && Array.isArray(job.manual_mask_boxes) && job.manual_mask_boxes.length) {
+            return job.manual_mask_boxes;
+          }
+          return [{
+            x_percent: Number(this.reupSettings?.mask_x_percent ?? 0.04),
+            y_percent: Number(this.reupSettings?.mask_y_percent ?? 0.72),
+            width_percent: Number(this.reupSettings?.mask_width_percent ?? 0.92),
+            height_percent: Number(this.reupSettings?.mask_height_percent ?? 0.14),
+            region: 'manual_1'
+          }];
+        },
+        reupPreviewSubStyle() {
+          const job = this.selectedReupJob || {};
+          const mode = job.subtitle_position_mode || this.reupSettings?.subtitle_position_mode || 'at_old_sub';
+          const fg = this.reupPreviewFgRect;
+          const fsPx = Math.max(10, Math.round(Number(job.subtitle_font_size || this.reupSettings?.subtitle_font_size || 58) * (340 / 1080)));
+          if (mode === 'below_video') {
+            const fgBottom = fg.y + fg.h;
+            const reqPct = Number(job.subtitle_y_percent ?? this.reupSettings?.subtitle_y_percent ?? 0.76) * 100;
+            const effPct = (fgBottom < 86) ? Math.max(fgBottom + 4, Math.min(93, reqPct)) : Math.max(10, Math.min(94, reqPct));
+            return { left: '6%', width: '88%', top: effPct.toFixed(2) + '%', fontSize: fsPx + 'px' };
+          }
+          const boxes = (job.mask_mode === 'manual')
+            ? this.activeManualMaskBoxes
+            : ((Array.isArray(job.mask_boxes) && job.mask_boxes.length) ? job.mask_boxes : this.activeManualMaskBoxes);
+          const target = boxes.find(b => String(b.region || '').toLowerCase() === 'bottom_sub') || boxes[boxes.length - 1];
+          const bx = Number(target.x_percent ?? 0.04);
+          const by = Number(target.y_percent ?? 0.72);
+          const bw = Number(target.width_percent ?? 0.92);
+          const bh = Number(target.height_percent ?? 0.14);
+          const leftPct = Math.max(2, fg.x + fg.w * bx);
+          const widthPct = Math.max(20, Math.min(96, fg.w * bw));
+          const topPct = Math.max(5, Math.min(94, fg.y + fg.h * (by + bh * 0.5)));
+          return { left: leftPct.toFixed(2) + '%', width: widthPct.toFixed(2) + '%', top: topPct.toFixed(2) + '%', fontSize: fsPx + 'px' };
+        },
+        hasLegacyReupFiles() {
+          return (this.vaultVideos || []).some(v => v.vault === 'reup' && !v.local_deleted && String(v.rel_video || '').indexOf('/') === -1);
+        },
+        activeEditingTranslationProfile() {
+          if (!this.translationProfiles) return null;
+          return this.translationProfiles[this.editingTranslationTone] || Object.values(this.translationProfiles)[0] || null;
         }
       },
       watch: {
@@ -12031,11 +12264,289 @@ HTML_TEMPLATE = """
             }
           } catch (e) {}
         },
-        setReupMaskMode(mode) {
+        copyLinkQuick(url) {
+          if (!url) return;
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(url).then(() => this.notify('📋 Đã copy link gốc!', 'success')).catch(() => {});
+          }
+        },
+        async migrateLegacyVault(vault) {
+          try {
+            const res = await fetch('/api/vault/migrate_legacy', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ vault })
+            });
+            const data = await res.json();
+            if (data.success) {
+              await this.loadVaultVideos();
+              this.notify(`📦 Đã gom ${(data.moved || []).length} video cũ vào Kho Reup theo Profile!`, 'success');
+            }
+          } catch (e) {
+            this.notify('Lỗi gom video cũ: ' + e, 'error');
+          }
+        },
+        async setReupMaskMode(mode) {
           const m = mode === 'manual' ? 'manual' : 'auto_ocr';
           this.reupSettings.mask_mode = m;
+          this.reupMaskDirty = true;
           if (this.selectedReupJob) {
             this.selectedReupJob.mask_mode = m;
+            if (m === 'manual' && (!Array.isArray(this.selectedReupJob.manual_mask_boxes) || !this.selectedReupJob.manual_mask_boxes.length)) {
+              const seed = (Array.isArray(this.selectedReupJob.mask_boxes) && this.selectedReupJob.mask_boxes.length)
+                ? this.selectedReupJob.mask_boxes.map((b, i) => ({
+                    x_percent: Number(b.x_percent ?? 0.04),
+                    y_percent: Number(b.y_percent ?? 0.72),
+                    width_percent: Number(b.width_percent ?? 0.92),
+                    height_percent: Number(b.height_percent ?? 0.14),
+                    region: 'manual_' + (i + 1)
+                  }))
+                : [{
+                    x_percent: Number(this.reupSettings.mask_x_percent ?? 0.04),
+                    y_percent: Number(this.reupSettings.mask_y_percent ?? 0.72),
+                    width_percent: Number(this.reupSettings.mask_width_percent ?? 0.92),
+                    height_percent: Number(this.reupSettings.mask_height_percent ?? 0.14),
+                    region: 'manual_1'
+                  }];
+              this.selectedReupJob.manual_mask_boxes = seed;
+            }
+            await this.saveReupJobMaskConfig({ syncToSettings: true });
+          }
+        },
+        async setReupSubtitlePositionMode(posMode) {
+          const pm = posMode === 'below_video' ? 'below_video' : 'at_old_sub';
+          this.reupSettings.subtitle_position_mode = pm;
+          this.reupMaskDirty = true;
+          if (this.selectedReupJob) {
+            this.selectedReupJob.subtitle_position_mode = pm;
+            await this.saveReupJobMaskConfig({ syncToSettings: true });
+          }
+        },
+        addManualMaskBox() {
+          if (!this.selectedReupJob) return;
+          const list = Array.isArray(this.selectedReupJob.manual_mask_boxes) && this.selectedReupJob.manual_mask_boxes.length
+            ? [...this.selectedReupJob.manual_mask_boxes]
+            : [...this.activeManualMaskBoxes];
+          list.push({ x_percent: 0.08, y_percent: 0.10, width_percent: 0.84, height_percent: 0.12, region: 'manual_' + (list.length + 1) });
+          this.selectedReupJob.manual_mask_boxes = list;
+          this.selectedReupJob.mask_mode = 'manual';
+          this.reupMaskDirty = true;
+          this.saveReupJobMaskConfig({ syncToSettings: true });
+        },
+        removeManualMaskBox(idx) {
+          if (!this.selectedReupJob || !Array.isArray(this.selectedReupJob.manual_mask_boxes)) return;
+          if (this.selectedReupJob.manual_mask_boxes.length <= 1) return;
+          this.selectedReupJob.manual_mask_boxes.splice(idx, 1);
+          this.reupMaskDirty = true;
+          this.saveReupJobMaskConfig({ syncToSettings: true });
+        },
+        resetManualMaskBoxes() {
+          if (!this.selectedReupJob) return;
+          this.selectedReupJob.manual_mask_boxes = [{ x_percent: 0.04, y_percent: 0.72, width_percent: 0.92, height_percent: 0.14, region: 'manual_1' }];
+          this.reupSettings.mask_x_percent = 0.04;
+          this.reupSettings.mask_y_percent = 0.72;
+          this.reupSettings.mask_width_percent = 0.92;
+          this.reupSettings.mask_height_percent = 0.14;
+          this.reupMaskDirty = true;
+          this.saveReupJobMaskConfig({ syncToSettings: true });
+        },
+        _syncManualBoxToReupSettings(box) {
+          if (!box) return;
+          this.reupSettings.mask_x_percent = Number((box.x_percent ?? 0.04).toFixed(3));
+          this.reupSettings.mask_y_percent = Number((box.y_percent ?? 0.72).toFixed(3));
+          this.reupSettings.mask_width_percent = Number((box.width_percent ?? 0.92).toFixed(3));
+          this.reupSettings.mask_height_percent = Number((box.height_percent ?? 0.14).toFixed(3));
+          if (this.reupSettings.auto_sync_manual_mask_to_settings !== false) {
+            const fgHFrac = Math.max(0.25, (this.reupPreviewFgRect.h || 100) / 100);
+            const canvasH = (this.reup?.frameMode === 'ratio_4x5') ? 1350 : 1920;
+            const pxH = box.height_percent * fgHFrac * canvasH;
+            const autoFont = Math.max(28, Math.min(84, Math.round(pxH * 0.36)));
+            this.reupSettings.subtitle_font_size = autoFont;
+            if (this.selectedReupJob) this.selectedReupJob.subtitle_font_size = autoFont;
+          }
+        },
+        onManualNumericMaskChange() {
+          this.setReupMaskMode('manual');
+          if (this.selectedReupJob) {
+            const cur = this.activeManualMaskBoxes.map((b, i) => i === this.activeManualMaskBoxes.length - 1 ? {
+              ...b,
+              y_percent: Math.max(0, Math.min(0.92, Number(this.reupSettings.mask_y_percent ?? 0.72))),
+              height_percent: Math.max(0.04, Math.min(0.45, Number(this.reupSettings.mask_height_percent ?? 0.14)))
+            } : b);
+            this.selectedReupJob.manual_mask_boxes = cur;
+            this._syncManualBoxToReupSettings(cur[cur.length - 1]);
+            this.saveReupJobMaskConfig({ syncToSettings: true });
+          }
+        },
+        onManualFontOrSubYChange() {
+          if (!this.selectedReupJob) return;
+          this.selectedReupJob.subtitle_font_size = Number(this.reupSettings.subtitle_font_size || 58);
+          this.selectedReupJob.subtitle_y_percent = Number(this.reupSettings.subtitle_y_percent || 0.76);
+          this.reupMaskDirty = true;
+          this.saveReupJobMaskConfig({ syncToSettings: true });
+        },
+        startMaskBoxDrag(ev, boxIdx, handle) {
+          if (!this.selectedReupJob || !this.$refs.reupPreviewStage) return;
+          if (!Array.isArray(this.selectedReupJob.manual_mask_boxes) || !this.selectedReupJob.manual_mask_boxes.length) {
+            this.selectedReupJob.manual_mask_boxes = this.activeManualMaskBoxes.map(b => ({ ...b }));
+          }
+          const stageRect = this.$refs.reupPreviewStage.getBoundingClientRect();
+          const fg = this.reupPreviewFgRect;
+          const fgLeft = stageRect.left + (stageRect.width * fg.x / 100);
+          const fgTop = stageRect.top + (stageRect.height * fg.y / 100);
+          const fgW = Math.max(40, stageRect.width * fg.w / 100);
+          const fgH = Math.max(40, stageRect.height * fg.h / 100);
+          const startBox = { ...this.selectedReupJob.manual_mask_boxes[boxIdx] };
+          this.isMaskDragging = true;
+          this.reupMaskDirty = true;
+
+          const onMove = (mv) => {
+            const dx = (mv.clientX - ev.clientX) / fgW;
+            const dy = (mv.clientY - ev.clientY) / fgH;
+            let x = Number(startBox.x_percent ?? 0.04);
+            let y = Number(startBox.y_percent ?? 0.72);
+            let w = Number(startBox.width_percent ?? 0.92);
+            let h = Number(startBox.height_percent ?? 0.14);
+            const minW = 0.08, minH = 0.04;
+            if (handle === 'move') {
+              x = Math.max(0, Math.min(1 - w, x + dx));
+              y = Math.max(0, Math.min(1 - h, y + dy));
+            } else {
+              const r0 = x + w;
+              const b0 = y + h;
+              if (handle.includes('w')) {
+                x = Math.max(0, Math.min(r0 - minW, x + dx));
+                w = r0 - x;
+              }
+              if (handle.includes('e')) {
+                w = Math.max(minW, Math.min(1 - x, w + dx));
+              }
+              if (handle.includes('n')) {
+                y = Math.max(0, Math.min(b0 - minH, y + dy));
+                h = b0 - y;
+              }
+              if (handle.includes('s')) {
+                h = Math.max(minH, Math.min(1 - y, h + dy));
+              }
+            }
+            const nextBox = {
+              ...startBox,
+              x_percent: Number(x.toFixed(4)),
+              y_percent: Number(y.toFixed(4)),
+              width_percent: Number(w.toFixed(4)),
+              height_percent: Number(h.toFixed(4))
+            };
+            this.selectedReupJob.manual_mask_boxes[boxIdx] = nextBox;
+            this._syncManualBoxToReupSettings(nextBox);
+          };
+          const onUp = () => {
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            this.isMaskDragging = false;
+            this.saveReupJobMaskConfig({ syncToSettings: Boolean(this.reupSettings.auto_sync_manual_mask_to_settings !== false) });
+          };
+          window.addEventListener('pointermove', onMove);
+          window.addEventListener('pointerup', onUp);
+        },
+        startSubBarDrag(ev) {
+          if (!this.selectedReupJob || !this.$refs.reupPreviewStage) return;
+          const mode = this.selectedReupJob.subtitle_position_mode || this.reupSettings?.subtitle_position_mode || 'at_old_sub';
+          if (mode !== 'below_video') return;
+          const stageRect = this.$refs.reupPreviewStage.getBoundingClientRect();
+          const startY = Number(this.selectedReupJob.subtitle_y_percent ?? this.reupSettings.subtitle_y_percent ?? 0.78);
+          this.isMaskDragging = true;
+          this.reupMaskDirty = true;
+          const onMove = (mv) => {
+            const dy = (mv.clientY - ev.clientY) / Math.max(80, stageRect.height);
+            const ny = Number(Math.max(0.10, Math.min(0.94, startY + dy)).toFixed(3));
+            this.reupSettings.subtitle_y_percent = ny;
+            this.selectedReupJob.subtitle_y_percent = ny;
+          };
+          const onUp = () => {
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            this.isMaskDragging = false;
+            this.saveReupJobMaskConfig({ syncToSettings: true });
+          };
+          window.addEventListener('pointermove', onMove);
+          window.addEventListener('pointerup', onUp);
+        },
+        async saveReupJobMaskConfig(opts = {}) {
+          if (!this.selectedReupJob) return;
+          try {
+            const syncToSettings = opts.syncToSettings !== undefined ? Boolean(opts.syncToSettings) : Boolean(this.reupSettings.auto_sync_manual_mask_to_settings !== false);
+            const res = await fetch('/api/reup/jobs/' + encodeURIComponent(this.selectedReupJob.job_id) + '/mask_config', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                mask_mode: this.selectedReupJob.mask_mode || this.reupSettings.mask_mode || 'auto_ocr',
+                manual_mask_boxes: this.selectedReupJob.manual_mask_boxes || [],
+                subtitle_position_mode: this.selectedReupJob.subtitle_position_mode || this.reupSettings.subtitle_position_mode || 'at_old_sub',
+                subtitle_y_percent: this.selectedReupJob.subtitle_y_percent ?? this.reupSettings.subtitle_y_percent ?? 0.76,
+                subtitle_font_size: this.selectedReupJob.subtitle_font_size ?? this.reupSettings.subtitle_font_size ?? 58,
+                sync_to_settings: syncToSettings
+              })
+            });
+            const data = await res.json();
+            if (data.success && data.job) {
+              this.reupMaskDirty = false;
+              this.selectedReupJob.settings_snapshot = data.job.settings_snapshot;
+            }
+          } catch (e) {}
+        },
+        async regenerateSelectedReupMeta() {
+          if (!this.selectedReupJob) return;
+          this.isRegeneratingReupMeta = true;
+          try {
+            const res = await fetch('/api/reup/jobs/' + encodeURIComponent(this.selectedReupJob.job_id) + '/regenerate_meta', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                translation_mode: this.reup.translationMode || this.reupSettings.translation_mode || 'genz_viet',
+                custom_prompt: this.reup.customPrompt || ''
+              })
+            });
+            const data = await res.json();
+            if (data.success && data.job) {
+              this.selectedReupJob.title = data.job.title;
+              this.selectedReupJob.caption = data.job.caption;
+              this.selectedReupJob.hashtags = data.job.hashtags;
+              this.reupSegmentsDirty = false;
+              this.notify('✨ Đã tạo mới Title, Caption & Hashtag theo đúng Tone!', 'success');
+            }
+          } catch (e) {
+            this.notify('Lỗi tạo Title/Hashtag: ' + e, 'error');
+          } finally {
+            this.isRegeneratingReupMeta = false;
+          }
+        },
+        async loadTranslationProfiles() {
+          try {
+            const res = await fetch('/api/reup/translation_profiles');
+            const data = await res.json();
+            if (data.success && data.profiles) {
+              this.translationProfiles = data.profiles;
+              if (!this.translationProfiles[this.editingTranslationTone]) {
+                const keys = Object.keys(this.translationProfiles);
+                if (keys.length) this.editingTranslationTone = keys[0];
+              }
+            }
+          } catch (e) {}
+        },
+        async saveTranslationProfiles() {
+          try {
+            const res = await fetch('/api/reup/translation_profiles', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ profiles: this.translationProfiles })
+            });
+            const data = await res.json();
+            if (data.success) {
+              if (data.profiles) this.translationProfiles = data.profiles;
+              this.notify('💾 Đã lưu Hồ sơ & Quy tắc Dịch Đa Tone!', 'success');
+            }
+          } catch (e) {
+            this.notify('Lỗi lưu hồ sơ dịch: ' + e, 'error');
           }
         },
         async detectSelectedJobOcr() {
@@ -12308,14 +12819,19 @@ HTML_TEMPLATE = """
                 if (updated) {
                   const prevSt = String(this.selectedReupJob.status || '');
                   const nextSt = String(updated.status || '');
-                  if (prevSt === 'ready_for_edit' && nextSt === 'ready_for_edit' && this.reupSegmentsDirty) {
+                  if (this.isMaskDragging || this.reupMaskDirty || (this.reupSegmentsDirty && prevSt === nextSt)) {
+                    this.selectedReupJob.status = updated.status;
+                    this.selectedReupJob.step = updated.step;
                     this.selectedReupJob.logs = updated.logs;
                     this.selectedReupJob.message = updated.message;
                     this.selectedReupJob.progress = updated.progress;
+                    if (updated.output_filename) this.selectedReupJob.output_filename = updated.output_filename;
+                    if (updated.drive_url) this.selectedReupJob.drive_url = updated.drive_url;
                   } else {
                     this.selectedReupJob = updated;
                     if (prevSt !== nextSt && nextSt === 'ready_for_edit') {
                       this.reupSegmentsDirty = false;
+                      this.reupMaskDirty = false;
                       this.reupPreviewBust = Date.now();
                     }
                   }
@@ -12425,6 +12941,13 @@ HTML_TEMPLATE = """
                 settings_override: this.reupSettings,
                 mask_mode: this.selectedReupJob.mask_mode || this.reupSettings.mask_mode || 'auto_ocr',
                 mask_boxes: this.selectedReupJob.mask_boxes || [],
+                manual_mask_boxes: this.selectedReupJob.manual_mask_boxes || [],
+                subtitle_position_mode: this.selectedReupJob.subtitle_position_mode || this.reupSettings.subtitle_position_mode || 'at_old_sub',
+                subtitle_y_percent: this.selectedReupJob.subtitle_y_percent ?? this.reupSettings.subtitle_y_percent ?? 0.76,
+                subtitle_font_size: this.selectedReupJob.subtitle_font_size ?? this.reupSettings.subtitle_font_size ?? 58,
+                title: this.selectedReupJob.title || '',
+                caption: this.selectedReupJob.caption || '',
+                hashtags: this.selectedReupJob.hashtags || '',
                 target_account_ids: this.selectedReupJob.target_account_ids || []
               })
             });
@@ -15195,11 +15718,79 @@ def api_reup_job_segments(job_id: str):
         settings_override=body.get("settings_override"),
         mask_mode=body.get("mask_mode"),
         mask_boxes=body.get("mask_boxes"),
+        manual_mask_boxes=body.get("manual_mask_boxes"),
+        subtitle_position_mode=body.get("subtitle_position_mode"),
+        subtitle_y_percent=body.get("subtitle_y_percent"),
+        subtitle_font_size=body.get("subtitle_font_size"),
+        title=body.get("title"),
+        caption=body.get("caption"),
+        hashtags=body.get("hashtags"),
         target_account_ids=body.get("target_account_ids"),
     )
     if not updated:
         return jsonify({"success": False, "error": "Không tìm thấy Job Reup."}), 404
     return jsonify({"success": True, "job": updated})
+
+
+@app.route("/api/reup/jobs/<job_id>/mask_config", methods=["PUT"])
+def api_reup_job_mask_config(job_id: str):
+    """Lưu tức thì chế độ che (auto_ocr/manual), tọa độ kéo/resize và vị trí sub mới cho Job Reup."""
+    import reup_studio
+    body = request.get_json(silent=True) or {}
+    updated = reup_studio.update_mask_config(
+        job_id,
+        mask_mode=body.get("mask_mode"),
+        manual_mask_boxes=body.get("manual_mask_boxes"),
+        mask_boxes=body.get("mask_boxes"),
+        subtitle_position_mode=body.get("subtitle_position_mode"),
+        subtitle_y_percent=body.get("subtitle_y_percent"),
+        subtitle_font_size=body.get("subtitle_font_size"),
+        sync_to_settings=bool(body.get("sync_to_settings", False)),
+    )
+    if not updated:
+        return jsonify({"success": False, "error": "Không tìm thấy Job Reup."}), 404
+    return jsonify({"success": True, "job": updated})
+
+
+@app.route("/api/reup/jobs/<job_id>/regenerate_meta", methods=["POST"])
+def api_reup_job_regenerate_meta(job_id: str):
+    """Tạo lại Title, Caption & Hashtag chuẩn Tone từ kịch bản câu thoại hiện tại."""
+    import reup_pipeline
+    import reup_studio
+
+    job = reup_studio.get_job(job_id)
+    if not job:
+        return jsonify({"success": False, "error": "Không tìm thấy Job Reup."}), 404
+    body = request.get_json(silent=True) or {}
+    tmode = str(body.get("translation_mode") or (job.get("settings_snapshot") or {}).get("translation_mode") or "genz_viet")
+    meta = reup_pipeline.regenerate_reup_metadata(
+        job.get("segments") or [],
+        translation_mode=tmode,
+        original_title=str(job.get("title") or ""),
+        custom_prompt=str(body.get("custom_prompt") or job.get("custom_prompt") or ""),
+    )
+    updated = reup_studio.job_store.update_job(
+        job_id,
+        {
+            "title": meta.get("video_title") or job.get("title") or "",
+            "caption": meta.get("video_caption") or "",
+            "hashtags": meta.get("hashtags") or "",
+        },
+    )
+    return jsonify({"success": True, "meta": meta, "job": updated})
+
+
+@app.route("/api/reup/translation_profiles", methods=["GET", "POST"])
+def api_reup_translation_profiles():
+    """Đọc và cập nhật cấu hình Hồ sơ Dịch Đa Tone (JSON — không hardcode)."""
+    import reup_translation_profiles
+
+    if request.method == "GET":
+        return jsonify({"success": True, "profiles": reup_translation_profiles.load_translation_profiles()})
+    body = request.get_json(silent=True) or {}
+    profs = body.get("profiles") if isinstance(body.get("profiles"), dict) else body
+    saved = reup_translation_profiles.save_translation_profiles(profs)
+    return jsonify({"success": True, "profiles": saved})
 
 
 @app.route("/api/reup/jobs/<job_id>/target_pages", methods=["PUT"])

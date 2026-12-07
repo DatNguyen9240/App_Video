@@ -1148,17 +1148,13 @@ def extract_and_translate_segments(
 
     import reup_tts_localizer
     genz_guide = reup_tts_localizer.build_genz_reup_prompt_guidelines(translation_mode)
-
-    mode_desc = {
-        "genz_viet": "Bản địa hóa theo phong cách Gen Z Việt Nam: thoát ý tự nhiên như người Việt nói chuyện, hài hước mặn mòi, lách từ nhạy cảm thông minh (VD: 'đinh công mệnh nó', 'giao phối với mẹ bạn').",
-        "literal": "Dịch sát nghĩa, giữ đúng thông tin gốc nhưng câu từ tiếng Việt vẫn trôi chảy tự nhiên.",
-        "natural": "Dịch tự nhiên, trôi chảy như người Việt bản xứ kể chuyện.",
-        "viral": "Bản địa hóa theo phong cách viral TikTok/Reels/Threads Việt Nam: câu mở đầu (0-3s) cực kỳ tò mò bắt tai, câu từ ngắn gọn sắc bén dễ đọc thành tiếng.",
-        "review_phim": "Kể chuyện / review cuốn hút, mạch lạc, giữ đúng mạch thoại gốc.",
-        "funny": "Hài hước, duyên dáng kiểu Gen Z Việt Nam nhưng không bỏ sót nội dung gốc.",
-        "dramatic": "Kịch tính, nhấn nhá cao trào tự nhiên nhưng bám sát toàn bộ thoại gốc.",
-        "serious": "Nghiêm túc, rõ ràng, chuẩn xác từng câu thoại.",
-    }.get(translation_mode, "Bản địa hóa tự nhiên theo phong cách Gen Z Việt Nam, ngắn gọn, cuốn hút.")
+    meta_rules = reup_tts_localizer.build_reup_metadata_prompt_guidelines(translation_mode)
+    try:
+        import reup_translation_profiles
+        prof_obj = reup_translation_profiles.get_profile(translation_mode)
+        mode_desc = f"{prof_obj.get('label', translation_mode)}: {prof_obj.get('persona', '')}"
+    except Exception:
+        mode_desc = "Bản địa hóa tự nhiên tiếng Việt, ngắn gọn, cuốn hút."
 
     extra_note = f"\nYêu cầu thêm từ người dùng: {custom_prompt.strip()}" if custom_prompt and custom_prompt.strip() else ""
     models = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
@@ -1220,7 +1216,10 @@ def extract_and_translate_segments(
         for item in raw_segs or []:
             if not isinstance(item, dict):
                 continue
-            vi_txt = reup_tts_localizer.localize_text_for_reup_tts(str(item.get("vi_text") or "").strip())
+            vi_txt = reup_tts_localizer.localize_text_for_reup_tts(
+                str(item.get("vi_text") or "").strip(),
+                translation_mode=translation_mode,
+            )
             if not vi_txt:
                 continue
             try:
@@ -1305,7 +1304,7 @@ def extract_and_translate_segments(
 
             need_meta = (c_idx == 0)
             meta_instr = (
-                "4. Tạo thêm 'video_title' (tiêu đề ngắn in hoa dưới 10 từ), 'video_caption' (caption đăng TikTok/Reels), 'hashtags' (5-7 hashtag).\n"
+                f"4. {meta_rules}\n"
                 if need_meta
                 else "4. Đặt 'video_title', 'video_caption', 'hashtags' là chuỗi rỗng \"\".\n"
             )
@@ -1314,9 +1313,9 @@ def extract_and_translate_segments(
                 f"Chế độ dịch/viết lại: {mode_desc}{extra_note}{ctx_hint}\n\n"
                 f"{genz_guide}\n\n"
                 "NHIỆM VỤ BẮT BUỘC:\n"
-                "1. Nghe KỸ TỪNG GIÂY đoạn audio đính kèm và bóc tách + dịch ĐẦY ĐỦ 100% MỌI LỜI THOẠI sang tiếng Việt. TUYỆT ĐỐI KHÔNG ĐƯỢC tóm tắt hay bỏ sót bất kỳ câu thoại nào.\n"
+                "1. Nghe KỸ TỪNG GIÂY đoạn audio đính kèm và bóc tách + dịch ĐẦY ĐỦ 100% MỌI LỜI THOẠI sang tiếng Việt đúng Tone đã chọn. TUYỆT ĐỐI KHÔNG ĐƯỢC tóm tắt hay bỏ sót bất kỳ câu thoại nào.\n"
                 f"2. Mọi start_ms và end_ms PHẢI là thời gian CỤC BỘ trong đoạn {ch_dur_s:.1f} giây này (0 <= start_ms < end_ms <= {ch_dur_ms}). Không được vượt quá {ch_dur_ms}.\n"
-                "3. Với mỗi câu thoại, điền 'original_text' (nguyên văn tiếng gốc) và 'vi_text' (lời thoại Gen Z tiếng Việt ngắn gọn, thuận miệng đọc TTS, 8-22 từ).\n"
+                "3. Với mỗi câu thoại, điền 'original_text' (nguyên văn tiếng gốc) và 'vi_text' (lời thoại tiếng Việt ngắn gọn, thuận miệng đọc TTS, 8-22 từ).\n"
                 f"{meta_instr}"
                 "Trả về JSON chuẩn:\n"
                 '{"video_title": "...", "video_caption": "...", "hashtags": "...", "segments": [{"id": 1, "start_ms": 0, "end_ms": 2800, "original_text": "...", "vi_text": "..."}]}'
@@ -1364,10 +1363,10 @@ def extract_and_translate_segments(
         f"Chế độ dịch/viết lại: {mode_desc}{extra_note}\n\n"
         f"{genz_guide}\n\n"
         "NHIỆM VỤ BẮT BUỘC:\n"
-        "1. Nghe toàn bộ lời thoại (hoặc quan sát các khung hình nếu không có thoại) trong file đính kèm và viết lại ĐẦY ĐỦ 100% MỌI CÂU THOẠI. TUYỆT ĐỐI KHÔNG bỏ sót hoặc chỉ tóm tắt vài đoạn.\n"
+        "1. Nghe toàn bộ lời thoại (hoặc quan sát các khung hình nếu không có thoại) trong file đính kèm và viết lại ĐẦY ĐỦ 100% MỌI CÂU THOẠI đúng Tone đã chọn. TUYỆT ĐỐI KHÔNG bỏ sót hoặc chỉ tóm tắt vài đoạn.\n"
         f"2. Mọi start_ms và end_ms PHẢI nằm trong khoảng [0, {max_total_ms}] khớp đúng nhịp video, mỗi đoạn dài vừa phải (8-22 từ tiếng Việt để đọc kịp tốc độ tự nhiên).\n"
-        "3. Với mỗi đoạn, điền 'original_text' (ngôn ngữ gốc hoặc mô tả cảnh ngắn) và 'vi_text' (lời thoại tiếng Việt Gen Z dùng để lồng tiếng AI và hiện phụ đề).\n"
-        "4. Tạo thêm 'video_title' (tiêu đề ngắn in hoa dưới 10 từ), 'video_caption' (caption đăng TikTok/Reels), 'hashtags' (5-7 hashtag).\n"
+        "3. Với mỗi đoạn, điền 'original_text' (ngôn ngữ gốc hoặc mô tả cảnh ngắn) và 'vi_text' (lời thoại tiếng Việt dùng để lồng tiếng AI và hiện phụ đề).\n"
+        f"4. {meta_rules}\n"
         "Trả về JSON chuẩn theo cấu trúc:\n"
         '{"video_title": "...", "video_caption": "...", "hashtags": "...", "segments": [{"id": 1, "start_ms": 0, "end_ms": 3200, "original_text": "...", "vi_text": "..."}]}'
     )
@@ -1400,6 +1399,88 @@ def extract_and_translate_segments(
         parsed["original_audio_wav"] = audio_wav if has_audio and os.path.exists(audio_wav) else ""
         return parsed
     raise RuntimeError("Gemini trả về danh sách phân đoạn thoại trống.")
+
+
+def regenerate_reup_metadata(
+    segments: List[Dict],
+    translation_mode: str = "genz_viet",
+    original_title: str = "",
+    custom_prompt: str = "",
+) -> Dict[str, str]:
+    """Generate tone-matched SEO Title, Caption & Hashtags from dialogue segments (Gemini + local fallback)."""
+    import reup_tts_localizer
+    import reup_translation_profiles
+
+    prof = reup_translation_profiles.get_profile(translation_mode)
+    meta_rules = reup_tts_localizer.build_reup_metadata_prompt_guidelines(translation_mode)
+    lines = [str(s.get("vi_text") or "").strip() for s in (segments or []) if str(s.get("vi_text") or "").strip()]
+    snippet = "\n".join(f"- {l}" for l in lines[:18])
+    extra = f"\nYêu cầu thêm: {custom_prompt.strip()}" if custom_prompt and custom_prompt.strip() else ""
+
+    keys = _get_gemini_keys()
+    if keys and (snippet or original_title):
+        from google import genai
+        prompt = (
+            f"Bạn là chuyên gia sáng tạo tiêu đề & SEO TikTok/Reels/Shorts theo phong cách {prof.get('label', translation_mode)}.\n"
+            f"{meta_rules}{extra}\n\n"
+            f"Tiêu đề nguồn tham khảo: {original_title or '(không có)'}\n"
+            f"Lời thoại video:\n{snippet or '(video không lời)'}\n\n"
+            'Trả về JSON chuẩn: {"video_title": "...", "video_caption": "...", "hashtags": "..."}'
+        )
+        models = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"]
+        for key in keys[:3]:
+            try:
+                client = genai.Client(api_key=key)
+                for m in models:
+                    try:
+                        res = client.models.generate_content(
+                            model=m,
+                            contents=[prompt],
+                            config={"response_mime_type": "application/json"},
+                        )
+                        txt = (getattr(res, "text", None) or "").strip()
+                        if txt.startswith("```"):
+                            txt = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", txt).strip()
+                        data = json.loads(txt)
+                        if isinstance(data, list) and data and isinstance(data[0], dict):
+                            data = data[0]
+                        if isinstance(data, dict) and data.get("video_title"):
+                            return {
+                                "video_title": str(data.get("video_title") or "").strip(),
+                                "video_caption": str(data.get("video_caption") or "").strip(),
+                                "hashtags": str(data.get("hashtags") or "").strip(),
+                            }
+                    except Exception:
+                        continue
+            except Exception:
+                continue
+
+    # Clean deterministic fallback when Gemini keys unavailable or offline
+    first_line = (lines[0] if lines else str(original_title or "Pha xử lý cực cháy không thể bỏ lỡ")).strip()
+    words = [w for w in re.split(r"\s+", re.sub(r"[^\w\sÀ-ỹ]", " ", first_line)) if w]
+    short_hook = " ".join(words[:9]).upper() or "PHA XỬ LÝ GÂY BÃO MẠNG"
+    mode_norm = reup_translation_profiles.normalize_mode_key(translation_mode)
+    default_tags_by_tone = {
+        "genz_viet": "#genz #xuhuong #hottrend #shorts #viral #cuon",
+        "review_phim": "#reviewphim #tomtatphim #phimhay #shorts #xuhuong",
+        "viral": "#viral #xuhuong #shorts #plottwist #trending",
+        "funny": "#haihuoc #giaitri #funny #cakhia #shorts",
+        "dramatic": "#khampha #suthat #kichtinh #shorts #xuhuong",
+        "natural": "#chiaSe #cuocsong #xuhuong #shorts #video",
+    }
+    cap_prefix = {
+        "genz_viet": "Tới đoạn này là xỉu ngang luôn mấy bà ơi 😭 ",
+        "review_phim": "Diễn biến bất ngờ khiến ai xem cũng thót tim: ",
+        "viral": "Đoạn kết quay xe không ai ngờ tới: ",
+        "funny": "Xem tới cuối mới thấy hết cứu nổi pha này 😂 ",
+        "dramatic": "Khoảnh khắc quyết định không thể rời mắt: ",
+        "natural": "",
+    }.get(mode_norm, "")
+    return {
+        "video_title": short_hook,
+        "video_caption": f"{cap_prefix}{first_line}".strip(),
+        "hashtags": default_tags_by_tone.get(mode_norm, "#xuhuong #shorts #viral"),
+    }
 
 
 def _load_audio_via_ffmpeg(audio_path: str, tmp_wav_path: str = "") -> AudioSegment:
@@ -1841,12 +1922,16 @@ def write_reup_ass_subtitles(
     subtitle_color: str = "#FFFFFF",
     subtitle_outline_color: str = "#000000",
     play_res_y: int = 1920,
+    margin_l: int = 60,
+    margin_r: int = 60,
 ) -> str:
-    """Xuất file phụ đề ASS sắc nét, tùy biến vị trí/cỡ chữ/màu theo Reup Settings."""
+    """Xuất file phụ đề ASS sắc nét, tùy biến vị trí/cỡ chữ/màu/căn lề theo Reup Settings."""
     prim = _hex_to_ass_color(subtitle_color, "&H00FFFFFF")
     outl = _hex_to_ass_color(subtitle_outline_color, "&H00000000")
     font_sz = max(24, min(int(subtitle_font_size or 58), 120))
     margin_v = max(60, min(int((1.0 - float(subtitle_y_percent or 0.76)) * play_res_y), play_res_y - 120))
+    ml = max(40, min(int(margin_l or 60), 340))
+    mr = max(40, min(int(margin_r or 60), 340))
 
     header = (
         "[Script Info]\n"
@@ -1858,7 +1943,7 @@ def write_reup_ass_subtitles(
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
         "Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        f"Style: Sub,Arial,{font_sz},{prim},&H0000FFFF,{outl},&HA0000000,-1,0,0,0,100,100,0,0,1,4,2,2,60,60,{margin_v},1\n"
+        f"Style: Sub,Arial,{font_sz},{prim},&H0000FFFF,{outl},&HA0000000,-1,0,0,0,100,100,0,0,1,4,2,2,{ml},{mr},{margin_v},1\n"
         "Style: Title,Arial,54,&H0000D7FF,&H000000FF,&H00000000,&HC0000000,-1,0,0,0,100,100,0,0,3,6,0,8,60,60,130,1\n\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
@@ -1893,6 +1978,31 @@ def _escape_ffmpeg_sub_path(path: str) -> str:
     return p
 
 
+def compute_canvas_layout(
+    src_w: int,
+    src_h: int,
+    out_w: int,
+    out_h: int,
+    frame_mode: str = "blur_bg",
+) -> Tuple[float, float, float, float]:
+    """Return foreground rectangle `(fg_x0, fg_y0, fg_w, fg_h)` inside the rendered output canvas."""
+    sw = max(1, int(src_w or out_w))
+    sh = max(1, int(src_h or out_h))
+    if frame_mode in ("fill_crop", "crop_fill", "ratio_4x5"):
+        scale = max(out_w / float(sw), out_h / float(sh))
+        fg_w = float(out_w)
+        fg_h = sh * scale
+        fg_x0 = 0.0
+        fg_y0 = (out_h - fg_h) / 2.0
+    else:
+        scale = min(out_w / float(sw), out_h / float(sh))
+        fg_w = sw * scale
+        fg_h = sh * scale
+        fg_x0 = (out_w - fg_w) / 2.0
+        fg_y0 = (out_h - fg_h) / 2.0
+    return fg_x0, fg_y0, fg_w, fg_h
+
+
 def _compute_subtitle_mask_rect(
     src_w: int,
     src_h: int,
@@ -1907,9 +2017,6 @@ def _compute_subtitle_mask_rect(
     mirror_video: bool = False,
 ) -> Tuple[int, int, int, int]:
     """Map source-relative text/subtitle box (x%, y%, w%, h%) onto rendered foreground rectangle in (out_w, out_h)."""
-    sw = max(1, int(src_w or out_w))
-    sh = max(1, int(src_h or out_h))
-
     x_left_src = max(0.0, min(0.95, float(mask_x_percent if mask_x_percent is not None else 0.03)))
     w_src = max(0.05, min(1.0 - x_left_src, float(mask_width_percent if mask_width_percent is not None else 0.94)))
     y_top_src = max(0.0, min(0.95, float(mask_y_percent if mask_y_percent is not None else 0.76)))
@@ -1930,18 +2037,7 @@ def _compute_subtitle_mask_rect(
     if mirror_video:
         x_left_crop = max(0.0, min(0.96, 1.0 - x_left_crop - w_crop))
 
-    if frame_mode in ("fill_crop", "crop_fill", "ratio_4x5"):
-        scale = max(out_w / float(sw), out_h / float(sh))
-        fg_w = float(out_w)
-        fg_h = sh * scale
-        fg_x0 = 0.0
-        fg_y0 = (out_h - fg_h) / 2.0
-    else:
-        scale = min(out_w / float(sw), out_h / float(sh))
-        fg_w = sw * scale
-        fg_h = sh * scale
-        fg_x0 = (out_w - fg_w) / 2.0
-        fg_y0 = (out_h - fg_h) / 2.0
+    fg_x0, fg_y0, fg_w, fg_h = compute_canvas_layout(src_w, src_h, out_w, out_h, frame_mode)
 
     raw_y1 = fg_y0 + fg_h * y_top_crop
     raw_y2 = fg_y0 + fg_h * y_bot_crop
@@ -1954,6 +2050,79 @@ def _compute_subtitle_mask_rect(
     band_x = max(0, min(out_w - 64, int(round(raw_x1))))
     band_w = max(64, min(out_w - band_x, int(round(raw_w))))
     return band_x, band_y, band_w, band_h
+
+
+def compute_effective_subtitle_layout(
+    src_w: int,
+    src_h: int,
+    out_w: int,
+    out_h: int,
+    frame_mode: str = "blur_bg",
+    crop_ratio: float = 1.0,
+    *,
+    subtitle_position_mode: str = "at_old_sub",
+    subtitle_y_percent: float = 0.76,
+    mask_boxes: Optional[List[Dict[str, Any]]] = None,
+    mask_y_percent: float = 0.72,
+    mask_height_percent: float = 0.14,
+    mask_x_percent: float = 0.04,
+    mask_width_percent: float = 0.92,
+    mirror_video: bool = False,
+) -> Dict[str, Any]:
+    """Compute final ASS `subtitle_y_percent`, `margin_l`, `margin_r` on the output canvas.
+
+    - `at_old_sub`: Centers new Vietnamese subtitles directly over the bottom-most masked band.
+    - `below_video`: Keeps mask boxes on top of original video text, placing new subtitles cleanly below
+      the foreground video area (or using user's `subtitle_y_percent` if already below the video).
+    """
+    pos_mode = str(subtitle_position_mode or "at_old_sub").strip().lower()
+    if pos_mode not in ("at_old_sub", "below_video"):
+        pos_mode = "at_old_sub"
+
+    if pos_mode == "at_old_sub":
+        valid_boxes = [
+            b for b in (mask_boxes or [])
+            if isinstance(b, dict) and b.get("y_percent") is not None and b.get("height_percent") is not None
+        ]
+        # Prefer explicit bottom_sub or lowest persistent box on screen
+        target_box: Dict[str, Any]
+        if valid_boxes:
+            bottom_cands = [b for b in valid_boxes if str(b.get("region") or "").lower() == "bottom_sub"]
+            target_box = bottom_cands[0] if bottom_cands else max(
+                valid_boxes, key=lambda b: float(b.get("y_percent") or 0.0) + float(b.get("height_percent") or 0.0)
+            )
+        else:
+            target_box = {
+                "x_percent": mask_x_percent,
+                "y_percent": mask_y_percent,
+                "width_percent": mask_width_percent,
+                "height_percent": mask_height_percent,
+            }
+        bx, by, bw, bh = _compute_subtitle_mask_rect(
+            src_w, src_h, out_w, out_h, frame_mode, crop_ratio,
+            float(target_box.get("y_percent") if target_box.get("y_percent") is not None else mask_y_percent),
+            float(target_box.get("height_percent") if target_box.get("height_percent") is not None else mask_height_percent),
+            mask_x_percent=float(target_box.get("x_percent") if target_box.get("x_percent") is not None else mask_x_percent),
+            mask_width_percent=float(target_box.get("width_percent") if target_box.get("width_percent") is not None else mask_width_percent),
+            mirror_video=mirror_video,
+        )
+        eff_y = max(0.08, min(0.94, (by + bh * 0.85) / float(out_h)))
+        ml = max(48, min(280, bx + 16))
+        mr = max(48, min(280, (out_w - (bx + bw)) + 16))
+        if (ml + mr) > (out_w - 300):
+            ml = 60
+            mr = 60
+        return {"subtitle_y_percent": round(eff_y, 3), "margin_l": ml, "margin_r": mr, "mode": "at_old_sub"}
+
+    # `below_video`
+    _, fg_y0, _, fg_h = compute_canvas_layout(src_w, src_h, out_w, out_h, frame_mode)
+    fg_bottom_pct = min(0.92, (fg_y0 + fg_h) / float(out_h))
+    req_y = float(subtitle_y_percent if subtitle_y_percent is not None else 0.78)
+    if frame_mode not in ("fill_crop", "crop_fill", "ratio_4x5") and fg_bottom_pct < 0.86:
+        eff_y = max(fg_bottom_pct + 0.04, min(0.93, req_y))
+    else:
+        eff_y = max(0.10, min(0.94, req_y))
+    return {"subtitle_y_percent": round(eff_y, 3), "margin_l": 60, "margin_r": 60, "mode": "below_video"}
 
 
 def render_reup_video(
@@ -2406,18 +2575,6 @@ def run_reup_pipeline(
         meme_inserts=meme_inserts,
         meme_volume=float(cfg.get("meme_volume", 0.85)),
     )
-    ass_path = os.path.join(work_dir, "reup_subs.ass")
-    write_reup_ass_subtitles(
-        enriched_segs,
-        ass_path,
-        video_title=script_data.get("video_title", ""),
-        subtitles_enabled=bool(cfg.get("subtitles_enabled", True)),
-        subtitle_y_percent=float(cfg.get("subtitle_y_percent", 0.76)),
-        subtitle_font_size=int(cfg.get("subtitle_font_size", 58)),
-        subtitle_color=str(cfg.get("subtitle_color", "#FFFFFF")),
-        subtitle_outline_color=str(cfg.get("subtitle_outline_color", "#000000")),
-        play_res_y=1350 if frame_mode == "ratio_4x5" else 1920,
-    )
     default_tracker.finish_step("audio")
 
     default_tracker.start_step("composite", "FFmpeg đang dựng khung hình, AI OCR che chữ cũ, meme & burn phụ đề...", percent=80)
@@ -2446,6 +2603,54 @@ def run_reup_pipeline(
                 )
         except Exception as det_exc:
             default_tracker.log(f"⚠️ AI OCR nhận diện chữ bỏ qua ({det_exc}), dùng tọa độ mặc định.")
+
+    if mask_mode == "manual":
+        render_boxes = [
+            {
+                "x_percent": float(cfg.get("mask_x_percent", 0.04)),
+                "y_percent": float(cfg.get("mask_y_percent", 0.72)),
+                "width_percent": float(cfg.get("mask_width_percent", 0.92)),
+                "height_percent": float(cfg.get("mask_height_percent", 0.14)),
+                "region": "manual",
+            }
+        ]
+    else:
+        render_boxes = detected_boxes
+
+    out_w = 1080
+    out_h = 1350 if frame_mode == "ratio_4x5" else 1920
+    zoom_val = max(100, min(int(cfg.get("zoom_percent") or (104 if anti_reup else 100)), 125))
+    crop_ratio = 1.0 / (zoom_val / 100.0) if (anti_reup or zoom_val > 100) else 1.0
+    sub_layout = compute_effective_subtitle_layout(
+        int(vinfo.get("width") or 1080),
+        int(vinfo.get("height") or 1920),
+        out_w,
+        out_h,
+        frame_mode=frame_mode,
+        crop_ratio=crop_ratio,
+        subtitle_position_mode=str(cfg.get("subtitle_position_mode") or "at_old_sub"),
+        subtitle_y_percent=float(cfg.get("subtitle_y_percent", 0.76)),
+        mask_boxes=render_boxes,
+        mask_y_percent=float(cfg.get("mask_y_percent", 0.72)),
+        mask_height_percent=float(cfg.get("mask_height_percent", 0.14)),
+        mask_x_percent=float(cfg.get("mask_x_percent", 0.04)),
+        mask_width_percent=float(cfg.get("mask_width_percent", 0.92)),
+        mirror_video=mirror_video,
+    )
+    ass_path = os.path.join(work_dir, "reup_subs.ass")
+    write_reup_ass_subtitles(
+        enriched_segs,
+        ass_path,
+        video_title=script_data.get("video_title", ""),
+        subtitles_enabled=bool(cfg.get("subtitles_enabled", True)),
+        subtitle_y_percent=float(sub_layout["subtitle_y_percent"]),
+        subtitle_font_size=int(cfg.get("subtitle_font_size", 58)),
+        subtitle_color=str(cfg.get("subtitle_color", "#FFFFFF")),
+        subtitle_outline_color=str(cfg.get("subtitle_outline_color", "#000000")),
+        play_res_y=out_h,
+        margin_l=int(sub_layout["margin_l"]),
+        margin_r=int(sub_layout["margin_r"]),
+    )
     if not output_filename:
         p_slug = str(profile_slug or "default").strip() or "default"
         output_filename = f"reup/{p_slug}/{job_slug}/video.mp4"
@@ -2465,7 +2670,7 @@ def run_reup_pipeline(
         mask_y_percent=float(cfg.get("mask_y_percent", 0.72)),
         mask_height_percent=float(cfg.get("mask_height_percent", 0.14)),
         mask_bg_opacity=float(cfg.get("mask_bg_opacity", 0.75)),
-        mask_boxes=detected_boxes if mask_mode != "manual" else None,
+        mask_boxes=render_boxes,
         zoom_percent=int(cfg.get("zoom_percent", 102)),
         meme_inserts=meme_inserts,
         logo_path=str(cfg.get("logo_path") or ""),

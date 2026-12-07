@@ -164,10 +164,13 @@ def test_reup_multi_worker_queue_allows_adding_while_threads_and_reup_running(tm
     prof_path = tmp_path / "vault_profiles.json"
     rs_path = tmp_path / "reup_settings.json"
 
+    import video_lifecycle_store as vls
     monkeypatch.setenv("REUP_STUDIO_WORK_DIR", str(work_root))
     monkeypatch.setattr(app_ui, "FINAL_DIR", str(final_dir))
     monkeypatch.setattr(reup_pipeline, "FINAL_DIR", str(final_dir))
     monkeypatch.setattr(vault_manager, "DEFAULT_PROFILES_PATH", prof_path)
+    monkeypatch.setattr(vls, "DEFAULT_REGISTRY_PATH", tmp_path / "lifecycle.json")
+    monkeypatch.setattr(vls, "_load_db_registry_payload", lambda: None)
 
     rs_mod = app_ui.load_mod("reup_settings", "reup_settings.py")
     monkeypatch.setattr(rs_mod, "DEFAULT_REUP_SETTINGS_PATH", rs_path)
