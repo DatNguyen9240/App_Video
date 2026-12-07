@@ -83,180 +83,66 @@ def get_media_duration(filepath: str) -> float:
     return 0.0
 
 
-def ensure_infinity_base_loop(theme: str = "neon") -> str:
-    """
-    Sinh video loop gốc 3D Infinity Tunnel chuẩn Native 1080x1920 @ 60 FPS siêu mượt.
-    Lưu vào assets/backgrounds/infinity_base_{theme}.mp4 để tái sử dụng tức thì.
-    """
-    os.makedirs(BG_DIR, exist_ok=True)
+def generate_solid_fallback_background(duration_sec: float, output_path: str, color_hex: str = "0x111913") -> str:
+    """Minimal static dark FFmpeg canvas used ONLY when Drive & local caches are unavailable."""
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
     exe = get_ffmpeg_exe()
-
-    target_file = os.path.join(BG_DIR, f"infinity_base_{theme}.mp4")
-    if os.path.exists(target_file) and os.path.getsize(target_file) > 10000:
-        return target_file
-
-    cfg_main = config_mod.load_config()
-    layout = cfg_main.get("visual_layout", {})
-    W = layout.get("canvas_width", 1080)
-    H = layout.get("canvas_height", 1920)
-    fps = layout.get("fps", 60)
-
-    cx, cy = W // 2, H // 2
-    num_rings = 20
-    loop_duration = 1.5
-    total_frames = int(fps * loop_duration)
-
-    cfg = INFINITY_THEMES.get(theme, INFINITY_THEMES["neon"])
-    bg_color = cfg["bg"]
-    c_r, c_g, c_b = cfg["center_rgb"]
-    e_r, e_g, e_b = cfg["edge_rgb"]
-
-    ffmpeg_cmd = [
+    cmd = [
         exe, "-y",
-        "-f", "rawvideo",
-        "-vcodec", "rawvideo",
-        "-s", f"{W}x{H}",
-        "-pix_fmt", "rgb24",
-        "-r", str(fps),
-        "-i", "-",
+        "-f", "lavfi",
+        "-i", f"color=c={color_hex}:s=1080x1920:r=30",
+        "-t", f"{max(1.0, float(duration_sec)):.2f}",
         "-c:v", "libx264",
         "-preset", "ultrafast",
-        "-crf", "18",
+        "-crf", "20",
         "-pix_fmt", "yuv420p",
-        "-colorspace", "bt709",
-        "-color_primaries", "bt709",
-        "-color_trc", "bt709",
-        target_file
+        output_path,
     ]
+    subprocess.run(cmd, capture_output=True, text=True)
+    return output_path
 
-    proc = subprocess.Popen(ffmpeg_cmd, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
-    for f_idx in range(total_frames):
-        phase = f_idx / total_frames
-        img = Image.new("RGB", (W, H), bg_color)
-        draw = ImageDraw.Draw(img)
-
-        for i in range(num_rings):
-            z = (i / num_rings + phase) % 1.0
-            if z < 0.03:
-                continue
-
-            d = 1.0 - z
-            scale = (1.0 / (d * 3.2 + 0.08)) ** 1.35
-
-            rw = int(48 * scale)
-            rh = int(76 * scale)
-            if rw > W * 1.8:
-                continue
-
-            # Tính màu gradient theo độ sâu z (tâm sáng rực -> rìa chuyển màu neon)
-            t_col = 1.0 - z
-            r_col = int(c_r * (1 - t_col) + e_r * t_col)
-            g_col = int(c_g * (1 - t_col) + e_g * t_col)
-            b_col = int(c_b * (1 - t_col) + e_b * t_col)
-
-            width = max(3, int(14 * (1 - d) ** 0.8))
-            bbox = [cx - rw, cy - rh, cx + rw, cy + rh]
-            draw.rounded_rectangle(bbox, radius=int(rw * 0.28), outline=(r_col, g_col, b_col), width=width)
-
-        proc.stdin.write(img.tobytes())
-
-    proc.stdin.close()
-    proc.wait()
-    return target_file
+def ensure_infinity_base_loop(theme: str = "neon") -> str:
+    """Deprecated alias: resolves a real Drive background or minimal solid fallback (no procedural spam)."""
+    try:
+        import bg_drive_sync
+        drv = bg_drive_sync.fetch_background_from_drive("random_gameplay")
+        if drv and os.path.exists(drv):
+            return drv
+    except Exception:
+        pass
+    out_p = os.path.join(OUT_DIR, "bg_fallback_dark.mp4")
+    if not os.path.exists(out_p):
+        generate_solid_fallback_background(5.0, out_p)
+    return out_p
 
 
 def ensure_wireframe_grid_loop() -> str:
-    """Sinh video loop nền lưới 3D perspective wireframe đen-trắng chuẩn 1080x1920 @ 30fps."""
-    os.makedirs(BG_DIR, exist_ok=True)
-    exe = get_ffmpeg_exe()
-    target_file = os.path.join(BG_DIR, "wireframe_grid_base.mp4")
-    if os.path.exists(target_file) and os.path.getsize(target_file) > 10000:
-        return target_file
-
-    W, H, fps = 1080, 1920, 30
-    loop_duration = 2.0
-    total_frames = int(fps * loop_duration)
-    cx, cy = W // 2, H // 2
-
-    ffmpeg_cmd = [
-        exe, "-y", "-f", "rawvideo", "-vcodec", "rawvideo",
-        "-s", f"{W}x{H}", "-pix_fmt", "rgb24", "-r", str(fps), "-i", "-",
-        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
-        "-pix_fmt", "yuv420p", target_file,
-    ]
-    proc = subprocess.Popen(ffmpeg_cmd, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    import math
-    num_rings = 14
-    num_rays = 24
-    for f_idx in range(total_frames):
-        phase = f_idx / total_frames
-        img = Image.new("RGB", (W, H), (6, 6, 9))
-        draw = ImageDraw.Draw(img)
-
-        # Radial perspective rays
-        for r_i in range(num_rays):
-            ang = (2.0 * math.pi * r_i) / num_rays
-            x1 = cx + int(math.cos(ang) * 40)
-            y1 = cy + int(math.sin(ang) * 70)
-            x2 = cx + int(math.cos(ang) * 1300)
-            y2 = cy + int(math.sin(ang) * 2100)
-            draw.line([(x1, y1), (x2, y2)], fill=(95, 95, 105), width=2)
-
-        # Expanding perspective grid rings
-        for i in range(num_rings):
-            z = (i / num_rings + phase) % 1.0
-            if z < 0.04:
-                continue
-            scale = (z ** 1.75) * 1.35
-            rw = int(W * scale)
-            rh = int(H * scale)
-            lum = int(60 + 170 * min(1.0, z))
-            draw.rectangle([cx - rw, cy - rh, cx + rw, cy + rh], outline=(lum, lum, lum), width=2)
-
-        proc.stdin.write(img.tobytes())
-    proc.stdin.close()
-    proc.wait()
-    return target_file
+    """Deprecated alias: resolves a real Drive gameplay background (no procedural wireframe MP4)."""
+    return ensure_infinity_base_loop("neon")
 
 
 def generate_wireframe_grid_background(duration_sec: float, output_path: str) -> str:
-    """Loop nền lưới 3D wireframe đen trắng theo đúng thời lượng video."""
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    base_loop = ensure_wireframe_grid_loop()
-    run_ffmpeg(
-        "-stream_loop", "-1",
-        "-i", base_loop,
-        "-t", f"{duration_sec:.2f}",
-        "-c:v", "copy",
-        output_path,
-    )
-    return output_path
+    """Route legacy wireframe_grid requests to real Drive random gameplay backgrounds."""
+    return cut_background_video(duration_sec, output_path, category="random_gameplay")
 
 
 def generate_infinity_background(duration_sec: float, output_path: str, theme: str = "neon") -> str:
-    """
-    Tạo video nền Hiệu ứng Infinity Tunnel (Đường hầm vô cực) với độ dài tùy ý.
-    Tốc độ render siêu tốc (<0.5 giây), chuẩn Full HD 1080x1920!
-    """
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    base_file = ensure_infinity_base_loop(theme)
-
-    print(f"  🌀 Đang tạo nền Infinity Tunnel ({theme}) vô cực ({duration_sec:.1f}s)...")
-    run_ffmpeg(
-        "-stream_loop", "-1",
-        "-i", base_file,
-        "-t", f"{duration_sec:.2f}",
-        "-c", "copy",
-        output_path
-    )
-    print(f"  [✓] Nền Infinity Tunnel sẵn sàng: {output_path}")
-    return output_path
+    """Route legacy infinity background requests to real Drive backgrounds or clean solid fallback."""
+    return cut_background_video(duration_sec, output_path, category="random_gameplay")
 
 
 def cut_background_video(duration_sec: float, output_path: str, bg_video_path: str = None, category: str = None) -> str:
-    """Cắt ngẫu nhiên 1 đoạn gameplay (Minecraft, GTA5, Subway Surfers, ASMR) chuẩn 9:16 (1080x1920) tắt tiếng."""
+    """Cắt ngẫu nhiên 1 video từ kho Google Drive (loop mượt nếu clip ngắn hơn duration_sec) chuẩn 9:16 1080x1920."""
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
+
+    if bg_video_path is None:
+        # 1. Fetch & randomize from Drive manifest + tmp_bg cache first
+        try:
+            import bg_drive_sync
+            bg_video_path = bg_drive_sync.fetch_background_from_drive(category or "random_gameplay")
+        except Exception:
+            bg_video_path = None
 
     if bg_video_path is None:
         cand_dirs = []
@@ -264,194 +150,84 @@ def cut_background_video(duration_sec: float, output_path: str, bg_video_path: s
             cat_dir = os.path.join(BG_DIR, category)
             if os.path.exists(cat_dir):
                 cand_dirs.append(cat_dir)
-        # Quét các thư mục con và thư mục gốc
-        for sub in ["minecraft", "gta5", "subway", "asmr"]:
-            p = os.path.join(BG_DIR, sub)
-            if os.path.exists(p) and p not in cand_dirs:
-                cand_dirs.append(p)
         cand_dirs.append(BG_DIR)
 
         all_videos = []
         for d in cand_dirs:
             if os.path.exists(d):
-                all_videos.extend([os.path.join(d, f) for f in os.listdir(d) if f.lower().endswith((".mp4", ".mkv", ".mov")) and "base" not in f])
-
+                all_videos.extend([
+                    os.path.join(d, f) for f in os.listdir(d)
+                    if f.lower().endswith((".mp4", ".mkv", ".mov", ".webm")) and "base" not in f.lower()
+                ])
         if all_videos:
             bg_video_path = random.choice(all_videos)
-        else:
-            try:
-                import bg_drive_sync
-                bg_video_path = bg_drive_sync.fetch_background_from_drive(category or "random")
-            except Exception:
-                bg_video_path = None
 
     if bg_video_path and os.path.exists(bg_video_path):
-        cat_label = os.path.basename(os.path.dirname(bg_video_path))
-        print(f"  🎬 Dùng gameplay ({cat_label}): {os.path.basename(bg_video_path)}")
+        print(f"  🎬 Dùng video nền ({category or 'drive'}): {os.path.basename(bg_video_path)}")
         total_duration = get_media_duration(bg_video_path)
-        max_start = max(0.0, total_duration - duration_sec - 1.0)
-        start_sec = random.uniform(0.0, max_start) if max_start > 0 else 0.0
-
-        print(f"     Cắt từ {start_sec:.1f}s đến {start_sec + duration_sec:.1f}s ({duration_sec:.1f}s)")
-        run_ffmpeg(
-            "-ss", str(start_sec),
-            "-t", str(duration_sec),
-            "-i", bg_video_path,
-            "-vf", "crop=ih*9/16:ih:(iw-ow)/2:0,scale=1080:1920:flags=lanczos,eq=brightness=-0.04:contrast=1.05",
-            "-an",
-            "-c:v", "libx264",
-            "-preset", "ultrafast",
-            "-crf", "18",
-            "-pix_fmt", "yuv420p",
-            output_path
-        )
+        dur_req = max(1.0, float(duration_sec))
+        vf_expr = "crop=ih*9/16:ih:(iw-ow)/2:0,scale=1080:1920:flags=lanczos,eq=brightness=-0.04:contrast=1.05"
+        if total_duration > 0.5 and total_duration < (dur_req + 0.5):
+            print(f"     Lặp clip ({total_duration:.1f}s) đủ {dur_req:.1f}s")
+            run_ffmpeg(
+                "-stream_loop", "-1",
+                "-i", bg_video_path,
+                "-t", f"{dur_req:.2f}",
+                "-vf", vf_expr,
+                "-an",
+                "-c:v", "libx264",
+                "-preset", "ultrafast",
+                "-crf", "18",
+                "-pix_fmt", "yuv420p",
+                output_path,
+            )
+        else:
+            max_start = max(0.0, total_duration - dur_req - 0.5)
+            start_sec = random.uniform(0.0, max_start) if max_start > 0 else 0.0
+            print(f"     Cắt từ {start_sec:.1f}s đến {start_sec + dur_req:.1f}s ({dur_req:.1f}s)")
+            run_ffmpeg(
+                "-ss", f"{start_sec:.2f}",
+                "-t", f"{dur_req:.2f}",
+                "-i", bg_video_path,
+                "-vf", vf_expr,
+                "-an",
+                "-c:v", "libx264",
+                "-preset", "ultrafast",
+                "-crf", "18",
+                "-pix_fmt", "yuv420p",
+                output_path,
+            )
     else:
-        generate_infinity_background(duration_sec, output_path)
+        generate_solid_fallback_background(duration_sec, output_path)
 
     print(f"  [✓] Video nền sẵn sàng: {output_path}")
     return output_path
 
 
 def generate_split_screen_background(duration_sec: float, output_path: str) -> str:
-    """
-    Tạo video nền TikTok Split-Screen chuẩn viral:
-    - Nửa trên (0 đến 900px): Gameplay Minecraft/Parkour sắc nét 60 FPS.
-    - Đường chia đôi: Thanh LED dạ quang cyan/indigo cao cấp (4px).
-    - Nửa dưới (900 đến 1920px): Nền tối sang trọng (#090d16) để hiển thị thẻ Threads rõ nét.
-    """
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    exe = get_ffmpeg_exe()
-
-    videos = [f for f in os.listdir(BG_DIR) if f.lower().endswith((".mp4", ".mkv", ".mov")) and "base" not in f]
-    bg_video_path = os.path.join(BG_DIR, random.choice(videos)) if videos else None
-
-    if bg_video_path and os.path.exists(bg_video_path):
-        total_duration = get_media_duration(bg_video_path)
-        max_start = max(0.0, total_duration - duration_sec - 1.0)
-        start_sec = random.uniform(0.0, max_start) if max_start > 0 else 0.0
-
-        print(f"  🔥 Tạo nền TikTok Split-Screen từ gameplay (từ {start_sec:.1f}s, dài {duration_sec:.1f}s)...")
-        cmd = [
-            exe, "-y",
-            "-ss", str(start_sec),
-            "-t", f"{duration_sec:.2f}",
-            "-i", bg_video_path,
-            "-vf", "crop=ih*9/16:ih:(iw-ow)/2:0,scale=1080:1920:flags=lanczos,eq=brightness=-0.08:contrast=1.05",
-            "-t", f"{duration_sec:.2f}",
-            "-c:v", "libx264",
-            "-preset", "ultrafast",
-            "-crf", "18",
-            "-pix_fmt", "yuv420p",
-            output_path
-        ]
-        res = subprocess.run(cmd, capture_output=True, text=True)
-        if res.returncode == 0:
-            return output_path
-
-    # Fallback nếu không có video gameplay
-    return generate_infinity_background(duration_sec, output_path, "neon")
+    """Lấy ngẫu nhiên 1 video từ Tag `split_gameplay` trong kho Drive (cắt & loop chuẩn 9:16)."""
+    return cut_background_video(duration_sec, output_path, category="split_gameplay")
 
 
 def generate_gradient_background(duration_sec: float, output_path: str, theme: str = "cyber") -> str:
-    """
-    Tạo video nền Gradient màu tĩnh cao cấp (Dark Cyberpunk hoặc Cozy Lofi).
-    """
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    exe = get_ffmpeg_exe()
-    color_hex = "0x090d16" if theme == "cyber" else "0x160e0a"
-
-    cmd = [
-        exe, "-y",
-        "-f", "lavfi",
-        "-i", f"color=c={color_hex}:s=1080x1920:r=60",
-        "-t", f"{duration_sec:.2f}",
-        "-c:v", "libx264",
-        "-preset", "ultrafast",
-        "-crf", "18",
-        "-pix_fmt", "yuv420p",
-        output_path
-    ]
-    subprocess.run(cmd, capture_output=True, text=True)
-    return output_path
+    """Fallback tĩnh gọn nhẹ nếu người dùng không dùng video nền Drive."""
+    color_hex = "0x111913" if theme == "cyber" else "0x160e0a"
+    return generate_solid_fallback_background(duration_sec, output_path, color_hex=color_hex)
 
 
-def prepare_background(duration_sec: float, output_path: str, mode: str = "infinity", theme: str = "neon") -> str:
-    """
-    Chuẩn bị nền theo chế độ đa dạng:
-    - split_gameplay: TikTok Split-Screen (Nửa trên Gameplay 60FPS, Nửa dưới Thẻ Threads)
-    - infinity_neon / infinity: 3D Infinity Cyberpunk Neon
-    - infinity_dark: 3D Infinity Dark Luxury
-    - infinity_gold: 3D Infinity Golden Matrix
-    - kinetic_sand: Cát Động Học Thư Giãn 9:16
-    - hypnotic: Vòng Xoáy Thôi Miên Thư Giãn 9:16
-    - puzzle: Kính Vạn Hoa Thư Giãn 9:16
-    - minecraft / video: Gameplay toàn màn hình 9:16
-    - gradient_cyber: Nền tối Neon tĩnh cao cấp
-    - gradient_lofi: Nền cà phê Lofi ấm cúng
-    """
-    m = (mode or "infinity_neon").lower()
-    if m in ["minecraft", "mc"]:
-        return cut_background_video(duration_sec, output_path, category="minecraft")
-    elif m in ["gta", "gta5"]:
-        return cut_background_video(duration_sec, output_path, category="gta5")
-    elif m in ["subway", "subway_surfers"]:
-        return cut_background_video(duration_sec, output_path, category="subway")
-    elif m in ["kinetic_sand", "sand"]:
-        sand_path = os.path.join(BASE_DIR, "assets", "satisfying", "kinetic_sand", "kinetic_sand_satisfying_loop.mp4")
-        if os.path.exists(sand_path):
-            return cut_background_video(duration_sec, output_path, bg_video_path=sand_path)
-        try:
-            import bg_drive_sync
-            drv = bg_drive_sync.fetch_background_from_drive("kinetic_sand")
-            if drv and os.path.exists(drv):
-                return cut_background_video(duration_sec, output_path, bg_video_path=drv)
-        except Exception:
-            pass
-        return cut_background_video(duration_sec, output_path, category="asmr")
-    elif m in ["hypnotic", "spiral"]:
-        hyp_path = os.path.join(BASE_DIR, "assets", "satisfying", "hypnotic", "sacred_spiral.mp4")
-        if os.path.exists(hyp_path):
-            return cut_background_video(duration_sec, output_path, bg_video_path=hyp_path)
-        try:
-            import bg_drive_sync
-            drv = bg_drive_sync.fetch_background_from_drive("hypnotic")
-            if drv and os.path.exists(drv):
-                return cut_background_video(duration_sec, output_path, bg_video_path=drv)
-        except Exception:
-            pass
-        return generate_infinity_background(duration_sec, output_path, "neon")
-    elif m in ["puzzle", "kaleidoscope"]:
-        puz_path = os.path.join(BASE_DIR, "assets", "satisfying", "puzzle", "hypnotic_kaleidoscope.mp4")
-        if os.path.exists(puz_path):
-            return cut_background_video(duration_sec, output_path, bg_video_path=puz_path)
-        try:
-            import bg_drive_sync
-            drv = bg_drive_sync.fetch_background_from_drive("puzzle")
-            if drv and os.path.exists(drv):
-                return cut_background_video(duration_sec, output_path, bg_video_path=drv)
-        except Exception:
-            pass
-        return generate_infinity_background(duration_sec, output_path, "neon")
-    elif m in ["asmr", "satisfying"]:
-        return cut_background_video(duration_sec, output_path, category="asmr")
-    elif m in ["random_gameplay", "gameplay", "video", "parkour"]:
-        return cut_background_video(duration_sec, output_path)
-    elif m in ["split", "split_gameplay", "split_screen"]:
-        return generate_split_screen_background(duration_sec, output_path)
-    elif m in ["gradient_cyber", "cyber"]:
-        return generate_gradient_background(duration_sec, output_path, "cyber")
-    elif m in ["gradient_lofi", "lofi"]:
-        return generate_gradient_background(duration_sec, output_path, "lofi")
-    elif m in ["wireframe", "wireframe_grid", "threads_split_meme"]:
-        return generate_wireframe_grid_background(duration_sec, output_path)
-    elif m in ["infinity_dark", "dark"]:
-        return generate_infinity_background(duration_sec, output_path, "dark")
-    elif m in ["infinity_gold", "gold"]:
-        return generate_infinity_background(duration_sec, output_path, "gold")
-    elif m in ["infinity_neon", "infinity", "tunnel", "wormhole", "auto", "default"]:
-        return generate_infinity_background(duration_sec, output_path, "neon")
-    else:
-        return cut_background_video(duration_sec, output_path)
+def prepare_background(duration_sec: float, output_path: str, mode: str = "random_gameplay", theme: str = "neon") -> str:
+    """Chuẩn bị video nền thật theo Tag từ kho Google Drive (random mọi clip cùng tag)."""
+    m = (mode or "random_gameplay").strip().lower()
+    if m in ("random_all", "random", "auto"):
+        return cut_background_video(duration_sec, output_path, category="random_all")
+    if m in ("random_gameplay", "gameplay", "video", "parkour", "wireframe", "wireframe_grid", "threads_split_meme", "infinity", "infinity_neon", "infinity_dark", "infinity_gold"):
+        return cut_background_video(duration_sec, output_path, category="random_gameplay")
+    if m in ("split", "split_gameplay", "split_screen"):
+        return cut_background_video(duration_sec, output_path, category="split_gameplay")
+    if m in ("gradient_cyber", "cyber", "gradient_lofi", "lofi"):
+        mapped = "city" if "cyber" in m else "forest"
+        return cut_background_video(duration_sec, output_path, category=mapped)
+    return cut_background_video(duration_sec, output_path, category=m)
 
 
 def compute_perceptual_meme_gain(meme_vol: float) -> float:

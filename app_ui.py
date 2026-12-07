@@ -1037,10 +1037,10 @@ HTML_TEMPLATE = """
         <div class="xl:col-span-8 datta-card p-5 space-y-4">
           <div v-if="!selectedReupJob" class="py-16 text-center text-sm opacity-70">Chọn một Job Reup bên trái để xem frame gốc, sửa từng câu thoại, gắn meme và render MP4.</div>
           <template v-else>
-            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70 pb-3">
-              <div>
-                <h2 class="text-base font-bold">{{ selectedReupJob.title || selectedReupJob.job_id }}</h2>
-                <div class="text-xs opacity-70">{{ selectedReupJob.source_url }}</div>
+            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-500/20 pb-3">
+              <div class="min-w-0">
+                <h2 class="text-base font-bold truncate">{{ selectedReupJob.title || selectedReupJob.job_id }}</h2>
+                <div class="text-xs opacity-70 truncate">{{ selectedReupJob.source_url }}</div>
               </div>
               <div class="flex flex-wrap items-center gap-2">
                 <button v-if="selectedReupJob.status === 'failed'" type="button" @click="retryReupJob(selectedReupJob)" class="px-3 py-1.5 rounded-lg text-xs bg-amber-600 hover:bg-amber-500 text-white font-semibold cursor-pointer">🔄 Thử Lại</button>
@@ -1051,31 +1051,89 @@ HTML_TEMPLATE = """
               </div>
             </div>
 
+            <!-- Chọn Page & Profile cần đăng ngay trên Job Reup -->
+            <div class="p-3 rounded-xl border border-[#789575]/40 bg-[#789575]/10 space-y-2 text-xs">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="font-bold">📢 Chọn Page cần đăng:</span>
+                  <select v-model="selectedReupJob.profile_slug" @change="onReupJobProfileChanged()" class="glass-input rounded-lg px-2.5 py-1 text-xs font-semibold">
+                    <option v-for="rp in (vaultProfiles.reup || [])" :key="'rjp-' + rp.slug" :value="rp.slug">👤 Profile: {{ rp.name }}</option>
+                  </select>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <button type="button" @click="refreshAutopubAccountsForReup()" class="px-2.5 py-1 rounded-lg border border-slate-500/30 text-[11px] font-semibold cursor-pointer">🔄 Tải Page</button>
+                  <button type="button" @click="openProfileModal('reup', apFindVaultProfile('reup', selectedReupJob.profile_slug || 'default'))" class="px-2.5 py-1 rounded-lg border border-slate-500/30 text-[11px] font-semibold cursor-pointer">⚙️ Sửa Page Profile</button>
+                </div>
+              </div>
+              <div v-if="(autopub.accounts || []).length" class="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <label v-for="acc in autopub.accounts" :key="'jacc-' + acc.id"
+                  :class="['inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] cursor-pointer transition font-semibold',
+                    (selectedReupJob.target_account_ids || []).includes(acc.id) ? 'datta-btn-teal border-transparent' : 'border-slate-500/30 opacity-80 hover:opacity-100']">
+                  <input type="checkbox" :checked="(selectedReupJob.target_account_ids || []).includes(acc.id)" @change="toggleReupJobTargetPage(acc.id)" class="hidden">
+                  <span>{{ apPlatformMeta(acc.platform).short }}: {{ acc.displayName || acc.username || acc.id }}</span>
+                </label>
+              </div>
+              <div v-else class="text-[11px] opacity-75">
+                Chưa tải được danh sách Page (bấm <strong>🔄 Tải Page</strong> hoặc vào <strong>Account Pool</strong> nếu chưa đăng nhập). Khi đăng sẽ tự dùng Page mặc định của Profile.
+              </div>
+            </div>
+
             <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-              <!-- Frame Preview + Căn vị trí che sub / sub mới -->
+              <!-- Frame Preview + AI OCR phát hiện & che chữ tự động -->
               <div class="lg:col-span-4 space-y-2.5">
-                <div class="text-xs font-bold">Khung hình gốc &amp; Vùng che Sub</div>
-                <div class="relative rounded-lg overflow-hidden border border-slate-300/70 bg-black aspect-[9/16] max-h-80 mx-auto flex items-center justify-center">
-                  <img v-if="selectedReupJob.preview_frame" :src="'/api/reup/jobs/' + encodeURIComponent(selectedReupJob.job_id) + '/preview_frame?t=' + reupPreviewBust" class="w-full h-full object-contain">
-                  <span v-else class="text-xs text-slate-400 px-3 text-center">Chưa có preview frame</span>
-                  <div v-if="selectedReupJob.preview_frame && reupSettings.subtitle_cover_mode !== 'none'"
-                    :style="{ top: ((reupSettings.mask_y_percent || 0.72) * 100) + '%', height: ((reupSettings.mask_height_percent || 0.14) * 100) + '%' }"
-                    class="absolute left-[8%] right-[8%] border-2 border-dashed border-rose-400 bg-rose-500/20 pointer-events-none flex items-center justify-center text-[10px] font-bold text-white">
-                    Vùng che sub cũ
+                <div class="flex items-center justify-between gap-2">
+                  <div class="text-xs font-bold">Preview Frame &amp; Che chữ</div>
+                  <div class="inline-flex rounded-lg border border-slate-500/30 p-0.5 text-[10px]">
+                    <button type="button" @click="setReupMaskMode('auto_ocr')"
+                      :class="['px-2 py-0.5 rounded font-semibold cursor-pointer', (selectedReupJob.mask_mode || 'auto_ocr') !== 'manual' ? 'datta-btn-teal' : 'opacity-75']">🤖 AI OCR</button>
+                    <button type="button" @click="setReupMaskMode('manual')"
+                      :class="['px-2 py-0.5 rounded font-semibold cursor-pointer', (selectedReupJob.mask_mode || 'auto_ocr') === 'manual' ? 'datta-btn-teal' : 'opacity-75']">✋ Thủ công</button>
                   </div>
                 </div>
-                <div class="grid grid-cols-2 gap-2 text-[11px]">
+                <div class="relative rounded-lg overflow-hidden border border-slate-500/40 bg-black aspect-[9/16] max-h-80 mx-auto flex items-center justify-center">
+                  <img v-if="selectedReupJob.preview_frame || selectedReupJob.source_video || selectedReupJob.output_filename"
+                    :src="'/api/reup/jobs/' + encodeURIComponent(selectedReupJob.job_id) + '/preview_frame?t=' + reupPreviewBust"
+                    @error="$event.target.style.display='none'"
+                    class="w-full h-full object-contain">
+                  <span v-else class="text-xs text-slate-400 px-3 text-center">Chưa có preview frame</span>
+                  <!-- Multi-box AI OCR overlay when auto_ocr active -->
+                  <template v-if="reupSettings.subtitle_cover_mode !== 'none' && (selectedReupJob.mask_mode || 'auto_ocr') !== 'manual' && (selectedReupJob.mask_boxes || []).length">
+                    <div v-for="(box, bIdx) in selectedReupJob.mask_boxes" :key="'ocrb-' + bIdx"
+                      :style="{ left: ((box.x_percent || 0.03) * 100) + '%', width: ((box.width_percent || 0.94) * 100) + '%', top: ((box.y_percent || 0.72) * 100) + '%', height: ((box.height_percent || 0.14) * 100) + '%' }"
+                      :title="box.sample_text || ('AI OCR #' + (bIdx + 1))"
+                      class="absolute border-2 border-dashed border-emerald-400 bg-emerald-500/20 pointer-events-none flex items-center justify-center text-[9px] font-bold text-white px-1 text-center">
+                      AI OCR {{ box.region || ('#' + (bIdx + 1)) }}
+                    </div>
+                  </template>
+                  <!-- Single manual or fallback overlay -->
+                  <div v-else-if="reupSettings.subtitle_cover_mode !== 'none'"
+                    :style="{ top: ((reupSettings.mask_y_percent || 0.72) * 100) + '%', height: ((reupSettings.mask_height_percent || 0.14) * 100) + '%' }"
+                    class="absolute left-[6%] right-[6%] border-2 border-dashed border-rose-400 bg-rose-500/20 pointer-events-none flex items-center justify-center text-[10px] font-bold text-white">
+                    {{ (selectedReupJob.mask_mode || 'auto_ocr') === 'manual' ? 'Che thủ công' : 'AI OCR tự che khi render' }}
+                  </div>
+                </div>
+                <div class="flex items-center justify-between gap-2 text-[11px]">
+                  <button type="button" @click="detectSelectedJobOcr()" :disabled="isDetectingJobOcr"
+                    class="w-full py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-400 font-semibold cursor-pointer disabled:opacity-50">
+                    {{ isDetectingJobOcr ? '⏳ Đang quét AI OCR...' : '🔍 Quét AI OCR phát hiện chữ ngay' }}
+                  </button>
+                </div>
+                <div class="grid grid-cols-3 gap-1.5 text-[11px]">
                   <div>
-                    <label class="opacity-70">Che Sub Y (0-0.9)</label>
-                    <input v-model.number="reupSettings.mask_y_percent" type="number" step="0.02" min="0" max="0.9" class="w-full glass-input rounded px-2 py-1">
+                    <label class="opacity-70">Che Y (0-0.9)</label>
+                    <input v-model.number="reupSettings.mask_y_percent" @input="setReupMaskMode('manual')" type="number" step="0.02" min="0" max="0.9" class="w-full glass-input rounded px-2 py-1">
                   </div>
                   <div>
-                    <label class="opacity-70">Sub mới Y (0-0.95)</label>
+                    <label class="opacity-70">Cao H (0.06-0.4)</label>
+                    <input v-model.number="reupSettings.mask_height_percent" @input="setReupMaskMode('manual')" type="number" step="0.02" min="0.06" max="0.4" class="w-full glass-input rounded px-2 py-1">
+                  </div>
+                  <div>
+                    <label class="opacity-70">Sub mới Y</label>
                     <input v-model.number="reupSettings.subtitle_y_percent" type="number" step="0.02" min="0.1" max="0.95" class="w-full glass-input rounded px-2 py-1">
                   </div>
                 </div>
-                <div v-if="selectedReupJob.detected_subtitle_band?.detected" class="p-2 rounded bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-700">
-                  🎯 AI đã phát hiện Sub cũ: Y={{ Math.round((selectedReupJob.detected_subtitle_band.mask_y_percent || 0.72) * 100) }}% • Cao {{ Math.round((selectedReupJob.detected_subtitle_band.mask_height_percent || 0.14) * 100) }}% ({{ selectedReupJob.detected_subtitle_band.source }})
+                <div v-if="selectedReupJob.detected_subtitle_band?.detected" class="p-2 rounded bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-400">
+                  🎯 AI OCR ({{ selectedReupJob.detected_subtitle_band.source }}): {{ (selectedReupJob.mask_boxes || []).length || 1 }} vùng chữ • Y={{ Math.round((selectedReupJob.detected_subtitle_band.mask_y_percent || 0.72) * 100) }}% • Cao {{ Math.round((selectedReupJob.detected_subtitle_band.mask_height_percent || 0.14) * 100) }}%
                 </div>
                 <div v-if="(selectedReupJob.logs || []).length" class="p-2.5 rounded-lg bg-slate-900 text-slate-200 font-mono text-[10px] max-h-40 overflow-y-auto space-y-1">
                   <div class="font-bold text-cyan-300 mb-1">📜 Tiến độ xử lý &amp; TTS từng câu:</div>
@@ -1083,29 +1141,18 @@ HTML_TEMPLATE = """
                 </div>
               </div>
 
-              <!-- Bảng sửa từng câu thoại (Segment Editor) + Gắn Meme -->
+              <!-- Bảng sửa từng câu thoại (Segment Editor) -->
               <div class="lg:col-span-8 space-y-3">
-                <div class="flex items-center justify-between">
-                  <div class="text-xs font-bold">Biên tập từng câu thoại ({{ (selectedReupJob.segments || []).length }} câu)</div>
-                  <div class="flex items-center gap-1.5">
-                    <select v-model="manualMemeDraft.meme_file" class="glass-input rounded px-2 py-1 text-xs">
-                      <option value="">-- Chọn Meme gắn vào Job --</option>
-                      <option v-for="m in reupMemesCatalog" :key="m.id" :value="m.filename">{{ m.label_vi || m.filename }} {{ m.has_audio ? '🔊' : '🔇' }}</option>
-                    </select>
-                    <input v-model.number="manualMemeDraft.time_sec" type="number" step="0.5" min="0" class="w-16 glass-input rounded px-2 py-1 text-xs" placeholder="Giây">
-                    <button type="button" @click="addMemeToSelectedJob()" class="px-2.5 py-1 rounded text-xs datta-btn-purple cursor-pointer">+ Meme</button>
-                  </div>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="text-xs font-bold">Biên tập từng câu thoại Gen Z ({{ (selectedReupJob.segments || []).length }} câu)</div>
+                  <span class="text-[11px] opacity-70">Chuẩn khẩu ngữ Gen Z VN • Tự động tách &amp; lách từ nhạy cảm khi đọc TTS</span>
                 </div>
 
-                <div v-if="selectedReupJob.meme_inserts && selectedReupJob.meme_inserts.length" class="flex flex-wrap gap-1.5">
-                  <span v-for="(mm, idx) in selectedReupJob.meme_inserts" :key="idx" class="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[11px] flex items-center gap-1">
-                    {{ mm.meme_file }} @ {{ mm.time_sec }}s
-                    <button type="button" @click="selectedReupJob.meme_inserts.splice(idx, 1)" class="text-rose-500 font-bold cursor-pointer">&times;</button>
-                  </span>
+                <div v-if="!(selectedReupJob.segments || []).length" class="p-6 rounded-xl border border-slate-500/25 text-center text-xs opacity-70">
+                  Job đang xử lý hoặc chưa có danh sách câu thoại. Khi bóc thoại xong, toàn bộ câu thoại sẽ hiện ở đây để bạn chỉnh sửa trực tiếp.
                 </div>
-
-                <div class="space-y-2 max-h-80 overflow-y-auto pr-1">
-                  <div v-for="(seg, sIdx) in (selectedReupJob.segments || [])" :key="sIdx" class="p-2.5 rounded-lg border border-slate-200/80 space-y-1">
+                <div v-else class="space-y-2 max-h-96 overflow-y-auto pr-1">
+                  <div v-for="(seg, sIdx) in (selectedReupJob.segments || [])" :key="sIdx" class="p-2.5 rounded-lg border border-slate-500/25 space-y-1">
                     <div class="flex items-center justify-between text-[11px] opacity-70 font-mono">
                       <span>Câu #{{ seg.id || (sIdx + 1) }} • {{ (seg.start_ms / 1000).toFixed(1) }}s - {{ (seg.end_ms / 1000).toFixed(1) }}s</span>
                       <span class="truncate max-w-xs">{{ seg.original_text }}</span>
@@ -1114,12 +1161,12 @@ HTML_TEMPLATE = """
                   </div>
                 </div>
 
-                <div v-if="selectedReupJob.output_filename" class="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-2 text-xs">
-                  <span class="font-bold text-emerald-700">✅ Video xuất: {{ selectedReupJob.output_filename }}</span>
+                <div v-if="selectedReupJob.output_filename" class="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span class="font-bold text-emerald-400">✅ Video xuất: {{ selectedReupJob.output_filename }}</span>
                   <div class="flex flex-wrap items-center gap-2">
                     <a :href="'/api/video/' + encodeURIComponent(selectedReupJob.output_filename)" target="_blank" class="px-3 py-1 rounded datta-btn-teal">Mở / Tải MP4</a>
                     <a v-if="selectedReupJob.drive_url" :href="selectedReupJob.drive_url" target="_blank" rel="noreferrer" class="px-3 py-1 rounded border border-emerald-500/40 text-emerald-400 font-semibold hover:underline">☁️ Drive ↗</a>
-                    <button type="button" @click="openAutopub('create', { rel_video: selectedReupJob.output_filename, title: selectedReupJob.title || selectedReupJob.output_filename, caption: selectedReupJob.caption || '', vault: 'reup', profileSlug: selectedReupJob.profile_slug || 'default', profileName: selectedReupJob.profile_name || '', creatorName: selectedReupJob.creator_name || '' })" class="px-3 py-1 rounded datta-btn-purple cursor-pointer">🚀 Đăng 1-Click</button>
+                    <button type="button" @click="openAutopub('create', { rel_video: selectedReupJob.output_filename, title: selectedReupJob.title || selectedReupJob.output_filename, caption: selectedReupJob.caption || '', vault: 'reup', profileSlug: selectedReupJob.profile_slug || 'default', profileName: selectedReupJob.profile_name || '', creatorName: selectedReupJob.creator_name || '', targetAccountIds: selectedReupJob.target_account_ids || [] })" class="px-3 py-1 rounded datta-btn-purple cursor-pointer">🚀 Đăng 1-Click ({{ (selectedReupJob.target_account_ids || []).length || 'Profile' }})</button>
                   </div>
                 </div>
               </div>
@@ -1147,7 +1194,7 @@ HTML_TEMPLATE = """
           </div>
         </div>
 
-        <!-- Profile Filter Bar + Stock Runway -->
+        <!-- Profile Filter Bar + Quản lý Page cần đăng (Thêm / Sửa / Xóa trực tiếp) -->
         <div class="flex flex-wrap items-center gap-2 text-xs">
           <button type="button" @click="reupVaultSelectedProfile = 'all'"
             :class="['px-3 py-1.5 rounded-full font-semibold cursor-pointer border transition', reupVaultSelectedProfile === 'all' ? 'datta-btn-teal border-transparent' : 'border-slate-500/30 opacity-85 hover:opacity-100']">
@@ -1157,9 +1204,27 @@ HTML_TEMPLATE = """
             <button type="button" @click="reupVaultSelectedProfile = pr.slug"
               :class="['px-3 py-1.5 font-semibold cursor-pointer transition inline-flex items-center gap-1.5', reupVaultSelectedProfile === pr.slug ? 'datta-btn-teal' : 'hover:bg-slate-500/10']">
               <span>👤 {{ pr.name }}</span>
-              <span class="text-[10px] opacity-85">({{ getProfileRunway('reup', pr.slug).stock_count }} kho • {{ getProfileRunway('reup', pr.slug).status_emoji }} {{ getProfileRunway('reup', pr.slug).runway_days }}d)</span>
+              <span class="text-[10px] opacity-85">({{ (pr.account_ids || []).length }} Page • {{ getProfileRunway('reup', pr.slug).stock_count }} kho • {{ getProfileRunway('reup', pr.slug).status_emoji }} {{ getProfileRunway('reup', pr.slug).runway_days }}d)</span>
             </button>
-            <button type="button" @click="openProfileModal('reup', pr)" class="px-1.5 py-0.5 rounded hover:bg-slate-500/20 text-[10px] cursor-pointer" title="Gắn kênh AutoPub &amp; Khung giờ Profile">⚙️</button>
+            <button type="button" @click="openProfileModal('reup', pr)" class="px-1.5 py-0.5 rounded hover:bg-slate-500/20 text-[10px] cursor-pointer" title="Thêm / Sửa Page cần đăng cho Profile">✏️</button>
+            <button v-if="pr.slug !== 'default'" type="button" @click="deleteVaultProfile('reup', pr.slug)" class="px-1.5 py-0.5 rounded hover:bg-rose-500/20 text-rose-400 text-[10px] cursor-pointer" title="Xóa Profile">🗑️</button>
+          </div>
+        </div>
+
+        <!-- Thanh Quản lý Page cần đăng của Profile đang chọn -->
+        <div v-if="selectedReupVaultProfileObj" class="p-3 rounded-xl border border-slate-500/25 bg-slate-500/5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="font-bold">📢 Page mặc định của "{{ selectedReupVaultProfileObj.name }}":</span>
+            <span v-if="!(selectedReupVaultProfileObj.account_ids || []).length" class="opacity-70">Chưa gắn Page nào.</span>
+            <span v-for="aid in (selectedReupVaultProfileObj.account_ids || [])" :key="'vpa-' + aid"
+              class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full sage-badge font-semibold text-[11px]">
+              <span>{{ apGetAccountLabel(aid) }}</span>
+              <button type="button" @click="removePageFromProfile('reup', selectedReupVaultProfileObj.slug, aid)" class="text-rose-400 hover:text-rose-300 font-bold cursor-pointer" title="Xóa Page khỏi Profile">&times;</button>
+            </span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button type="button" @click="refreshAutopubAccountsForReup()" class="px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer">🔄 Tải Page</button>
+            <button type="button" @click="openProfileModal('reup', selectedReupVaultProfileObj)" class="px-2.5 py-1 rounded-lg datta-btn-teal text-[11px] font-semibold cursor-pointer">+ Thêm / Sửa Page</button>
           </div>
         </div>
 
@@ -1181,6 +1246,12 @@ HTML_TEMPLATE = """
                   <span class="px-1.5 py-0.5 rounded sage-badge font-semibold">👤 {{ item.profile_name || item.profile_slug || 'default' }}</span>
                   <span v-if="item.lifecycle_label" class="px-1.5 py-0.5 rounded border border-slate-500/30 font-semibold">{{ item.lifecycle_label }}</span>
                   <span v-if="item.duration_sec">{{ item.duration_sec }}s</span>
+                </div>
+                <div v-if="(apFindVaultProfile('reup', item.profile_slug || 'default')?.account_ids || []).length" class="flex flex-wrap gap-1 pt-0.5 text-[10px]">
+                  <span v-for="aid in apFindVaultProfile('reup', item.profile_slug || 'default').account_ids" :key="'rvba-' + aid"
+                    class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold">
+                    📢 {{ apGetAccountLabel(aid) }}
+                  </span>
                 </div>
                 <div class="flex flex-wrap gap-1 pt-0.5 text-[10px]">
                   <template v-for="plKey in ['facebook', 'youtube', 'tiktok', 'threads']" :key="'rvp-' + plKey">
@@ -1232,10 +1303,11 @@ HTML_TEMPLATE = """
               <div>
                 <label class="block opacity-70 mb-1">Tone dịch AI</label>
                 <select v-model="reup.translationMode" class="w-full glass-input rounded-lg px-2 py-1.5">
+                  <option value="genz_viet">🔥 Gen Z Việt Nam (Thoát ý, lách tục mượt)</option>
                   <option value="review_phim">🎬 Review Phim</option>
-                  <option value="viral">🔥 Viral VN</option>
+                  <option value="viral">⚡ Viral VN</option>
                   <option value="funny">😂 Hài Hước</option>
-                  <option value="dramatic">⚡ Kịch Tính</option>
+                  <option value="dramatic">🎭 Kịch Tính</option>
                   <option value="natural">💬 Tự Nhiên</option>
                 </select>
               </div>
@@ -1262,7 +1334,12 @@ HTML_TEMPLATE = """
                 <input v-model.number="reupSettings.bgm_volume" type="number" step="0.05" min="0" max="1" class="w-full glass-input rounded-lg px-2.5 py-1.5">
               </div>
               <div class="col-span-3">
-                <label class="block opacity-70 mb-1">Nhạc nền mặc định</label>
+                <div class="flex items-center justify-between mb-1">
+                  <label class="opacity-70">Nhạc nền mặc định (Kho 40 bài Drive + Random Tag)</label>
+                  <button type="button" @click="syncBgmCatalog(false)" :disabled="isSyncingBgm" class="text-[11px] font-semibold text-emerald-500 hover:underline cursor-pointer">
+                    {{ isSyncingBgm ? '⏳ Đang đồng bộ...' : '🔄 Đồng bộ Drive' }}
+                  </button>
+                </div>
                 <select v-model="reup.bgmChoice" class="w-full glass-input rounded-lg px-2.5 py-1.5">
                   <option v-for="b in bgmList" :key="b.id" :value="b.id">{{ b.name }}</option>
                 </select>
@@ -1293,9 +1370,23 @@ HTML_TEMPLATE = """
                 <label class="block opacity-70 mb-1">Vị trí Sub mới Y (0-0.95)</label>
                 <input v-model.number="reupSettings.subtitle_y_percent" type="number" step="0.02" min="0.1" max="0.95" class="w-full glass-input rounded-lg px-2.5 py-1.5">
               </div>
+              <div>
+                <label class="block opacity-70 mb-1">Chế độ xác định vị trí chữ</label>
+                <select v-model="reupSettings.mask_mode" class="w-full glass-input rounded-lg px-2 py-1.5">
+                  <option value="auto_ocr">🤖 Tự động AI OCR (Không chọn tay sẽ tự quét &amp; che)</option>
+                  <option value="manual">✋ Cố định theo tọa độ Thủ công</option>
+                </select>
+              </div>
+              <div>
+                <label class="block opacity-70 mb-1">Engine AI OCR</label>
+                <select v-model="reupSettings.ocr_engine" class="w-full glass-input rounded-lg px-2 py-1.5">
+                  <option value="auto">Tự động (Gemini Vision + EasyOCR)</option>
+                  <option value="easyocr">Ưu tiên EasyOCR Local (Offline)</option>
+                </select>
+              </div>
               <label class="col-span-2 flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" v-model="reupSettings.auto_detect_sub_box" class="accent-emerald-600">
-                <span>🤖 AI tự nhận diện vị trí Sub cũ (Fallback tọa độ thủ công nếu không thấy)</span>
+                <span>🤖 Tự động kích hoạt AI OCR quét nhiều vùng chữ (tiêu đề + phụ đề) khi không chỉnh thủ công</span>
               </label>
               <label class="col-span-2 flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" v-model="reupSettings.subtitles_enabled" class="accent-sky-600">
@@ -3726,13 +3817,16 @@ HTML_TEMPLATE = """
                 <select v-if="directorConfig.visual_layout.enable_center_satisfying_video || settings.layout_preset === 'sandwich'" 
                   v-model="directorConfig.visual_layout.center_satisfying_category" 
                   class="w-full glass-input rounded-xl px-3 py-2 text-xs bg-slate-800 text-slate-200 font-medium">
-                  <option value="random">🤖 Tự Động Theo Chủ Đề (Viral Sandwich)</option>
-                  <option value="gameplay">🎮 Minecraft Parkour & Gameplay 60FPS</option>
-                  <option value="puzzle">🧩 3D Puzzle & Ghép Hình Thỏa Mãn</option>
-                  <option value="food">🍰 Mukbang / Đồ Ngọt / Nấu Ăn</option>
-                  <option value="asmr">🧼 Cắt Xà Phòng ASMR & Thư Giãn</option>
-                  <option value="kinetic_sand">⏳ Cát Động Lực (Kinetic Sand)</option>
-                  <option value="hypnotic">🌀 Hypnotic Neon Vòng Xoáy Thư Giãn</option>
+                  <option value="random">🤖 Tự Động Theo Chủ Đề (Drive Smart Match)</option>
+                  <option value="gameplay_minecraft">🎮 Minecraft Parkour (Random 7 video)</option>
+                  <option value="gameplay_gta5">🚗 GTA 5 Mega Ramp (Random 7 video)</option>
+                  <option value="gameplay_subway">🏃 Subway Surfers (Random 7 video)</option>
+                  <option value="split_gameplay">🔥 Split 2 Màn Hình Gameplay/ASMR</option>
+                  <option value="satisfying">🧼 Cắt Xà Phòng ASMR &amp; Thư Giãn</option>
+                  <option value="cooking">🍨 Ẩm Thực / Làm Kem / Đồ Ngọt</option>
+                  <option value="city">🌆 Đô Thị / Đường Phố / Tàu Điện</option>
+                  <option value="forest">🌲 Rừng Núi / Thiên Nhiên Chill</option>
+                  <option value="ocean">🌊 Biển / Sóng Nước</option>
                   <option value="custom">📁 File Video Tư Liệu Riêng (Custom MP4)</option>
                 </select>
                 <div v-if="(directorConfig.visual_layout.enable_center_satisfying_video || settings.layout_preset === 'sandwich') && directorConfig.visual_layout.center_satisfying_category === 'custom'" class="pt-1">
@@ -3741,30 +3835,20 @@ HTML_TEMPLATE = """
                 <span class="text-[10px] text-slate-500 block">Kẹp video cuốn hút ở giữa màn hình bo góc 26px mềm mại</span>
               </div>
 
-              <!-- Chế độ nền video (Full 9:16 chạy phía sau thẻ) -->
+              <!-- Chế độ nền video (Full 9:16 đồng bộ 100% từ Drive Manifest, random theo Tag) -->
               <div class="space-y-1">
-                <label class="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
-                  <i class="fa-solid fa-photo-film text-pink-400"></i> Chế độ nền video (Full 9:16):
-                </label>
+                <div class="flex items-center justify-between">
+                  <label class="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                    <i class="fa-solid fa-photo-film text-pink-400"></i> Nền Video Drive (Full 9:16 · Random theo Tag):
+                  </label>
+                  <button type="button" @click="syncBgCatalog()" :disabled="isSyncingBg" class="text-[11px] font-semibold text-emerald-400 hover:underline cursor-pointer">
+                    {{ isSyncingBg ? '⏳ Đang tải...' : '🔄 Đồng bộ BG' }}
+                  </button>
+                </div>
                 <select v-model="settings.bg_mode" class="w-full glass-input rounded-xl px-3 py-2 text-xs bg-slate-800 text-slate-200">
-                  <option value="auto">🤖 Tự Động Khớp Chủ Đề (AI Smart Matching)</option>
-                  <option value="wireframe_grid">🌐 Lưới 3D Wireframe (Chuẩn Mẫu Threads)</option>
-                  <option value="minecraft">🎮 Minecraft Parkour Full 9:16</option>
-                  <option value="gta5">🚗 GTA 5 Mega Ramp Stunt 9:16</option>
-                  <option value="subway">🏃 Subway Surfers High Speed 9:16</option>
-                  <option value="asmr">🧼 Satisfying ASMR Cắt Xà Phòng Full 9:16</option>
-                  <option value="split_gameplay">🔥 Split (Gameplay 60FPS + Thẻ dưới)</option>
-                  <option value="random_gameplay">🎲 Ngẫu Nhiên Kho Gameplay (GTA / Minecraft / Subway / ASMR)</option>
-                  <option value="infinity_neon">🌀 3D Infinity Cyberpunk (Neon)</option>
-                  <option value="infinity_dark">🌑 3D Infinity Dark Luxury (Kim loại)</option>
-                  <option value="infinity_gold">✨ 3D Infinity Golden Matrix (Vàng)</option>
-                  <option value="kinetic_sand">⏳ Cát Động Học Thư Giãn (Kinetic Sand 9:16)</option>
-                  <option value="hypnotic">🌀 Vòng Xoáy Huyền Ảo Thư Giãn (Sacred Spiral 9:16)</option>
-                  <option value="puzzle">🔮 Kính Vạn Hoa Thư Giãn (Kaleidoscope 9:16)</option>
-                  <option value="gradient_cyber">🌌 Gradient Dark Cyberpunk (Tĩnh)</option>
-                  <option value="gradient_lofi">☕ Gradient Lofi Cozy (Ấm cúng)</option>
+                  <option v-for="bg in bgCatalog" :key="bg.id" :value="bg.id">{{ bg.name }}</option>
                 </select>
-                <span class="text-xs text-slate-500 block">Video động chạy phía sau thẻ chữ</span>
+                <span class="text-xs text-slate-500 block">Chọn bất kỳ Tag nào (VD: Minecraft) sẽ tự động random các video cùng Tag trên Drive</span>
               </div>
               <div v-if="settings.platform === 'documentary'" class="space-y-1.5 pt-2 border-t border-slate-800/70">
                 <label class="text-xs font-semibold text-amber-300 flex items-center gap-1.5">
@@ -3822,16 +3906,21 @@ HTML_TEMPLATE = """
 
               <!-- Nhạc nền TikTok & Âm lượng -->
               <div class="space-y-1.5 pt-0.5">
-                <div class="flex items-center justify-between">
+                <div class="flex items-center justify-between gap-2">
                   <label class="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
                     <i class="fa-solid fa-music text-rose-400"></i> Nhạc nền (BGM):
                   </label>
-                  <span class="text-xs font-mono text-rose-300 font-bold" v-if="settings.bgm_choice !== 'none'">
+                  <div class="flex items-center gap-2">
+                    <button type="button" @click="syncBgmCatalog(false)" :disabled="isSyncingBgm" class="text-[11px] font-semibold text-emerald-400 hover:underline cursor-pointer">
+                      {{ isSyncingBgm ? '⏳' : '🔄 Sync 40 bài' }}
+                    </button>
+                    <span class="text-xs font-mono text-rose-300 font-bold" v-if="settings.bgm_choice !== 'none'">
                     {{ settings.bgm_volume }}%
                   </span>
-                  <span class="text-xs font-mono text-slate-500 font-bold" v-else>
-                    Tắt
-                  </span>
+                    <span class="text-xs font-mono text-slate-500 font-bold" v-else>
+                      Tắt
+                    </span>
+                  </div>
                 </div>
                 <select v-model="settings.bgm_choice" class="w-full glass-input rounded-xl px-3 py-2 text-xs bg-slate-800 text-slate-200">
                   <option v-for="b in bgmList" :key="b.id" :value="b.id">{{ b.name }}</option>
@@ -4885,13 +4974,15 @@ HTML_TEMPLATE = """
                   </label>
                 </div>
                 <select v-if="directorConfig.visual_layout.enable_center_satisfying_video" v-model="directorConfig.visual_layout.center_satisfying_category" class="w-full glass-input rounded-lg p-2 text-xs bg-slate-800 text-slate-200 mt-1">
-                  <option value="random">🎲 Tự Động Trộn Ngẫu Nhiên (Viral Sandwich)</option>
-                  <option value="puzzle">🧩 3D Puzzle & Ghép Hình Thông Minh</option>
-                  <option value="gameplay">🏃 Gameplay Parkour & Stunt 60FPS</option>
-                  <option value="asmr">🫧 ASMR Bọt Mịn & Thư Giãn Thị Giác</option>
-                  <option value="hypnotic">🌀 Hypnotic Geometry & Neon Matrix</option>
-                  <option value="kinetic_sand">⏳ Cát Động Lực & Cắt Khuôn</option>
-                  <option value="food">🍰 Food Prep & Nghệ Thuật Ẩm Thực</option>
+                  <option value="random">🎲 Tự Động Theo Chủ Đề (Drive Smart Match)</option>
+                  <option value="gameplay_minecraft">🎮 Minecraft Parkour (Random 7 video)</option>
+                  <option value="gameplay_gta5">🚗 GTA 5 Mega Ramp (Random 7 video)</option>
+                  <option value="gameplay_subway">🏃 Subway Surfers (Random 7 video)</option>
+                  <option value="split_gameplay">🔥 Split 2 Màn Hình Gameplay/ASMR</option>
+                  <option value="satisfying">🧼 Cắt Xà Phòng ASMR &amp; Thư Giãn</option>
+                  <option value="cooking">🍨 Ẩm Thực / Làm Kem / Đồ Ngọt</option>
+                  <option value="city">🌆 Đô Thị / Đường Phố</option>
+                  <option value="forest">🌲 Rừng Núi Chill</option>
                 </select>
                 <span class="text-[10px] text-slate-500">Bố cục Sandwich kẹp video cuốn hút ở giữa bo góc 26px mềm mại</span>
               </div>
@@ -7624,7 +7715,7 @@ HTML_TEMPLATE = """
             crawledItems: [],
             urlsText: '',
             voice: 'capcut:BV075_streaming',
-            translationMode: 'viral',
+            translationMode: 'genz_viet',
             frameMode: 'blur_bg',
             originalVolume: 0.0,
             bgmChoice: 'random',
@@ -7647,11 +7738,14 @@ HTML_TEMPLATE = """
           reupSettings: {
             voice: 'capcut:BV075_streaming',
             rate: '+15%',
-            translation_mode: 'review_phim',
+            translation_mode: 'genz_viet',
             auto_fit_speed: true,
+            max_fit_speed: 1.35,
             original_volume: 0.0,
             tts_volume: 1.0,
             bgm_volume: 0.30,
+            mask_mode: 'auto_ocr',
+            ocr_engine: 'auto',
             auto_detect_sub_box: true,
             subtitle_cover_mode: 'blur_band',
             mask_y_percent: 0.76,
@@ -7849,16 +7943,33 @@ HTML_TEMPLATE = """
             card_theme: 'auto',
             voice: 'capcut:BV075_streaming',
             rate: '+16%',
-            bgm_choice: 'gentle_piano_satie.mp3',
+            bgm_choice: 'random',
             bgm_volume: 25,
             meme_volume: 30
           },
+          bgCatalog: [
+            { id: 'auto', name: '🤖 Tự Động Khớp Chủ Đề (AI Smart Matching)' },
+            { id: 'random_gameplay', name: '🎲 Ngẫu Nhiên Kho Gameplay (Minecraft / GTA5 / Subway / Split)' },
+            { id: 'random_all', name: '🎲 Ngẫu Nhiên Toàn Bộ Kho Background Drive' },
+            { id: 'gameplay_minecraft', name: '🎮 Minecraft Parkour (Random)' },
+            { id: 'gameplay_gta5', name: '🚗 GTA 5 Mega Ramp (Random)' },
+            { id: 'gameplay_subway', name: '🏃 Subway Surfers (Random)' },
+            { id: 'split_gameplay', name: '🔥 Split 2 Màn Hình Gameplay / ASMR' },
+            { id: 'satisfying', name: '🧼 Satisfying / Cắt Xà Phòng ASMR' },
+            { id: 'city', name: '🌆 Đô Thị / Đường Phố / Tàu Điện' },
+            { id: 'forest', name: '🌲 Rừng Núi / Thiên Nhiên Chill' },
+            { id: 'cooking', name: '🍨 Ẩm Thực / Làm Kem / Đồ Ngọt' },
+            { id: 'ocean', name: '🌊 Biển / Sóng Nước' },
+            { id: 'aerial', name: '✈️ Flycam / Từ Trên Cao' },
+            { id: 'abstract', name: '🎡 Sắc Màu / Giải Trí' },
+            { id: 'clouds', name: '🌅 Hoàng Hôn / Bầu Trời' },
+            { id: 'coffee', name: '☕ Góc Làm Việc / Bàn Phím' }
+          ],
+          isSyncingBg: false,
+          isSyncingBgm: false,
+          isDetectingJobOcr: false,
           bgmList: [
-            { id: 'gentle_piano_satie.mp3', name: '🎹 Erik Satie: Gymnopedie No.1 (Dịu êm, sâu lắng, chuẩn tâm sự)' },
-            { id: 'gentle_clair_de_lune.mp3', name: '🌙 Debussy: Clair De Lune (Thơ mộng, nhẹ nhàng, du dương)' },
-            { id: 'gentle_chopin_nocturne.mp3', name: '🎼 Chopin: Nocturne Op 9 No 2 (Ấm áp, êm ái, thư giãn)' },
-            { id: 'lofi_chill.mp3', name: '☕ Lofi Chill Cafe (Dịu êm, thư giãn nhẹ)' },
-            { id: 'random', name: '🎲 Ngẫu nhiên (Tự động chọn nhạc nhẹ)' },
+            { id: 'random', name: '🎲 Ngẫu nhiên (Toàn bộ kho nhạc Drive)' },
             { id: 'none', name: '🔇 Tắt nhạc nền (Chỉ giọng đọc & SFX)' }
           ],
           pipelineState: {
@@ -8018,6 +8129,11 @@ HTML_TEMPLATE = """
           const list = (this.vaultVideos || []).filter(v => (v.vault || (String(v.rel_video || '').startsWith('reup') ? 'reup' : 'threads')) === 'reup');
           const pf = String(this.reupVaultSelectedProfile || 'all');
           return pf === 'all' ? list : list.filter(v => String(v.profile_slug || 'default') === pf);
+        },
+        selectedReupVaultProfileObj() {
+          const slug = String(this.reupVaultSelectedProfile || 'all');
+          if (slug === 'all') return null;
+          return (this.vaultProfiles?.reup || []).find(p => p.slug === slug) || null;
         },
         filteredDashboardOutputs() {
           const rows = Array.isArray(this.dashboardOverview?.recent_outputs) ? this.dashboardOverview.recent_outputs : [];
@@ -8333,6 +8449,7 @@ HTML_TEMPLATE = """
           this.loadSettings();
           this.loadTtsVoices();
           this.loadBgmList();
+          this.loadBgCatalog();
           this.loadCurrentScript();
           this.loadLatestVideo();
 
@@ -9032,14 +9149,61 @@ HTML_TEMPLATE = """
             this.isCrawlingTrending = false;
           }
         },
+        async loadBgCatalog() {
+          try {
+            const res = await fetch('/api/bg_catalog');
+            const data = await res.json();
+            if (data && Array.isArray(data.options) && data.options.length) {
+              this.bgCatalog = data.options;
+              const ids = new Set(data.options.map(o => o.id));
+              if (!ids.has(this.settings.bg_mode)) {
+                this.settings.bg_mode = 'auto';
+              }
+            }
+          } catch (e) {}
+        },
+        async syncBgCatalog() {
+          this.isSyncingBg = true;
+          try {
+            const res = await fetch('/api/bg/sync', { method: 'POST' });
+            const data = await res.json();
+            if (data.success && Array.isArray(data.options)) {
+              this.bgCatalog = data.options;
+              this.notify(`✅ Đã đồng bộ ${data.total || 0} video Background từ Drive!`, 'success');
+            }
+          } catch (e) {
+            this.notify('Lỗi đồng bộ Background: ' + e, 'error');
+          } finally {
+            this.isSyncingBg = false;
+          }
+        },
         async loadBgmList() {
           try {
             const res = await fetch('/api/bgm_list');
             const data = await res.json();
-            if (data && data.bgm_list) {
+            if (data && Array.isArray(data.bgm_list) && data.bgm_list.length) {
               this.bgmList = data.bgm_list;
             }
           } catch(e) {}
+        },
+        async syncBgmCatalog(downloadAll = false) {
+          this.isSyncingBgm = true;
+          try {
+            const res = await fetch('/api/bgm/sync', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ download_all: Boolean(downloadAll) })
+            });
+            const data = await res.json();
+            if (data.success) {
+              if (Array.isArray(data.bgm_list)) this.bgmList = data.bgm_list;
+              this.notify(`✅ Đã đồng bộ ${data.total || 0} bài nhạc BGM từ Drive!`, 'success');
+            }
+          } catch (e) {
+            this.notify('Lỗi đồng bộ Nhạc nền: ' + e, 'error');
+          } finally {
+            this.isSyncingBgm = false;
+          }
         },
         async loadSettings() {
           try {
@@ -9047,7 +9211,21 @@ HTML_TEMPLATE = """
             const data = await res.json();
             this.settings.platform = data.platform || 'threads';
             this.settings.layout_preset = data.layout_preset || 'center';
-            this.settings.bg_mode = data.bg_mode || 'split_gameplay';
+            const legacyMap = {
+              wireframe_grid: 'random_gameplay',
+              wireframe: 'random_gameplay',
+              infinity_neon: 'random_gameplay',
+              infinity_dark: 'random_gameplay',
+              infinity_gold: 'random_gameplay',
+              infinity: 'random_gameplay',
+              kinetic_sand: 'satisfying',
+              hypnotic: 'satisfying',
+              puzzle: 'satisfying',
+              gradient_cyber: 'city',
+              gradient_lofi: 'forest'
+            };
+            const rawBg = data.bg_mode || 'auto';
+            this.settings.bg_mode = legacyMap[rawBg] || rawBg;
             this.settings.card_theme = data.card_theme || 'light';
             this.settings.voice = this.normalizeVoiceId(data.voice || 'capcut:BV075_streaming');
             this.authorVoiceInput = this.settings.voice;
@@ -11780,6 +11958,116 @@ HTML_TEMPLATE = """
             this.notify('Lỗi lưu Profile: ' + e, 'error');
           }
         },
+        apGetAccountLabel(accId) {
+          const acc = (this.autopub?.accounts || []).find(a => String(a.id) === String(accId));
+          if (!acc) return String(accId || '');
+          const shortP = acc.platform ? String(acc.platform).slice(0, 2).toUpperCase() + ': ' : '';
+          return shortP + (acc.displayName || acc.username || acc.id);
+        },
+        async refreshAutopubAccountsForReup() {
+          try {
+            if (typeof this.loadAutopubAccounts === 'function') {
+              await this.loadAutopubAccounts();
+              const cnt = (this.autopub?.accounts || []).length;
+              this.notify(cnt ? `✅ Đã tải ${cnt} Page AutoPub!` : 'Chưa có Page nào kết nối (vào Account Pool để kết nối).', cnt ? 'success' : 'info');
+            }
+          } catch (e) {
+            this.notify('Không tải được danh sách Page (kiểm tra đăng nhập AutoPub).', 'warning');
+          }
+        },
+        async removePageFromProfile(vault, slug, accId) {
+          const prof = (this.vaultProfiles?.[vault] || []).find(p => p.slug === slug);
+          if (!prof) return;
+          const nextIds = (prof.account_ids || []).filter(id => String(id) !== String(accId));
+          try {
+            const res = await fetch('/api/vault/profiles', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ...prof, vault, account_ids: nextIds })
+            });
+            const data = await res.json();
+            if (data.success) {
+              this.vaultProfiles = data.profiles || this.vaultProfiles;
+              this.notify('🗑️ Đã gỡ Page khỏi Profile.', 'info');
+            }
+          } catch (e) {}
+        },
+        async toggleReupJobTargetPage(accId) {
+          if (!this.selectedReupJob) return;
+          const list = Array.isArray(this.selectedReupJob.target_account_ids)
+            ? [...this.selectedReupJob.target_account_ids]
+            : [];
+          const idx = list.indexOf(accId);
+          if (idx >= 0) list.splice(idx, 1);
+          else list.push(accId);
+          this.selectedReupJob.target_account_ids = list;
+          await this.saveReupJobTargetPages();
+        },
+        async onReupJobProfileChanged() {
+          if (!this.selectedReupJob) return;
+          const slug = this.selectedReupJob.profile_slug || 'default';
+          const prof = (this.vaultProfiles?.reup || []).find(p => p.slug === slug);
+          if (prof && Array.isArray(prof.account_ids)) {
+            this.selectedReupJob.profile_name = prof.name || slug;
+            this.selectedReupJob.target_account_ids = [...prof.account_ids];
+          }
+          await this.saveReupJobTargetPages();
+        },
+        async saveReupJobTargetPages() {
+          if (!this.selectedReupJob) return;
+          try {
+            const res = await fetch('/api/reup/jobs/' + encodeURIComponent(this.selectedReupJob.job_id) + '/target_pages', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                profile_slug: this.selectedReupJob.profile_slug || 'default',
+                target_account_ids: this.selectedReupJob.target_account_ids || []
+              })
+            });
+            const data = await res.json();
+            if (data.success && data.job) {
+              this.selectedReupJob.profile_name = data.job.profile_name;
+              this.notify('💾 Đã lưu Page cần đăng cho Job!', 'success');
+            }
+          } catch (e) {}
+        },
+        setReupMaskMode(mode) {
+          const m = mode === 'manual' ? 'manual' : 'auto_ocr';
+          this.reupSettings.mask_mode = m;
+          if (this.selectedReupJob) {
+            this.selectedReupJob.mask_mode = m;
+          }
+        },
+        async detectSelectedJobOcr() {
+          if (!this.selectedReupJob) return;
+          this.isDetectingJobOcr = true;
+          try {
+            const res = await fetch('/api/reup/jobs/' + encodeURIComponent(this.selectedReupJob.job_id) + '/detect_ocr', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ocr_engine: this.reupSettings.ocr_engine || 'auto' })
+            });
+            const data = await res.json();
+            if (data.success && data.job) {
+              this.selectedReupJob = data.job;
+              this.reupPreviewBust = Date.now();
+              if (data.job.detected_subtitle_band?.detected) {
+                if (data.job.detected_subtitle_band.mask_y_percent !== undefined) {
+                  this.reupSettings.mask_y_percent = data.job.detected_subtitle_band.mask_y_percent;
+                  this.reupSettings.mask_height_percent = data.job.detected_subtitle_band.mask_height_percent;
+                }
+                const cnt = (data.job.mask_boxes || []).length || 1;
+                this.notify(`🎯 AI OCR phát hiện ${cnt} vùng chữ (${data.job.detected_subtitle_band.source})!`, 'success');
+              } else {
+                this.notify('ℹ️ AI OCR không thấy vùng chữ cố định nào trên video này.', 'info');
+              }
+            }
+          } catch (e) {
+            this.notify('Lỗi quét AI OCR: ' + e, 'error');
+          } finally {
+            this.isDetectingJobOcr = false;
+          }
+        },
         async deleteVaultProfile(vault, slug) {
           if (!confirm(`Xóa Profile "${slug}"? (Video cũ trong thư mục vẫn được giữ an toàn)`)) return;
           try {
@@ -11787,6 +12075,8 @@ HTML_TEMPLATE = """
             const data = await res.json();
             if (data.success) {
               this.vaultProfiles = data.profiles || this.vaultProfiles;
+              if (vault === 'reup' && this.reupVaultSelectedProfile === slug) this.reupVaultSelectedProfile = 'all';
+              if (vault === 'threads' && this.threadsVaultSelectedProfile === slug) this.threadsVaultSelectedProfile = 'all';
               this.profileModal.open = false;
               await this.loadVaultVideos();
               this.notify('🗑️ Đã xóa Profile.', 'success');
@@ -12132,7 +12422,10 @@ HTML_TEMPLATE = """
               body: JSON.stringify({
                 segments: this.selectedReupJob.segments || [],
                 meme_inserts: this.selectedReupJob.meme_inserts || [],
-                settings_override: this.reupSettings
+                settings_override: this.reupSettings,
+                mask_mode: this.selectedReupJob.mask_mode || this.reupSettings.mask_mode || 'auto_ocr',
+                mask_boxes: this.selectedReupJob.mask_boxes || [],
+                target_account_ids: this.selectedReupJob.target_account_ids || []
               })
             });
             const data = await res.json();
@@ -12353,26 +12646,53 @@ def api_reset_director_config():
     return jsonify({"success": True, "config": config_mod.DEFAULT_CONFIG})
 
 
+@app.route("/api/bg_catalog", methods=["GET"])
+def api_bg_catalog():
+    """Trả về danh sách Tag & Background đồng bộ 100% từ Google Drive Manifest."""
+    try:
+        import bg_drive_sync
+        return jsonify({"success": True, **bg_drive_sync.get_bg_catalog()})
+    except Exception as exc:
+        return jsonify({"success": False, "options": [], "error": str(exc)})
+
+
+@app.route("/api/bg/sync", methods=["POST"])
+def api_bg_sync():
+    """Đồng bộ ngay manifest 75+ video Background từ Google Drive."""
+    try:
+        import bg_drive_sync
+        bg_drive_sync.sync_bg_manifest()
+        return jsonify({"success": True, **bg_drive_sync.get_bg_catalog()})
+    except Exception as exc:
+        return jsonify({"success": False, "error": str(exc)}), 500
+
+
 @app.route("/api/bgm_list", methods=["GET"])
 def api_bgm_list():
-    """Lấy danh sách các bài nhạc nền hiện có trong kho assets/bgm."""
-    bgm_dir = os.path.join(ASSETS_DIR, "bgm")
-    items = [
-        {"id": "random", "name": "🎲 Ngẫu nhiên (Kho nhạc nền TikTok/Lofi)"},
-        {"id": "none", "name": "🔇 Tắt nhạc nền (Chỉ giọng đọc & SFX)"}
-    ]
-    if os.path.exists(bgm_dir):
-        for f in sorted(os.listdir(bgm_dir)):
-            if f.lower().endswith((".mp3", ".wav", ".m4a")):
-                title = f
-                if "chill" in f.lower():
-                    title = f"☕ {f} (Lofi Chill thư giãn)"
-                elif "upbeat" in f.lower():
-                    title = f"⚡ {f} (Lofi Upbeat nhịp điệu)"
-                else:
-                    title = f"🎵 {f}"
-                items.append({"id": f, "name": title})
-    return jsonify({"bgm_list": items})
+    """Trả về 11 nhóm Tag Random + 40 bài nhạc nền đồng bộ từ Drive Music Library."""
+    try:
+        import bgm_drive_sync
+        cat = bgm_drive_sync.get_bgm_catalog(include_local_only=True)
+        return jsonify({"bgm_list": cat["options"], "categories": cat["categories"], "total": cat["total"]})
+    except Exception:
+        return jsonify({"bgm_list": [
+            {"id": "random", "name": "🎲 Ngẫu nhiên (Kho nhạc nền Drive)"},
+            {"id": "none", "name": "🔇 Tắt nhạc nền (Chỉ giọng đọc & SFX)"},
+        ]})
+
+
+@app.route("/api/bgm/sync", methods=["POST"])
+def api_bgm_sync():
+    """Đồng bộ music_manifest.json (40 bài) từ Google Drive và tùy chọn tải trọn bộ."""
+    try:
+        import bgm_drive_sync
+        body = request.get_json(silent=True) or {}
+        bgm_drive_sync.sync_bgm_manifest()
+        dl_res = bgm_drive_sync.download_all_bgm_files() if body.get("download_all") else None
+        cat = bgm_drive_sync.get_bgm_catalog(include_local_only=True)
+        return jsonify({"success": True, "bgm_list": cat["options"], "total": cat["total"], "download_result": dl_res})
+    except Exception as exc:
+        return jsonify({"success": False, "error": str(exc)}), 500
 
 
 @app.route("/api/gemini_keys", methods=["GET", "POST"])
@@ -14873,7 +15193,45 @@ def api_reup_job_segments(job_id: str):
         segments=body.get("segments") or [],
         meme_inserts=body.get("meme_inserts"),
         settings_override=body.get("settings_override"),
+        mask_mode=body.get("mask_mode"),
+        mask_boxes=body.get("mask_boxes"),
+        target_account_ids=body.get("target_account_ids"),
     )
+    if not updated:
+        return jsonify({"success": False, "error": "Không tìm thấy Job Reup."}), 404
+    return jsonify({"success": True, "job": updated})
+
+
+@app.route("/api/reup/jobs/<job_id>/target_pages", methods=["PUT"])
+def api_reup_job_target_pages(job_id: str):
+    """Lưu Profile & danh sách Page/tài khoản AutoPub cần đăng trực tiếp cho 1 Job Reup."""
+    import reup_studio
+    import vault_manager
+
+    body = request.get_json(silent=True) or {}
+    pslug = str(body.get("profile_slug") or "default").strip() or "default"
+    prof = vault_manager.get_profile("reup", pslug) or {"slug": pslug, "name": pslug}
+    acc_ids = [str(a).strip() for a in (body.get("target_account_ids") or []) if str(a).strip()]
+    updated = reup_studio.job_store.update_job(
+        job_id,
+        {
+            "profile_slug": prof.get("slug") or pslug,
+            "profile_name": prof.get("name") or pslug,
+            "target_account_ids": acc_ids,
+        },
+    )
+    if not updated:
+        return jsonify({"success": False, "error": "Không tìm thấy Job Reup."}), 404
+    return jsonify({"success": True, "job": updated})
+
+
+@app.route("/api/reup/jobs/<job_id>/detect_ocr", methods=["POST"])
+def api_reup_job_detect_ocr(job_id: str):
+    """Quét lại AI OCR toàn khung hình để phát hiện và che chữ cũ tự động."""
+    import reup_studio
+
+    body = request.get_json(silent=True) or {}
+    updated = reup_studio.detect_job_ocr(job_id, ocr_engine=body.get("ocr_engine"))
     if not updated:
         return jsonify({"success": False, "error": "Không tìm thấy Job Reup."}), 404
     return jsonify({"success": True, "job": updated})
@@ -14987,10 +15345,14 @@ def api_reup_job_render(job_id: str):
 
 @app.route("/api/reup/jobs/<job_id>/preview_frame", methods=["GET"])
 def api_reup_job_preview_frame(job_id: str):
-    """Trả ảnh frame gốc để căn vùng che sub & sub mới."""
+    """Trả ảnh frame gốc để căn vùng che sub & sub mới (tự phục hồi từ video nếu bị thiếu)."""
     import reup_studio
     job = reup_studio.get_job(job_id)
-    pf = (job or {}).get("preview_frame") or ""
+    if not job:
+        return ("Not Found", 404)
+    pf = job.get("preview_frame") or ""
+    if not pf or not os.path.exists(pf):
+        pf = reup_studio.extract_preview_frame_if_missing(job_id)
     if not pf or not os.path.exists(pf):
         return ("Not Found", 404)
     return send_from_directory(os.path.dirname(pf), os.path.basename(pf), mimetype="image/jpeg")
@@ -15474,6 +15836,7 @@ def api_creator_reup_run_selected():
                     profile_slug=pslug,
                     profile_name=pname,
                     creator_name=c_name,
+                    target_account_ids=list(prof_obj.get("account_ids") or []),
                 )
                 studio_job_map[c_job["job_id"]] = sj["job_id"]
             except Exception:
@@ -15710,8 +16073,15 @@ def api_creator_reup_run_selected():
                     "step": "done",
                     "progress": 100,
                     "message": "Hoàn thành xuất video Reup!",
+                    "title": res.get("video_title") or vtitle,
                     "output_filename": vid_fname,
                     "video_path": out_path,
+                    "source_video": res.get("source_video") or "",
+                    "preview_frame": res.get("preview_frame") or "",
+                    "duration_sec": float(res.get("duration_sec") or 0.0),
+                    "segments": res.get("segments") or [],
+                    "detected_subtitle_band": res.get("detected_subtitle_band") or {},
+                    "mask_boxes": res.get("mask_boxes") or [],
                     "caption": res.get("caption", ""),
                     "profile_slug": pslug,
                     "profile_name": pname,

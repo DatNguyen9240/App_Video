@@ -28,6 +28,8 @@ BG_MANIFEST_PATH = DATA_DIR / "bg_drive_manifest.json"
 
 DEFAULT_MEME_FOLDER_ID = "1-IVf-pMDR2vUjNGDPGTZvi2qzg-GN4tC"
 DEFAULT_BG_FOLDER_ID = "1EQRLENRmDnEZvpBH-wUnvXG-WKgJ2Bk4"
+DEFAULT_BGM_FOLDER_ID = "1Uuv6Mw_-7FvVzeS5pd1rpUALPHIHiddH"
+BGM_MANIFEST_PATH = DATA_DIR / "bgm_drive_manifest.json"
 
 _SYNC_LOCK = threading.Lock()
 _STATE_LOCK = threading.Lock()
@@ -65,6 +67,7 @@ def load_drive_sync_config() -> Dict[str, Any]:
     cfg: Dict[str, Any] = {
         "meme_folder_id": DEFAULT_MEME_FOLDER_ID,
         "bg_folder_id": DEFAULT_BG_FOLDER_ID,
+        "bgm_folder_id": DEFAULT_BGM_FOLDER_ID,
         "auto_sync_on_auth": True,
         "prewarm_media_count": 12,
         "last_sync_at": None,
@@ -89,6 +92,8 @@ def load_drive_sync_config() -> Dict[str, Any]:
             cfg["meme_folder_id"] = str(raw["meme_folder_id"]).strip()
         if str(raw.get("bg_folder_id") or "").strip():
             cfg["bg_folder_id"] = str(raw["bg_folder_id"]).strip()
+        if str(raw.get("bgm_folder_id") or "").strip():
+            cfg["bgm_folder_id"] = str(raw["bgm_folder_id"]).strip()
         if "auto_sync_on_auth" in raw:
             cfg["auto_sync_on_auth"] = bool(raw["auto_sync_on_auth"])
         if raw.get("prewarm_media_count") is not None:
@@ -107,6 +112,9 @@ def save_drive_sync_config(updates: Dict[str, Any]) -> Dict[str, Any]:
     if "bg_folder_id" in updates:
         val = str(updates.get("bg_folder_id") or "").strip()
         cfg["bg_folder_id"] = val or DEFAULT_BG_FOLDER_ID
+    if "bgm_folder_id" in updates:
+        val = str(updates.get("bgm_folder_id") or "").strip()
+        cfg["bgm_folder_id"] = val or DEFAULT_BGM_FOLDER_ID
     if "auto_sync_on_auth" in updates:
         cfg["auto_sync_on_auth"] = bool(updates["auto_sync_on_auth"])
     if "prewarm_media_count" in updates and updates["prewarm_media_count"] is not None:
@@ -189,18 +197,13 @@ def _load_bg_manifest() -> Dict[str, Any]:
 def _sync_bg_manifest(folder_id: str) -> Dict[str, Any]:
     import bg_drive_sync
 
-    files = bg_drive_sync.list_drive_bg_files(folder_id)
-    payload = {
-        "folder_id": folder_id,
-        "updated_at": _utc_now_iso(),
-        "count": len(files),
-        "files": files,
-    }
-    BG_MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = BG_MANIFEST_PATH.with_suffix(".tmp.json")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(BG_MANIFEST_PATH)
-    return payload
+    return bg_drive_sync.sync_bg_manifest(folder_id, manifest_path=BG_MANIFEST_PATH)
+
+
+def _sync_bgm_manifest(folder_id: str, oauth_token: str = "") -> Dict[str, Any]:
+    import bgm_drive_sync
+
+    return bgm_drive_sync.sync_bgm_manifest(folder_id, oauth_token=oauth_token, manifest_path=BGM_MANIFEST_PATH)
 
 
 def _prewarm_recent_market_media(market_rt: Any, limit: int = 12, oauth_token: str = "") -> Dict[str, Any]:
@@ -314,10 +317,29 @@ def get_sync_overview(
         "id": "bg_library",
         "label": "Kho Video Nền (Background)",
         "folder_id": cfg["bg_folder_id"],
-        "manifest_count": len(bg_manifest.get("files") or []),
+        "manifest_count": len(bg_manifest.get("items") or bg_manifest.get("files") or []),
         "local_cached_files": local_bg_files,
         "updated_at": bg_manifest.get("updated_at"),
-        "ready": len(bg_manifest.get("files") or []) > 0 or local_bg_files > 0,
+        "ready": len(bg_manifest.get("items") or bg_manifest.get("files") or []) > 0 or local_bg_files > 0,
+    }
+
+    # 5. BGM Music Library
+    bgm_manifest = {}
+    try:
+        import bgm_drive_sync
+        bgm_manifest = bgm_drive_sync.load_bgm_manifest(auto_sync=False, manifest_path=BGM_MANIFEST_PATH)
+    except Exception:
+        bgm_manifest = {"items": []}
+    bgm_dir = BASE_DIR / "assets" / "bgm"
+    local_bgm_files = len([p for p in bgm_dir.glob("*.mp3") if p.is_file()]) if bgm_dir.is_dir() else 0
+    bgm_info = {
+        "id": "bgm_library",
+        "label": "Kho Nhạc Nền (BGM)",
+        "folder_id": cfg.get("bgm_folder_id", DEFAULT_BGM_FOLDER_ID),
+        "manifest_count": len(bgm_manifest.get("items") or []),
+        "local_cached_files": local_bgm_files,
+        "updated_at": bgm_manifest.get("updated_at"),
+        "ready": len(bgm_manifest.get("items") or []) > 0 or local_bgm_files > 0,
     }
 
     # 5. Threads Media Cache
@@ -340,6 +362,7 @@ def get_sync_overview(
             "creator_crawler": creator_info,
             "meme_library": meme_info,
             "bg_library": bg_info,
+            "bgm_library": bgm_info,
             "threads_media": media_info,
             "autopub_drive": autopub_drive_status or {"connected": False},
         },
@@ -417,17 +440,22 @@ def sync_all(
         except Exception as exc:
             summary["steps"]["meme_library"] = {"ok": False, "error": str(exc)}
 
-        # 4. Background Satisfying Manifest
+        # 4. Background & BGM Manifests
         with _STATE_LOCK:
             _SYNC_STATE.update({
                 "stage": "backgrounds",
-                "message": "3/4 Đang cập nhật danh sách Video Nền từ Google Drive...",
+                "message": "3/4 Đang cập nhật danh sách Video Nền & Nhạc Nền từ Google Drive...",
             })
         try:
             bg_res = _sync_bg_manifest(cfg["bg_folder_id"])
             summary["steps"]["bg_library"] = {"ok": True, "count": bg_res.get("count", 0)}
         except Exception as exc:
             summary["steps"]["bg_library"] = {"ok": False, "error": str(exc)}
+        try:
+            bgm_res = _sync_bgm_manifest(cfg.get("bgm_folder_id", DEFAULT_BGM_FOLDER_ID), oauth_token=oauth_token)
+            summary["steps"]["bgm_library"] = {"ok": True, "count": bgm_res.get("count", 0)}
+        except Exception as exc:
+            summary["steps"]["bgm_library"] = {"ok": False, "error": str(exc)}
 
         # 5. Pre-warm Threads real media images
         if prewarm_media and cfg.get("prewarm_media_count", 0) > 0:

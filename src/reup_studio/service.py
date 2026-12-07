@@ -129,6 +129,104 @@ def _extract_preview_frame(ffmpeg_exe: str, source_video: str, out_jpg: str, dur
     return ""
 
 
+def extract_preview_frame_if_missing(job_id: str, *, work_root: Optional[str] = None) -> str:
+    """Ensure preview_frame.jpg exists for any Reup job that has a source or rendered MP4."""
+    import reup_pipeline
+
+    job = job_store.get_job(job_id, work_root=work_root)
+    if not job:
+        return ""
+    pf = str(job.get("preview_frame") or "").strip()
+    if pf and os.path.exists(pf) and os.path.getsize(pf) > 500:
+        return pf
+
+    work_dir = str(job.get("work_dir") or "").strip()
+    if not work_dir:
+        return ""
+    os.makedirs(work_dir, exist_ok=True)
+    cand_mp4 = ""
+    for p in (
+        job.get("source_video"),
+        reup_pipeline._find_valid_cached_source(work_dir),
+        job.get("video_path"),
+        os.path.join(reup_pipeline.FINAL_DIR, str(job.get("output_filename") or "")) if job.get("output_filename") else "",
+    ):
+        if p and os.path.exists(p):
+            cand_mp4 = str(p)
+            break
+    if not cand_mp4:
+        return ""
+
+    dur_sec = float(job.get("duration_sec") or 0.0)
+    if dur_sec <= 0.0:
+        try:
+            dur_sec = float((reup_pipeline.probe_video_info(cand_mp4) or {}).get("duration") or 0.0)
+        except Exception:
+            dur_sec = 0.0
+    out_jpg = os.path.join(work_dir, "preview_frame.jpg")
+    extracted = _extract_preview_frame(reup_pipeline.get_ffmpeg_exe(), cand_mp4, out_jpg, dur_sec)
+    if extracted:
+        job_store.update_job(job_id, {"preview_frame": extracted}, work_root=work_root)
+    return extracted
+
+
+def detect_job_ocr(
+    job_id: str,
+    *,
+    ocr_engine: Optional[str] = None,
+    work_root: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Run AI OCR multi-region text/subtitle detection on a Reup job's video."""
+    import reup_pipeline
+    import reup_settings
+    from .subtitle_detector import detect_subtitle_band
+
+    job = job_store.get_job(job_id, work_root=work_root)
+    if not job:
+        return None
+    work_dir = str(job.get("work_dir") or "").strip()
+    extract_preview_frame_if_missing(job_id, work_root=work_root)
+
+    cand_mp4 = ""
+    for p in (
+        job.get("source_video"),
+        reup_pipeline._find_valid_cached_source(work_dir) if work_dir else "",
+        job.get("video_path"),
+        os.path.join(reup_pipeline.FINAL_DIR, str(job.get("output_filename") or "")) if job.get("output_filename") else "",
+    ):
+        if p and os.path.exists(p):
+            cand_mp4 = str(p)
+            break
+    if not cand_mp4:
+        return job
+
+    cfg = reup_settings.merge_with_defaults(job.get("settings_snapshot") or reup_settings.load_reup_settings())
+    dur_sec = float(job.get("duration_sec") or 0.0)
+    det = detect_subtitle_band(
+        cand_mp4,
+        work_dir,
+        duration_sec=dur_sec,
+        ocr_engine=str(ocr_engine or cfg.get("ocr_engine") or "auto"),
+        ffmpeg_exe=reup_pipeline.get_ffmpeg_exe(),
+    )
+    snap = dict(job.get("settings_snapshot") or cfg)
+    snap["mask_mode"] = "auto_ocr"
+    snap["auto_detect_sub_box"] = True
+    if det.get("detected") and det.get("mask_y_percent") is not None:
+        snap["mask_y_percent"] = float(det["mask_y_percent"])
+        snap["mask_height_percent"] = float(det["mask_height_percent"])
+    return job_store.update_job(
+        job_id,
+        {
+            "mask_mode": "auto_ocr",
+            "detected_subtitle_band": det,
+            "mask_boxes": list(det.get("mask_boxes") or []),
+            "settings_snapshot": snap,
+        },
+        work_root=work_root,
+    )
+
+
 def run_prepare_stage(
     job_id: str,
     *,
@@ -169,21 +267,24 @@ def run_prepare_stage(
         preview_path = _extract_preview_frame(reup_pipeline.get_ffmpeg_exe(), source_video, preview_jpg, dur_sec)
 
         detected_band: Dict[str, Any] = {}
-        if cfg.get("mask_old_sub", True) and cfg.get("auto_detect_sub_box", True) and str(cfg.get("subtitle_cover_mode", "blur_band")) != "none":
+        eff_mask_mode = str(job.get("mask_mode") or cfg.get("mask_mode") or ("auto_ocr" if cfg.get("auto_detect_sub_box", True) else "manual")).lower()
+        if cfg.get("mask_old_sub", True) and eff_mask_mode != "manual" and cfg.get("auto_detect_sub_box", True) and str(cfg.get("subtitle_cover_mode", "blur_band")) != "none":
             try:
                 from .subtitle_detector import detect_subtitle_band
                 detected_band = detect_subtitle_band(
                     source_video,
                     work_dir,
                     duration_sec=dur_sec,
+                    ocr_engine=str(cfg.get("ocr_engine") or "auto"),
                     ffmpeg_exe=reup_pipeline.get_ffmpeg_exe(),
                 )
                 if detected_band.get("detected") and detected_band.get("mask_y_percent") is not None:
                     cfg["mask_y_percent"] = float(detected_band["mask_y_percent"])
                     cfg["mask_height_percent"] = float(detected_band["mask_height_percent"])
+                    boxes_cnt = max(1, len(detected_band.get("mask_boxes") or []))
                     job_store.append_log(
                         job_id,
-                        f"🎯 AI phát hiện vùng Sub cũ: Y={int(cfg['mask_y_percent']*100)}% (cao {int(cfg['mask_height_percent']*100)}%, nguồn: {detected_band.get('source')})",
+                        f"🎯 AI OCR phát hiện {boxes_cnt} vùng chữ cũ: Y={int(cfg['mask_y_percent']*100)}% (cao {int(cfg['mask_height_percent']*100)}%, nguồn: {detected_band.get('source')})",
                         work_root=work_root,
                     )
             except Exception:
@@ -194,12 +295,14 @@ def run_prepare_stage(
             {
                 "step": "transcribing",
                 "progress": 35,
-                "message": "Gemini AI đang bóc thoại & dịch theo Tone...",
+                "message": "Gemini AI đang bóc thoại & dịch theo Tone Gen Z...",
                 "source_video": source_video,
                 "preview_frame": preview_path,
                 "duration_sec": dur_sec,
                 "settings_snapshot": cfg,
+                "mask_mode": eff_mask_mode,
                 "detected_subtitle_band": detected_band,
+                "mask_boxes": list(detected_band.get("mask_boxes") or []),
             },
             work_root=work_root,
         )
@@ -375,6 +478,25 @@ def run_render_stage(
             os.makedirs(video_folder, exist_ok=True)
             out_name = f"reup/{profile_slug}/{job_id}/video.mp4"
         out_mp4 = os.path.join(video_folder, "video.mp4")
+        eff_mask_mode = str(job.get("mask_mode") or cfg.get("mask_mode") or ("auto_ocr" if cfg.get("auto_detect_sub_box", True) else "manual")).lower()
+        render_boxes = list(job.get("mask_boxes") or []) if eff_mask_mode != "manual" else None
+        if eff_mask_mode != "manual" and not render_boxes and cfg.get("mask_old_sub", True) and cfg.get("auto_detect_sub_box", True) and str(cfg.get("subtitle_cover_mode", "blur_band")) != "none":
+            try:
+                from .subtitle_detector import detect_subtitle_band
+                det_r = detect_subtitle_band(
+                    source_video,
+                    work_dir,
+                    duration_sec=dur_sec,
+                    ocr_engine=str(cfg.get("ocr_engine") or "auto"),
+                    ffmpeg_exe=reup_pipeline.get_ffmpeg_exe(),
+                )
+                if det_r.get("detected"):
+                    render_boxes = list(det_r.get("mask_boxes") or [])
+                    if det_r.get("mask_y_percent") is not None:
+                        cfg["mask_y_percent"] = float(det_r["mask_y_percent"])
+                        cfg["mask_height_percent"] = float(det_r["mask_height_percent"])
+            except Exception:
+                pass
         reup_pipeline.render_reup_video(
             source_video=source_video,
             mixed_audio_wav=mixed_wav,
@@ -389,6 +511,7 @@ def run_render_stage(
             mask_y_percent=float(cfg.get("mask_y_percent", 0.72)),
             mask_height_percent=float(cfg.get("mask_height_percent", 0.14)),
             mask_bg_opacity=float(cfg.get("mask_bg_opacity", 0.75)),
+            mask_boxes=render_boxes,
             zoom_percent=int(cfg.get("zoom_percent", 102)),
             meme_inserts=meme_inserts,
             logo_path=str(cfg.get("logo_path") or ""),

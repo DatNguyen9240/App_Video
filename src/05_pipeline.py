@@ -395,16 +395,11 @@ def build_timeline_with_emotional_pacing(post, timing: dict, layout_preset: str 
             sat_cat = post_sat
         elif sat_cat in ["random", "auto"]:
             post_text_lower = (getattr(post, "content", "") + " " + getattr(post, "video_title", "")).lower()
-            if any(k in post_text_lower for k in ["ăn", "bánh", "nấu", "bếp", "món", "cháo", "trứng", "cafe", "trà sữa", "đói", "cơm"]):
-                sat_cat = "food"
-            elif any(k in post_text_lower for k in ["it", "dev", "sếp", "ot", "lương", "xe", "game", "tốc độ", "chạy", "senior"]):
-                sat_cat = "gameplay"
-            elif any(k in post_text_lower for k in ["tâm sự", "buồn", "khóc", "chia tay", "chữa lành", "yêu", "đêm", "ngủ"]):
-                sat_cat = "asmr"
-            elif any(k in post_text_lower for k in ["bóc phốt", "phát hiện", "mật khẩu", "tin nhắn", "rình", "bằng chứng", "tra hỏi", "nghi ngờ", "sự thật", "lén"]):
-                sat_cat = "puzzle"
-            else:
-                sat_cat = random.choice(["kinetic_sand", "hypnotic", "gameplay", "puzzle", "food"])
+            try:
+                import bg_drive_sync
+                sat_cat = bg_drive_sync.pick_smart_bg_category(post_text_lower)
+            except Exception:
+                sat_cat = random.choice(["gameplay_minecraft", "gameplay_gta5", "gameplay_subway", "satisfying", "cooking"])
 
     center_vid_file = None
     if has_custom_center:
@@ -1374,21 +1369,12 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
             post = radar_mod.crawl_trending_threads_story()
 
     if bg_mode is None or bg_mode == "auto":
-        if (layout_preset or "").lower() == "threads_split_meme":
-            bg_mode = "wireframe_grid"
-        else:
-            post_text = (getattr(post, "content", "") + " " + getattr(post, "video_title", "")).lower()
-            if any(k in post_text for k in ["cafe", "tâm sự", "buồn", "chia tay", "chữa lành", "thất tình", "mẹ"]):
-                bg_mode = "gradient_lofi"
-            elif any(k in post_text for k in ["công nghệ", "it", "dev", "lương", "code", "hacker", "game"]):
-                bg_mode = "infinity_neon"
-            elif any(k in post_text for k in ["quốc tế", "lịch sử", "bí ẩn", "thế kỷ", "vụ án"]):
-                bg_mode = "infinity_dark"
-            elif any(k in post_text for k in ["thư giãn", "chill", "ngủ ngon"]):
-                bg_mode = "kinetic_sand"
-            else:
-                def_bg = layout.get("default_bg_mode", "infinity_neon")
-                bg_mode = "infinity_neon" if def_bg == "minecraft" else def_bg
+        post_text = (getattr(post, "content", "") + " " + getattr(post, "video_title", "")).lower()
+        try:
+            import bg_drive_sync
+            bg_mode = bg_drive_sync.pick_smart_bg_category(post_text)
+        except Exception:
+            bg_mode = "random_gameplay"
 
     if card_theme is None or card_theme == "auto":
         card_theme = getattr(post, "recommended_theme", "") or layout.get("default_card_theme", "light")
@@ -1569,28 +1555,22 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
 
         selected_bgm = None
         if enable_bgm:
-            bgm_candidates = []
-            bgm_dir = os.path.join(ASSETS_DIR, "bgm")
-            if os.path.exists(bgm_dir):
-                bgm_candidates += [os.path.join(bgm_dir, f) for f in os.listdir(bgm_dir) if f.lower().endswith((".mp3", ".wav", ".m4a"))]
-
-            # Ưu tiên các bản nhạc nhẹ, êm dịu, không tiếng trống dồn dập
-            gentle_candidates = [
-                p for p in bgm_candidates
-                if any(k in os.path.basename(p).lower() for k in ["gentle", "satie", "clair", "nocturne", "lofi_chill"])
-            ]
-
-            pref = bgm_choice or pacing.get("selected_bgm_file", "gentle_piano_satie.mp3")
-            if pref and pref not in ["random", "auto", "none"]:
-                exact_path = os.path.join(bgm_dir, pref)
-                if os.path.exists(exact_path):
-                    selected_bgm = exact_path
-
+            pref = bgm_choice or pacing.get("selected_bgm_file", "random")
+            try:
+                import bgm_drive_sync
+                selected_bgm = bgm_drive_sync.resolve_bgm_file(pref)
+            except Exception:
+                selected_bgm = None
             if not selected_bgm:
-                if gentle_candidates:
-                    selected_bgm = random.choice(gentle_candidates)
-                elif bgm_candidates:
-                    selected_bgm = random.choice(bgm_candidates)
+                bgm_dir = os.path.join(ASSETS_DIR, "bgm")
+                if os.path.exists(bgm_dir):
+                    bgm_candidates = [os.path.join(bgm_dir, f) for f in os.listdir(bgm_dir) if f.lower().endswith((".mp3", ".wav", ".m4a"))]
+                    if pref and pref not in ["random", "auto", "none"] and not str(pref).startswith("tag:"):
+                        exact_path = os.path.join(bgm_dir, pref)
+                        if os.path.exists(exact_path):
+                            selected_bgm = exact_path
+                    if not selected_bgm and bgm_candidates:
+                        selected_bgm = random.choice(bgm_candidates)
 
         vol = bgm_volume if bgm_volume is not None else pacing.get("bgm_volume_normal", 0.25)
         if meme_volume is None:

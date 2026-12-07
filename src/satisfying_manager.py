@@ -22,30 +22,46 @@ BG_DIR = os.path.join(ASSETS_DIR, "backgrounds")
 SAT_DIR = os.path.join(ASSETS_DIR, "satisfying")
 
 SATISFYING_CATEGORIES = {
-    "puzzle": {
-        "name": "🧩 3D Puzzle & Ghép Hình Thông Minh",
-        "desc": "Xếp hình khối, bánh răng cơ học, Rubik, mê cung bi lăn"
+    "gameplay_minecraft": {
+        "name": "🎮 Minecraft Parkour (Random 7 video)",
+        "desc": "Minecraft Parkour tốc độ cao từ kho Drive"
     },
-    "food": {
-        "name": "🍰 Food Prep & Nghệ Thuật Ẩm Thực",
-        "desc": "Cắt bánh kem, kéo phô mai, rót latte art, điêu khắc socola"
+    "gameplay_gta5": {
+        "name": "🚗 GTA 5 Mega Ramp (Random 7 video)",
+        "desc": "GTA5 Mega Ramp stunt tốc độ cao"
     },
-    "asmr": {
-        "name": "🫧 ASMR Cắt Xà Phòng & Bọt Mịn",
-        "desc": "Gọt xà phòng lưới, bóp bóng nước slime, ép thủy lực"
+    "gameplay_subway": {
+        "name": "🏃 Subway Surfers (Random 7 video)",
+        "desc": "Subway Surfers chạy vô tận"
     },
-    "gameplay": {
-        "name": "🏃 Gameplay Parkour & Stunt Combo",
-        "desc": "Minecraft Parkour tốc độ cao 60FPS, GTA5 bay dốc, Subway Surfers"
+    "split_gameplay": {
+        "name": "🔥 Split 2 Màn Hình Gameplay/ASMR",
+        "desc": "Video chia đôi màn hình giữ chân người xem"
     },
-    "hypnotic": {
-        "name": "🌀 Hypnotic Geometry & Neon Matrix",
-        "desc": "Vòng xoáy thôi miên vô cực, hình học thiêng liêng rực rỡ"
+    "satisfying": {
+        "name": "🧼 Cắt Xà Phòng ASMR & Thư Giãn",
+        "desc": "Cắt xà phòng ASMR, bong bóng, thỏa mãn thị giác"
     },
-    "kinetic_sand": {
-        "name": "⏳ Cát Động Lực & Cắt Khuôn",
-        "desc": "Cắt cát cầu vồng, nặn khuôn sắc nét, thư giãn thị giác"
-    }
+    "cooking": {
+        "name": "🍨 Làm Kem / Ẩm Thực & Đồ Ngọt",
+        "desc": "Kem cuộn Thái, chế biến đồ ăn hấp dẫn"
+    },
+    "city": {
+        "name": "🌆 Đô Thị / Đường Phố / Tàu Điện",
+        "desc": "Cảnh đường phố, ga tàu điện, nhịp sống đô thị"
+    },
+    "forest": {
+        "name": "🌲 Rừng Núi / Thiên Nhiên Chill",
+        "desc": "Hồ nước, rừng cây, khung cảnh chữa lành"
+    },
+    "ocean": {
+        "name": "🌊 Biển / Sóng Nước",
+        "desc": "Sóng biển, cảnh mùa hè"
+    },
+    "abstract": {
+        "name": "🎡 Sắc Màu / Giải Trí",
+        "desc": "Đu quay, lễ hội, chong chóng sắc màu"
+    },
 }
 
 
@@ -247,82 +263,33 @@ def generate_pendulum_wave_simulation(output_path: str, duration: float = 8.0) -
 
 
 def initialize_satisfying_library():
-    """
-    Khởi tạo toàn bộ kho video thỏa mãn thị giác phong phú, đa dạng:
-    - Trích xuất clips từ video nền dài
-    - Tạo các video hình học/vật lý thôi miên
-    """
+    """Đảm bảo thư mục mặt nạ bo góc và đồng bộ manifest video nền từ Drive (không sinh video rác)."""
     ensure_satisfying_directories()
     ensure_rounded_mask_960x560()
 
-    # 1. Trích xuất clip gameplay parkour 60 FPS
-    bg_input = os.path.join(BG_DIR, "input.mp4")
-    if os.path.exists(bg_input):
-        slice_gameplay_clips(bg_input)
-
-    # 2. Tạo video loop thôi miên
-    puz_path = os.path.join(SAT_DIR, "puzzle", "hypnotic_kaleidoscope.mp4")
-    generate_hypnotic_geometry_loop(puz_path, "sacred_neon")
-
-    hyp_path = os.path.join(SAT_DIR, "hypnotic", "sacred_spiral.mp4")
-    generate_hypnotic_geometry_loop(hyp_path, "cyan_matrix")
-
-    pend_path = os.path.join(SAT_DIR, "puzzle", "pendulum_wave.mp4")
-    generate_pendulum_wave_simulation(pend_path)
-
-    # Sao chép/gán cho các thể loại khác nếu chưa có
-    for cat in ["food", "kinetic_sand"]:
-        cat_dir = os.path.join(SAT_DIR, cat)
-        files = [f for f in os.listdir(cat_dir) if f.endswith(".mp4")]
-        if not files:
-            # Tạo bản loop đẹp cho thể loại đó
-            out_f = os.path.join(cat_dir, f"{cat}_satisfying_loop.mp4")
-            generate_hypnotic_geometry_loop(out_f, "sacred_neon")
-
 
 def get_satisfying_video_path(category: str = "random") -> str:
-    """
-    Lấy video thỏa mãn thị giác theo thể loại được yêu cầu.
-    Hỗ trợ random để tự động đổi mới clip liên tục qua từng lần render.
-    """
+    """Lấy ngẫu nhiên 1 video thực tế trong kho Google Drive theo đúng Tag/Category."""
     ensure_satisfying_directories()
-    cat = (category or "random").lower().strip()
-
-    valid_cats = list(SATISFYING_CATEGORIES.keys())
-    if cat == "random" or cat not in valid_cats:
-        cat = random.choice(valid_cats)
+    cat = (category or "random_gameplay").lower().strip()
+    try:
+        import bg_drive_sync
+        drv = bg_drive_sync.fetch_background_from_drive(cat)
+        if drv and os.path.exists(drv):
+            print(f"  🎬 [CENTER VIDEO DRIVE]: ({cat}) -> {os.path.basename(drv)}")
+            return drv
+    except Exception:
+        pass
 
     target_dir = os.path.join(SAT_DIR, cat)
-    candidates = []
     if os.path.exists(target_dir):
         candidates = [
             os.path.join(target_dir, f) for f in os.listdir(target_dir)
             if f.lower().endswith((".mp4", ".mov", ".mkv", ".webm")) and os.path.getsize(os.path.join(target_dir, f)) > 100000
         ]
-
-    if candidates:
-        chosen = random.choice(candidates)
-        print(f"  🎬 [CENTER SATISFYING VIDEO]: ({cat}) -> {os.path.basename(chosen)}")
-        return chosen
-
-    # Quét toàn bộ kho satisfying
-    all_sat = []
-    for c in valid_cats:
-        cdir = os.path.join(SAT_DIR, c)
-        if os.path.exists(cdir):
-            all_sat.extend([
-                os.path.join(cdir, f) for f in os.listdir(cdir)
-                if f.lower().endswith((".mp4", ".mov", ".mkv", ".webm")) and os.path.getsize(os.path.join(cdir, f)) > 100000
-            ])
-
-    if all_sat:
-        return random.choice(all_sat)
-
-    # Fallback cuối cùng
-    init_file = os.path.join(SAT_DIR, "puzzle", "hypnotic_kaleidoscope.mp4")
-    if not os.path.exists(init_file):
-        initialize_satisfying_library()
-    return init_file
+        if candidates:
+            return random.choice(candidates)
+    return ""
 
 
 # ─── BỘ HIỆU ỨNG CHUYỂN CẢNH ĐA DẠNG (MODERN MOTION TRANSITIONS) ───────────────

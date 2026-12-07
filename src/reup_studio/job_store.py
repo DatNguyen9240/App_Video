@@ -126,6 +126,8 @@ def create_job(
     profile_slug: str = "default",
     profile_name: str = "",
     creator_name: str = "",
+    target_account_ids: Optional[List[str]] = None,
+    mask_mode: str = "",
     work_root: Optional[str | Path] = None,
 ) -> Dict[str, Any]:
     """Create and persist a new Reup Studio job."""
@@ -134,6 +136,8 @@ def create_job(
     job_dir = root / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
     now = _utc_now()
+    snap = dict(settings_snapshot or {})
+    eff_mask_mode = str(mask_mode or snap.get("mask_mode") or ("auto_ocr" if snap.get("auto_detect_sub_box", True) else "manual"))
 
     job: Dict[str, Any] = {
         "job_id": job_id,
@@ -144,6 +148,9 @@ def create_job(
         "profile_slug": str(profile_slug or "default").strip() or "default",
         "profile_name": str(profile_name or "").strip(),
         "creator_name": str(creator_name or "").strip(),
+        "target_account_ids": [str(a).strip() for a in (target_account_ids or []) if str(a).strip()],
+        "mask_mode": eff_mask_mode,
+        "mask_boxes": [],
         "status": "queued",  # queued | preparing | ready_for_edit | rendering | done | failed | cancelled
         "step": "queued",
         "progress": 0,
@@ -244,6 +251,9 @@ def update_segments(
     meme_inserts: Optional[List[Dict[str, Any]]] = None,
     settings_override: Optional[Dict[str, Any]] = None,
     *,
+    mask_mode: Optional[str] = None,
+    mask_boxes: Optional[List[Dict[str, Any]]] = None,
+    target_account_ids: Optional[List[str]] = None,
     work_root: Optional[str | Path] = None,
 ) -> Optional[Dict[str, Any]]:
     """Persist user-edited script segments, meme inserts, and optional settings overrides."""
@@ -283,6 +293,12 @@ def update_segments(
         snap = dict(job.get("settings_snapshot") or {})
         snap.update(settings_override)
         updates["settings_snapshot"] = snap
+    if mask_mode is not None:
+        updates["mask_mode"] = str(mask_mode)
+    if mask_boxes is not None:
+        updates["mask_boxes"] = list(mask_boxes)
+    if target_account_ids is not None:
+        updates["target_account_ids"] = [str(a).strip() for a in target_account_ids if str(a).strip()]
 
     return update_job(job_id, updates, work_root=work_root)
 

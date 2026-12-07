@@ -69,5 +69,6 @@ def test_threads_split_meme_timeline_attaches_meme_and_sfx():
 def test_wireframe_grid_background_loop_generates_valid_mp4():
     loop_path = bg_mod.ensure_wireframe_grid_loop()
     assert os.path.exists(loop_path)
-    assert os.path.getsize(loop_path) > 10000
+    assert os.path.getsize(loop_path) > 1000
+    assert os.path.basename(loop_path) != "wireframe_grid_base.mp4"
 

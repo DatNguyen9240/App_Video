@@ -19,9 +19,9 @@ DEFAULT_REUP_SETTINGS: Dict[str, Any] = {
     "voice": "capcut:BV075_streaming",
     "rate": "+15%",
     "pitch": "+0Hz",
-    "translation_mode": "review_phim",  # review_phim | viral | funny | dramatic | serious | natural | literal
+    "translation_mode": "genz_viet",  # genz_viet | review_phim | viral | funny | dramatic | serious | natural | literal
     "auto_fit_speed": True,
-    "max_fit_speed": 1.6,
+    "max_fit_speed": 1.35,
     # 2. Âm thanh 3 kênh
     "original_volume": 0.0,
     "tts_volume": 1.0,
@@ -30,6 +30,8 @@ DEFAULT_REUP_SETTINGS: Dict[str, Any] = {
     "ducking_db": -8.0,
     # 3. Che sub cũ & Đè sub mới
     "mask_old_sub": True,
+    "mask_mode": "auto_ocr",  # auto_ocr | manual | none
+    "ocr_engine": "auto",  # auto (Gemini Vision -> EasyOCR -> OpenCV) | easyocr
     "auto_detect_sub_box": True,
     "subtitle_cover_mode": "blur_band",  # blur_band | solid_box | none
     "mask_y_percent": 0.76,
@@ -103,6 +105,8 @@ def merge_with_defaults(raw: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     merged["zoom_percent"] = max(100, min(int(merged["zoom_percent"]), 125))
     merged["logo_opacity"] = max(0.1, min(float(merged["logo_opacity"]), 1.0))
     merged["max_workers"] = max(1, min(int(merged.get("max_workers") or 2), 3))
+    if merged.get("mask_mode") not in ("auto_ocr", "manual", "none"):
+        merged["mask_mode"] = "auto_ocr" if merged.get("auto_detect_sub_box", True) else "manual"
     return merged
 
 

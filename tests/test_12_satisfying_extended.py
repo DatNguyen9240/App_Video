@@ -54,8 +54,8 @@ class TestSatisfyingCategoriesSchema(unittest.TestCase):
             self.assertGreater(len(cat_data["desc"]), 0)
 
     def test_expected_categories_exist(self):
-        """Các category cần thiết phải có mặt."""
-        required = {"puzzle", "food", "asmr", "gameplay"}
+        """Các category cần thiết (đồng bộ từ Drive) phải có mặt."""
+        required = {"gameplay_minecraft", "gameplay_gta5", "gameplay_subway", "satisfying", "cooking", "split_gameplay"}
         actual = set(self.sat_mod.SATISFYING_CATEGORIES.keys())
         for cat in required:
             self.assertIn(cat, actual,

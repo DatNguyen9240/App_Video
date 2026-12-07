@@ -351,9 +351,12 @@
         if (prefillItem && prefillItem.rel_video) {
           this.autopub.subtab = 'create';
           await this.loadAutopubStudioVideos();
+          const explicitIds = Array.isArray(prefillItem.targetAccountIds)
+            ? prefillItem.targetAccountIds
+            : (Array.isArray(prefillItem.target_account_ids) ? prefillItem.target_account_ids : []);
           const match = (this.autopub.studioVideos || []).find(v => v.fileName === prefillItem.rel_video);
           if (match) {
-            await this.apSelectStudioVideo(match);
+            await this.apSelectStudioVideo(explicitIds.length ? { ...match, targetAccountIds: explicitIds } : match);
           } else {
             await this.apSelectStudioVideo({
               fileName: prefillItem.rel_video,
@@ -364,7 +367,8 @@
               vault: prefillItem.vault || (String(prefillItem.rel_video || '').startsWith('reup/') ? 'reup' : 'threads'),
               profileSlug: prefillItem.profileSlug || prefillItem.profile_slug || 'default',
               profileName: prefillItem.profileName || prefillItem.profile_name || '',
-              creatorName: prefillItem.creatorName || prefillItem.creator_name || ''
+              creatorName: prefillItem.creatorName || prefillItem.creator_name || '',
+              targetAccountIds: explicitIds
             });
           }
         }
@@ -896,11 +900,36 @@
         }
         if (parsed.hashtags) cf.hashtags = parsed.hashtags;
 
+        const explicitIds = Array.isArray(item.targetAccountIds)
+          ? item.targetAccountIds.map(String).filter(Boolean)
+          : (Array.isArray(item.target_account_ids) ? item.target_account_ids.map(String).filter(Boolean) : []);
         const inferredVault = item.vault || (String(item.fileName || '').startsWith('reup/') ? 'reup' : 'threads');
         const inferredSlug = item.profileSlug || item.profile_slug || 'default';
-        const boundProf = this.apApplyProfileBinding(inferredVault, inferredSlug, parsed.hashtags);
-        if (boundProf && (boundProf.account_ids || []).length) {
-          this.notify(`Đã tự động chọn kênh & hashtag theo Profile "${boundProf.name || inferredSlug}"`, 'info');
+        if (explicitIds.length) {
+          const allAccs = Array.isArray(this.autopub.accounts) ? this.autopub.accounts : [];
+          const matchedAccs = allAccs.filter(a => explicitIds.includes(String(a.id)));
+          if (matchedAccs.length) {
+            cf.selectedAccountIds = matchedAccs.map(a => a.id);
+            const plats = Array.from(new Set(matchedAccs.map(a => a.platform).filter(Boolean)));
+            if (plats.length) {
+              cf.selectedPlatforms = plats;
+              if (!plats.includes(cf.previewTab)) cf.previewTab = plats[0];
+            }
+          } else {
+            cf.selectedAccountIds = explicitIds.slice();
+          }
+          this.apApplyProfileBinding(inferredVault, inferredSlug, parsed.hashtags);
+          if (matchedAccs.length) {
+            cf.selectedAccountIds = matchedAccs.map(a => a.id);
+          } else {
+            cf.selectedAccountIds = explicitIds.slice();
+          }
+          this.notify(`Đã chọn ${cf.selectedAccountIds.length} Page gắn sẵn trên Video!`, 'info');
+        } else {
+          const boundProf = this.apApplyProfileBinding(inferredVault, inferredSlug, parsed.hashtags);
+          if (boundProf && (boundProf.account_ids || []).length) {
+            this.notify(`Đã tự động chọn kênh & hashtag theo Profile "${boundProf.name || inferredSlug}"`, 'info');
+          }
         }
 
         cf.uploadedMedia = [{

@@ -24,12 +24,39 @@ def test_bg_drive_sync_matches_category_and_caches_in_tmp(tmp_path):
         dest.write_bytes(b"\x00" * 20000)
         return True
 
-    with patch.object(bg_drive_sync, "list_drive_bg_files", return_value=fake_drive_files), \
+    with patch.object(bg_drive_sync, "load_bg_manifest", return_value={"items": []}), \
+         patch.object(bg_drive_sync, "list_drive_bg_files", return_value=fake_drive_files), \
          patch.object(bg_drive_sync, "_download_drive_bg_file", side_effect=fake_dl):
         out = bg_drive_sync.fetch_background_from_drive("kinetic_sand", cache_dir=tmp_path)
 
     assert out is not None
     assert Path(out).name == "kinetic_sand_satisfying_loop.mp4"
+    assert Path(out).exists()
+
+
+def test_bg_drive_sync_randomizes_within_tag_across_manifest(tmp_path):
+    import bg_drive_sync
+
+    fake_manifest = {
+        "items": [
+            {"drive_id": "id_mc_1", "drive_file_id": "id_mc_1", "filename": "bg_gameplay_minecraft_parkour_01.mp4", "category": "gameplay_minecraft", "tags": ["minecraft", "gameplay"]},
+            {"drive_id": "id_mc_2", "drive_file_id": "id_mc_2", "filename": "bg_gameplay_minecraft_parkour_02.mp4", "category": "gameplay_minecraft", "tags": ["minecraft", "gameplay"]},
+        ]
+    }
+    # Pre-populate clip 01 in cache; sync should still pick clip 02 when random.choice selects it
+    (tmp_path / "bg_gameplay_minecraft_parkour_01.mp4").write_bytes(b"\x01" * 20000)
+
+    def fake_dl(fid, dest):
+        dest.write_bytes(b"\x02" * 20000)
+        return True
+
+    with patch.object(bg_drive_sync, "load_bg_manifest", return_value=fake_manifest), \
+         patch.object(bg_drive_sync.random, "choice", side_effect=lambda seq: seq[-1]), \
+         patch.object(bg_drive_sync, "_download_drive_bg_file", side_effect=fake_dl):
+        out = bg_drive_sync.fetch_background_from_drive("gameplay_minecraft", cache_dir=tmp_path)
+
+    assert out is not None
+    assert Path(out).name == "bg_gameplay_minecraft_parkour_02.mp4"
     assert Path(out).exists()
 
 

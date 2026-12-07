@@ -10,6 +10,8 @@ from .job_store import (
 )
 from .service import (
     cancel_job,
+    detect_job_ocr,
+    extract_preview_frame_if_missing,
     get_max_workers,
     run_prepare_stage,
     run_render_stage,
@@ -22,6 +24,8 @@ __all__ = [
     "cancel_job",
     "create_job",
     "delete_job",
+    "detect_job_ocr",
+    "extract_preview_frame_if_missing",
     "get_job",
     "get_max_workers",
     "list_jobs",

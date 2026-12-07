@@ -1146,15 +1146,19 @@ def extract_and_translate_segments(
     except Exception:
         has_audio = False
 
+    import reup_tts_localizer
+    genz_guide = reup_tts_localizer.build_genz_reup_prompt_guidelines(translation_mode)
+
     mode_desc = {
-        "literal": "Dịch sát nghĩa, giữ đúng thông tin gốc nhưng câu từ tiếng Việt tự nhiên.",
+        "genz_viet": "Bản địa hóa theo phong cách Gen Z Việt Nam: thoát ý tự nhiên như người Việt nói chuyện, hài hước mặn mòi, lách từ nhạy cảm thông minh (VD: 'đinh công mệnh nó', 'giao phối với mẹ bạn').",
+        "literal": "Dịch sát nghĩa, giữ đúng thông tin gốc nhưng câu từ tiếng Việt vẫn trôi chảy tự nhiên.",
         "natural": "Dịch tự nhiên, trôi chảy như người Việt bản xứ kể chuyện.",
         "viral": "Bản địa hóa theo phong cách viral TikTok/Reels/Threads Việt Nam: câu mở đầu (0-3s) cực kỳ tò mò bắt tai, câu từ ngắn gọn sắc bén dễ đọc thành tiếng.",
         "review_phim": "Kể chuyện / review cuốn hút, mạch lạc, giữ đúng mạch thoại gốc.",
         "funny": "Hài hước, duyên dáng kiểu Gen Z Việt Nam nhưng không bỏ sót nội dung gốc.",
         "dramatic": "Kịch tính, nhấn nhá cao trào tự nhiên nhưng bám sát toàn bộ thoại gốc.",
         "serious": "Nghiêm túc, rõ ràng, chuẩn xác từng câu thoại.",
-    }.get(translation_mode, "Dịch tự nhiên, ngắn gọn, cuốn hút.")
+    }.get(translation_mode, "Bản địa hóa tự nhiên theo phong cách Gen Z Việt Nam, ngắn gọn, cuốn hút.")
 
     extra_note = f"\nYêu cầu thêm từ người dùng: {custom_prompt.strip()}" if custom_prompt and custom_prompt.strip() else ""
     models = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
@@ -1216,7 +1220,7 @@ def extract_and_translate_segments(
         for item in raw_segs or []:
             if not isinstance(item, dict):
                 continue
-            vi_txt = str(item.get("vi_text") or "").strip()
+            vi_txt = reup_tts_localizer.localize_text_for_reup_tts(str(item.get("vi_text") or "").strip())
             if not vi_txt:
                 continue
             try:
@@ -1308,10 +1312,11 @@ def extract_and_translate_segments(
             ch_prompt = (
                 f"Bạn là biên tập viên Reup Video chuyên nghiệp. Đây là PHẦN {c_idx + 1}/{num_chunks} của video, độ dài ĐÚNG {ch_dur_s:.1f} giây (0ms đến {ch_dur_ms}ms).\n"
                 f"Chế độ dịch/viết lại: {mode_desc}{extra_note}{ctx_hint}\n\n"
+                f"{genz_guide}\n\n"
                 "NHIỆM VỤ BẮT BUỘC:\n"
                 "1. Nghe KỸ TỪNG GIÂY đoạn audio đính kèm và bóc tách + dịch ĐẦY ĐỦ 100% MỌI LỜI THOẠI sang tiếng Việt. TUYỆT ĐỐI KHÔNG ĐƯỢC tóm tắt hay bỏ sót bất kỳ câu thoại nào.\n"
                 f"2. Mọi start_ms và end_ms PHẢI là thời gian CỤC BỘ trong đoạn {ch_dur_s:.1f} giây này (0 <= start_ms < end_ms <= {ch_dur_ms}). Không được vượt quá {ch_dur_ms}.\n"
-                "3. Với mỗi câu thoại, điền 'original_text' (nguyên văn tiếng gốc) và 'vi_text' (tiếng Việt ngắn gọn, tự nhiên, 8-22 từ để đọc kịp tốc độ).\n"
+                "3. Với mỗi câu thoại, điền 'original_text' (nguyên văn tiếng gốc) và 'vi_text' (lời thoại Gen Z tiếng Việt ngắn gọn, thuận miệng đọc TTS, 8-22 từ).\n"
                 f"{meta_instr}"
                 "Trả về JSON chuẩn:\n"
                 '{"video_title": "...", "video_caption": "...", "hashtags": "...", "segments": [{"id": 1, "start_ms": 0, "end_ms": 2800, "original_text": "...", "vi_text": "..."}]}'
@@ -1357,10 +1362,11 @@ def extract_and_translate_segments(
     prompt = (
         f"Bạn là biên tập viên Reup Video chuyên nghiệp. Tổng thời lượng video: {dur_hint} (0ms đến {max_total_ms}ms).\n"
         f"Chế độ dịch/viết lại: {mode_desc}{extra_note}\n\n"
+        f"{genz_guide}\n\n"
         "NHIỆM VỤ BẮT BUỘC:\n"
-        "1. Nghe toàn bộ lời thoại (hoặc quan sát các khung hình nếu không có thoại) trong file đính kèm và dịch ĐẦY ĐỦ 100% MỌI CÂU THOẠI. TUYỆT ĐỐI KHÔNG bỏ sót hoặc chỉ tóm tắt vài đoạn.\n"
-        f"2. Mọi start_ms và end_ms PHẢI nằm trong khoảng [0, {max_total_ms}] khớp đúng nhịp video, mỗi đoạn dài vừa phải (8-22 từ tiếng Việt để đọc kịp tốc độ).\n"
-        "3. Với mỗi đoạn, điền 'original_text' (ngôn ngữ gốc hoặc mô tả cảnh ngắn) và 'vi_text' (lời thoại tiếng Việt sẽ dùng để lồng tiếng AI và hiện phụ đề).\n"
+        "1. Nghe toàn bộ lời thoại (hoặc quan sát các khung hình nếu không có thoại) trong file đính kèm và viết lại ĐẦY ĐỦ 100% MỌI CÂU THOẠI. TUYỆT ĐỐI KHÔNG bỏ sót hoặc chỉ tóm tắt vài đoạn.\n"
+        f"2. Mọi start_ms và end_ms PHẢI nằm trong khoảng [0, {max_total_ms}] khớp đúng nhịp video, mỗi đoạn dài vừa phải (8-22 từ tiếng Việt để đọc kịp tốc độ tự nhiên).\n"
+        "3. Với mỗi đoạn, điền 'original_text' (ngôn ngữ gốc hoặc mô tả cảnh ngắn) và 'vi_text' (lời thoại tiếng Việt Gen Z dùng để lồng tiếng AI và hiện phụ đề).\n"
         "4. Tạo thêm 'video_title' (tiêu đề ngắn in hoa dưới 10 từ), 'video_caption' (caption đăng TikTok/Reels), 'hashtags' (5-7 hashtag).\n"
         "Trả về JSON chuẩn theo cấu trúc:\n"
         '{"video_title": "...", "video_caption": "...", "hashtags": "...", "segments": [{"id": 1, "start_ms": 0, "end_ms": 3200, "original_text": "...", "vi_text": "..."}]}'
@@ -1430,17 +1436,45 @@ def _fit_audio_to_duration(ffmpeg_exe: str, wav_path: str, ratio: float) -> bool
     return False
 
 
+def _trim_tts_silence(ffmpeg_exe: str, wav_path: str) -> bool:
+    """Trim leading and trailing silence from synthesized TTS WAV so timing aligns crisply."""
+    if not os.path.exists(wav_path):
+        return False
+    tmp_trim = f"{wav_path}.trim.wav"
+    cmd = [
+        ffmpeg_exe, "-y", "-nostdin", "-i", wav_path,
+        "-af", "silenceremove=start_periods=1:start_threshold=-42dB:stop_periods=-1:stop_threshold=-42dB:stop_duration=0.08",
+        tmp_trim,
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    if res.returncode == 0 and os.path.exists(tmp_trim) and os.path.getsize(tmp_trim) > 4000:
+        try:
+            trimmed = AudioSegment.from_wav(tmp_trim)
+            if len(trimmed) >= 200:
+                os.replace(tmp_trim, wav_path)
+                return True
+        except Exception:
+            pass
+    if os.path.exists(tmp_trim):
+        try:
+            os.remove(tmp_trim)
+        except OSError:
+            pass
+    return False
+
+
 def synthesize_reup_tts(
     segments: List[Dict],
     work_dir: str,
     voice: str = "capcut:BV075_streaming",
     rate: str = "+15%",
     auto_fit_speed: bool = True,
-    max_fit_speed: float = 1.6,
+    max_fit_speed: float = 1.35,
     on_segment_done: Optional[Callable[[int, int, int, str, float], None]] = None,
 ) -> List[Dict]:
-    """Tổng hợp giọng đọc (CapCut/VieNeu/Edge-TTS/OmniVoice) cho từng phân đoạn Reup và khớp thời lượng."""
+    """Tổng hợp giọng đọc (CapCut/VieNeu/Edge-TTS/OmniVoice) chuẩn Gen Z VN cho từng phân đoạn Reup."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
+    import reup_tts_localizer
 
     tts_mod = __import__("03_tts")
     tts_dir = os.path.join(work_dir, "tts_segments")
@@ -1449,7 +1483,8 @@ def synthesize_reup_tts(
 
     valid_items: List[Tuple[int, Dict, str, str, str]] = []
     for idx, seg in enumerate(segments, 1):
-        text = (seg.get("vi_text") or "").strip()
+        raw_text = (seg.get("vi_text") or "").strip()
+        text = reup_tts_localizer.localize_text_for_reup_tts(raw_text)
         if not text:
             continue
         mp3_out = os.path.join(tts_dir, f"seg_{idx:03d}.mp3")
@@ -1530,16 +1565,31 @@ def synthesize_reup_tts(
         orig_start = int(seg.get("start_ms") or 0)
         start_ms = max(cursor_ms, orig_start)
         seg_audio = _load_audio_via_ffmpeg(mp3_out, wav_out)
+        if _trim_tts_silence(ffmpeg_exe, wav_out):
+            try:
+                seg_audio = AudioSegment.from_wav(wav_out)
+            except Exception:
+                pass
         dur_ms = len(seg_audio)
 
         if auto_fit_speed and pos + 1 < len(valid_items):
             next_orig_start = int(valid_items[pos + 1][1].get("start_ms") or 0)
             avail_ms = max(600, next_orig_start - orig_start - 120)
             if dur_ms > avail_ms * 1.05:
-                fit_ratio = min(float(max_fit_speed or 1.6), dur_ms / avail_ms)
+                fit_ratio = min(float(max_fit_speed or 1.35), dur_ms / avail_ms)
                 if _fit_audio_to_duration(ffmpeg_exe, wav_out, fit_ratio):
                     seg_audio = AudioSegment.from_wav(wav_out)
                     dur_ms = len(seg_audio)
+
+        # Gentle loudness equalization toward -16 dBFS so adjacent sentences stay balanced
+        try:
+            if dur_ms > 250 and getattr(seg_audio, "dBFS", -99.0) > -55.0:
+                gain = max(-6.0, min(6.0, -16.0 - float(seg_audio.dBFS)))
+                if abs(gain) >= 1.0:
+                    seg_audio = seg_audio + gain
+                    seg_audio.export(wav_out, format="wav")
+        except Exception:
+            pass
 
         end_ms = start_ms + dur_ms
         cursor_ms = end_ms + 150
@@ -1633,22 +1683,28 @@ def mix_reup_audio(
     else:
         orig = AudioSegment.silent(duration=total_ms)
 
-    # Tìm BGM từ assets/bgm (hoặc assets/music nếu có)
+    # Tìm BGM từ Drive Music Library (bgm_drive_sync) hoặc assets/bgm
     bgm = None
     if bgm_choice != "none" and bgm_volume > 0:
         bgm_file = ""
-        for folder in (os.path.join(BASE_DIR, "assets", "bgm"), os.path.join(BASE_DIR, "assets", "music")):
-            if not os.path.isdir(folder):
-                continue
-            if bgm_choice and bgm_choice not in ("random", "auto"):
-                cand = os.path.join(folder, bgm_choice)
-                if os.path.isfile(cand):
-                    bgm_file = cand
+        try:
+            import bgm_drive_sync
+            bgm_file = bgm_drive_sync.resolve_bgm_file(bgm_choice or "random") or ""
+        except Exception:
+            bgm_file = ""
+        if not bgm_file:
+            for folder in (os.path.join(BASE_DIR, "assets", "bgm"), os.path.join(BASE_DIR, "assets", "music")):
+                if not os.path.isdir(folder):
+                    continue
+                if bgm_choice and bgm_choice not in ("random", "auto") and not str(bgm_choice).startswith("tag:"):
+                    cand = os.path.join(folder, bgm_choice)
+                    if os.path.isfile(cand):
+                        bgm_file = cand
+                        break
+                files = [os.path.join(folder, fn) for fn in sorted(os.listdir(folder)) if fn.lower().endswith((".mp3", ".wav", ".m4a"))]
+                if files:
+                    bgm_file = random.choice(files)
                     break
-            files = [os.path.join(folder, fn) for fn in sorted(os.listdir(folder)) if fn.lower().endswith((".mp3", ".wav", ".m4a"))]
-            if files:
-                bgm_file = random.choice(files)
-                break
         if bgm_file:
             try:
                 bgm_raw = _load_audio_via_ffmpeg(bgm_file, os.path.join(os.path.dirname(output_wav), "bgm_pcm.wav"))
@@ -1846,21 +1902,33 @@ def _compute_subtitle_mask_rect(
     crop_ratio: float,
     mask_y_percent: float,
     mask_height_percent: float,
+    mask_x_percent: float = 0.03,
+    mask_width_percent: float = 0.94,
+    mirror_video: bool = False,
 ) -> Tuple[int, int, int, int]:
-    """Map source-relative subtitle band (y%, h%) onto the rendered foreground rectangle in (out_w, out_h)."""
+    """Map source-relative text/subtitle box (x%, y%, w%, h%) onto rendered foreground rectangle in (out_w, out_h)."""
     sw = max(1, int(src_w or out_w))
     sh = max(1, int(src_h or out_h))
 
-    y_top_src = max(0.0, min(0.95, float(mask_y_percent or 0.76)))
-    h_src = max(0.05, min(0.45, float(mask_height_percent or 0.18)))
+    x_left_src = max(0.0, min(0.95, float(mask_x_percent if mask_x_percent is not None else 0.03)))
+    w_src = max(0.05, min(1.0 - x_left_src, float(mask_width_percent if mask_width_percent is not None else 0.94)))
+    y_top_src = max(0.0, min(0.95, float(mask_y_percent if mask_y_percent is not None else 0.76)))
+    h_src = max(0.05, min(0.45, float(mask_height_percent if mask_height_percent is not None else 0.18)))
     y_bot_src = min(1.0, y_top_src + h_src)
 
     if crop_ratio < 0.999:
         margin = (1.0 - crop_ratio) / 2.0
         y_top_crop = max(0.0, min(1.0, (y_top_src - margin) / crop_ratio))
         y_bot_crop = max(y_top_crop + 0.04, min(1.0, (y_bot_src - margin) / crop_ratio))
+        x_left_crop = max(0.0, min(0.96, (x_left_src - margin) / crop_ratio))
+        x_right_crop = max(x_left_crop + 0.04, min(1.0, (x_left_src + w_src - margin) / crop_ratio))
+        w_crop = max(0.05, x_right_crop - x_left_crop)
     else:
         y_top_crop, y_bot_crop = y_top_src, y_bot_src
+        x_left_crop, w_crop = x_left_src, w_src
+
+    if mirror_video:
+        x_left_crop = max(0.0, min(0.96, 1.0 - x_left_crop - w_crop))
 
     if frame_mode in ("fill_crop", "crop_fill", "ratio_4x5"):
         scale = max(out_w / float(sw), out_h / float(sh))
@@ -1881,8 +1949,10 @@ def _compute_subtitle_mask_rect(
     y2 = max(y1 + 32, min(out_h, int(round(raw_y2))))
     band_h = max(32, min(int(out_h * 0.45), y2 - y1))
     band_y = max(0, min(out_h - band_h, y1))
-    band_x = max(0, int(round(fg_x0 + fg_w * 0.03)))
-    band_w = max(64, min(out_w - band_x, int(round(fg_w * 0.94))))
+    raw_x1 = fg_x0 + fg_w * x_left_crop
+    raw_w = fg_w * w_crop
+    band_x = max(0, min(out_w - 64, int(round(raw_x1))))
+    band_w = max(64, min(out_w - band_x, int(round(raw_w))))
     return band_x, band_y, band_w, band_h
 
 
@@ -1901,6 +1971,7 @@ def render_reup_video(
     mask_y_percent: float = 0.76,
     mask_height_percent: float = 0.18,
     mask_bg_opacity: float = 0.75,
+    mask_boxes: Optional[List[Dict]] = None,
     zoom_percent: int = 102,
     meme_inserts: Optional[List[Dict]] = None,
     logo_path: str = "",
@@ -1952,27 +2023,48 @@ def render_reup_video(
         filters.append(f"{cur}{','.join(anti_ops)}[anti_v]")
         cur = "[anti_v]"
 
-    # 3. Che phụ đề cũ theo mode (blur_band | solid_box | none) — ánh xạ chính xác lên khung video foreground
+    # 3. Che chữ / phụ đề cũ (hỗ trợ đa vùng AI OCR mask_boxes[] hoặc 1 vùng thủ công)
     cover_mode = (subtitle_cover_mode or "blur_band").lower()
     if mask_old_sub and cover_mode != "none":
-        band_x, band_y, band_w, band_h = _compute_subtitle_mask_rect(
-            src_w, src_h, out_w, out_h, frame_mode, crop_ratio, mask_y_percent, mask_height_percent
-        )
-        if cover_mode == "solid_box":
-            op = max(0.1, min(float(mask_bg_opacity or 0.75), 1.0))
-            filters.append(f"{cur}drawbox=x={band_x}:y={band_y}:w={band_w}:h={band_h}:color=black@{op:.2f}:t=fill[masked_v]")
-            cur = "[masked_v]"
-        else:
-            low_w = max(48, band_w // 12)
-            low_h = max(24, band_h // 4)
-            blur_r = max(1, min(3, min(low_w, low_h) // 4))
-            filters.append(f"{cur}split=2[main_s][sub_s]")
-            filters.append(
-                f"[sub_s]crop={band_w}:{band_h}:{band_x}:{band_y},"
-                f"scale={low_w}:{low_h},boxblur={blur_r}:2,scale={band_w}:{band_h}:flags=bilinear,eq=brightness=-0.22[blur_band]"
+        raw_boxes = [
+            b for b in (mask_boxes or [])
+            if isinstance(b, dict) and b.get("y_percent") is not None and b.get("height_percent") is not None
+        ]
+        if not raw_boxes:
+            raw_boxes = [{
+                "x_percent": 0.03,
+                "y_percent": mask_y_percent,
+                "width_percent": 0.94,
+                "height_percent": mask_height_percent,
+            }]
+        for idx_b, box in enumerate(raw_boxes):
+            band_x, band_y, band_w, band_h = _compute_subtitle_mask_rect(
+                src_w, src_h, out_w, out_h, frame_mode, crop_ratio,
+                float(box.get("y_percent") or mask_y_percent),
+                float(box.get("height_percent") or mask_height_percent),
+                mask_x_percent=float(box.get("x_percent") if box.get("x_percent") is not None else 0.03),
+                mask_width_percent=float(box.get("width_percent") if box.get("width_percent") is not None else 0.94),
+                mirror_video=mirror_video,
             )
-            filters.append(f"[main_s][blur_band]overlay={band_x}:{band_y}[masked_v]")
-            cur = "[masked_v]"
+            out_lbl = f"[masked_v_{idx_b}]"
+            if cover_mode == "solid_box":
+                op = max(0.1, min(float(mask_bg_opacity or 0.75), 1.0))
+                filters.append(f"{cur}drawbox=x={band_x}:y={band_y}:w={band_w}:h={band_h}:color=black@{op:.2f}:t=fill{out_lbl}")
+                cur = out_lbl
+            else:
+                low_w = max(48, band_w // 12)
+                low_h = max(24, band_h // 4)
+                blur_r = max(1, min(3, min(low_w, low_h) // 4))
+                m_lbl = f"[main_s_{idx_b}]"
+                s_lbl = f"[sub_s_{idx_b}]"
+                b_lbl = f"[blur_band_{idx_b}]"
+                filters.append(f"{cur}split=2{m_lbl}{s_lbl}")
+                filters.append(
+                    f"{s_lbl}crop={band_w}:{band_h}:{band_x}:{band_y},"
+                    f"scale={low_w}:{low_h},boxblur={blur_r}:2,scale={band_w}:{band_h}:flags=bilinear,eq=brightness=-0.22{b_lbl}"
+                )
+                filters.append(f"{m_lbl}{b_lbl}overlay={band_x}:{band_y}{out_lbl}")
+                cur = out_lbl
 
     # 4. Chuẩn bị input phụ (meme overlays + logo)
     extra_inputs: List[str] = []
@@ -2252,6 +2344,14 @@ def run_reup_pipeline(
     vinfo = probe_video_info(source_video)
     dur_sec = vinfo.get("duration") or 0.0
 
+    # Extract preview_frame.jpg early so Reup Editor always has source preview frame
+    preview_frame_path = os.path.join(work_dir, "preview_frame.jpg")
+    try:
+        from reup_studio.service import _extract_preview_frame
+        preview_frame_path = _extract_preview_frame(get_ffmpeg_exe(), source_video, preview_frame_path, float(dur_sec or 0.0))
+    except Exception:
+        preview_frame_path = ""
+
     if stage_cb:
         stage_cb("processing", source_video)
 
@@ -2320,20 +2420,32 @@ def run_reup_pipeline(
     )
     default_tracker.finish_step("audio")
 
-    default_tracker.start_step("composite", "FFmpeg đang dựng khung hình, che sub cũ, meme & burn phụ đề...", percent=80)
-    if mask_old_sub and cfg.get("auto_detect_sub_box", True) and str(cfg.get("subtitle_cover_mode", "blur_band")) != "none":
+    default_tracker.start_step("composite", "FFmpeg đang dựng khung hình, AI OCR che chữ cũ, meme & burn phụ đề...", percent=80)
+    mask_mode = str(cfg.get("mask_mode") or ("auto_ocr" if cfg.get("auto_detect_sub_box", True) else "manual")).lower()
+    detected_band: Dict = {}
+    detected_boxes: List[Dict] = []
+    if mask_old_sub and mask_mode != "manual" and cfg.get("auto_detect_sub_box", True) and str(cfg.get("subtitle_cover_mode", "blur_band")) != "none":
         try:
             from reup_studio.subtitle_detector import detect_subtitle_band
-            det = detect_subtitle_band(source_video, work_dir, duration_sec=dur_sec, ffmpeg_exe=get_ffmpeg_exe())
-            if det.get("detected") and det.get("mask_y_percent") is not None:
-                cfg["mask_y_percent"] = float(det["mask_y_percent"])
-                cfg["mask_height_percent"] = float(det["mask_height_percent"])
+            det = detect_subtitle_band(
+                source_video,
+                work_dir,
+                duration_sec=dur_sec,
+                ocr_engine=str(cfg.get("ocr_engine") or "auto"),
+                ffmpeg_exe=get_ffmpeg_exe(),
+            )
+            detected_band = det
+            if det.get("detected"):
+                detected_boxes = list(det.get("mask_boxes") or [])
+                if det.get("mask_y_percent") is not None:
+                    cfg["mask_y_percent"] = float(det["mask_y_percent"])
+                    cfg["mask_height_percent"] = float(det["mask_height_percent"])
                 default_tracker.log(
-                    f"🎯 AI phát hiện vùng Sub cũ: Y={int(cfg['mask_y_percent']*100)}% "
+                    f"🎯 AI OCR phát hiện {max(1, len(detected_boxes))} vùng chữ cũ: Y={int(cfg['mask_y_percent']*100)}% "
                     f"(cao {int(cfg['mask_height_percent']*100)}%, nguồn: {det.get('source')})"
                 )
         except Exception as det_exc:
-            default_tracker.log(f"⚠️ AI nhận diện sub cũ bỏ qua ({det_exc}), dùng tọa độ cài đặt.")
+            default_tracker.log(f"⚠️ AI OCR nhận diện chữ bỏ qua ({det_exc}), dùng tọa độ mặc định.")
     if not output_filename:
         p_slug = str(profile_slug or "default").strip() or "default"
         output_filename = f"reup/{p_slug}/{job_slug}/video.mp4"
@@ -2353,6 +2465,7 @@ def run_reup_pipeline(
         mask_y_percent=float(cfg.get("mask_y_percent", 0.72)),
         mask_height_percent=float(cfg.get("mask_height_percent", 0.14)),
         mask_bg_opacity=float(cfg.get("mask_bg_opacity", 0.75)),
+        mask_boxes=detected_boxes if mask_mode != "manual" else None,
         zoom_percent=int(cfg.get("zoom_percent", 102)),
         meme_inserts=meme_inserts,
         logo_path=str(cfg.get("logo_path") or ""),
@@ -2360,10 +2473,28 @@ def run_reup_pipeline(
     )
     default_tracker.finish_step("composite")
 
-    default_tracker.start_step("export", "Đang đóng gói video Reup & caption SEO...", percent=96)
+    default_tracker.start_step("export", "Đang đóng gói video Reup, thumbnail & caption SEO...", percent=96)
+    thumb_path = os.path.join(os.path.dirname(out_mp4), "thumbnail.jpg")
+    try:
+        from reup_studio.service import _extract_preview_frame
+        _extract_preview_frame(get_ffmpeg_exe(), out_mp4, thumb_path, float(dur_sec or 0.0))
+    except Exception:
+        thumb_path = ""
+
     caption_full = f"{script_data.get('video_caption', '')}\n\n{script_data.get('hashtags', '')}".strip()
     total_dur = max(dur_sec, (enriched_segs[-1]["end_ms"] / 1000.0) if enriched_segs else 0.0)
     default_tracker.finish_step("export")
+
+    clean_segs = [
+        {
+            "id": s.get("id", idx + 1),
+            "start_ms": int(s.get("start_ms") or 0),
+            "end_ms": int(s.get("end_ms") or 0),
+            "original_text": str(s.get("original_text") or ""),
+            "vi_text": str(s.get("vi_text") or ""),
+        }
+        for idx, s in enumerate(enriched_segs)
+    ]
 
     return {
         "video_filename": output_filename,
@@ -2372,6 +2503,11 @@ def run_reup_pipeline(
         "caption": caption_full,
         "duration_sec": total_dur,
         "segments_count": len(enriched_segs),
+        "segments": clean_segs,
+        "preview_frame": preview_frame_path,
+        "thumbnail_path": thumb_path if (thumb_path and os.path.exists(thumb_path)) else "",
+        "detected_subtitle_band": detected_band,
+        "mask_boxes": detected_boxes,
         "source_video": source_video,
         "work_dir": work_dir,
     }
