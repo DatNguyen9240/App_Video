@@ -148,6 +148,13 @@ def resolve_meme_entry(
             or (item.get("original_drive_name") or "").lower() == low
         ):
             return item
+    # Fallback for legacy GIF filenames (e.g. "bruh.gif" -> "bruh_moment.mp4")
+    if stem_low:
+        for item in catalog:
+            iid = item["id"].lower()
+            kws = [str(k).lower() for k in (item.get("keywords_vi") or [])]
+            if iid.startswith(f"{stem_low}_") or f"_{stem_low}" in iid or stem_low in kws:
+                return item
     return None
 
 

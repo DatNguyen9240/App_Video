@@ -33,7 +33,12 @@ def build_vercel_web_bundle() -> Path:
     asset_copies = [
         (ROOT_DIR / "static" / "css" / "dashboard_theme.css", WEB_DIR / "dashboard_theme.css"),
         (ROOT_DIR / "static" / "js" / "autopub_mixin.js", WEB_DIR / "autopub_mixin.js"),
+        (ROOT_DIR / "static" / "js" / "studio_motion.js", WEB_DIR / "studio_motion.js"),
     ]
+    for opt_name in ("gsap.min.js", "ScrollTrigger.min.js"):
+        opt_src = ROOT_DIR / "static" / "js" / opt_name
+        if opt_src.exists():
+            asset_copies.append((opt_src, WEB_DIR / opt_name))
     for src, dst in asset_copies:
         if not src.exists():
             raise FileNotFoundError(f"Missing required frontend asset: {src}")
@@ -44,6 +49,9 @@ def build_vercel_web_bundle() -> Path:
 
     # Rewrite Flask /static/... paths to Vercel root paths & CDN Vue 3 (no 404 on static Vercel)
     html = html.replace('href="/static/css/dashboard_theme.css"', 'href="/dashboard_theme.css"')
+    html = html.replace('src="/static/js/studio_motion.js"', 'src="/studio_motion.js"')
+    html = html.replace('src="/static/js/gsap.min.js"', 'src="/gsap.min.js"')
+    html = html.replace('src="/static/js/ScrollTrigger.min.js"', 'src="/ScrollTrigger.min.js"')
     html = html.replace(
         '<script src="/static/js/vue.global.js"></script>\n'
         '  <script>\n'

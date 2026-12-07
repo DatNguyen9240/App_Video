@@ -121,6 +121,8 @@ def create_job(
     browser_cookies: str = "",
     custom_cookies: str = "",
     settings_snapshot: Optional[Dict[str, Any]] = None,
+    title: str = "",
+    creator_video_key: str = "",
     work_root: Optional[str | Path] = None,
 ) -> Dict[str, Any]:
     """Create and persist a new Reup Studio job."""
@@ -134,7 +136,8 @@ def create_job(
         "job_id": job_id,
         "source_url": str(source_url or "").strip(),
         "platform": _detect_platform(source_url),
-        "title": "",
+        "title": str(title or "").strip(),
+        "creator_video_key": str(creator_video_key or "").strip(),
         "status": "queued",  # queued | preparing | ready_for_edit | rendering | done | failed
         "step": "queued",
         "progress": 0,

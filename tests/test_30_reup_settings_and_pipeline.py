@@ -65,7 +65,7 @@ def test_resolve_reup_memes_auto_and_manual():
         22.0,
     )
     assert len(manual_memes) == 1
-    assert manual_memes[0]["id"] == "bruh"
+    assert "bruh" in manual_memes[0]["id"]
     assert manual_memes[0]["position"] == "top_right"
 
 

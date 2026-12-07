@@ -9,6 +9,53 @@ from typing import Any, Dict, Optional
 
 from . import job_store
 
+_REUP_EXEC_SEM = threading.Semaphore(2)
+
+
+def _on_reup_render_complete(job: Dict[str, Any], out_name: str, out_mp4: str, work_root: Optional[str]) -> None:
+    """Sync finished Reup Studio MP4 with lifecycle registry & optional auto Drive push."""
+    job_id = str(job.get("job_id") or "")
+    plat = str(job.get("platform") or "douyin").lower()
+    vtype = f"reup_{plat}" if plat not in ("web", "") else "reup_douyin"
+    try:
+        import video_lifecycle_store
+
+        sync_db = work_root is None and not os.environ.get("PYTEST_CURRENT_TEST")
+        video_lifecycle_store.upsert_lifecycle_record(
+            {
+                "file_name": out_name,
+                "status": "rendered",
+                "video_type": vtype,
+                "source_post_id": str(job.get("creator_video_key") or ""),
+                "post_url": str(job.get("source_url") or ""),
+                "title": str(job.get("title") or job_id),
+            },
+            sync_db=sync_db,
+        )
+    except Exception:
+        pass
+
+    if work_root is None and not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            import reup_pipeline
+            from gdrive_uploader import maybe_auto_upload_rendered_video
+
+            api_base = os.environ.get("AUTOPUB_API_URL", "https://appvideo-production-6d1ac14a.up.railway.app/api").strip()
+            res = maybe_auto_upload_rendered_video(
+                final_dir=reup_pipeline.Path(reup_pipeline.FINAL_DIR).resolve(),
+                file_name=out_name,
+                api_base=api_base,
+                log_fn=lambda msg, level="INFO": job_store.append_log(job_id, msg, work_root=work_root),
+            )
+            if isinstance(res, dict) and res.get("driveFileId"):
+                job_store.update_job(
+                    job_id,
+                    {"drive_file_id": res.get("driveFileId"), "drive_url": res.get("driveUrl", "")},
+                    work_root=work_root,
+                )
+        except Exception:
+            pass
+
 
 def _extract_preview_frame(ffmpeg_exe: str, source_video: str, out_jpg: str, duration_sec: float) -> str:
     """Extract a representative preview frame (~25% mark) for visual mask/subtitle placement."""
@@ -333,6 +380,7 @@ def run_render_stage(
             },
             work_root=work_root,
         )
+        _on_reup_render_complete(updated or job, out_name, out_mp4, work_root)
         return updated or {}
     except Exception as exc:
         job_store.update_job(
@@ -352,12 +400,13 @@ def start_job_async(
 ) -> None:
     """Run Stage 1 (and Stage 2 if auto_render=True) in a background thread."""
     def _worker():
-        try:
-            run_prepare_stage(job_id, custom_cookies=custom_cookies, work_root=work_root)
-            if auto_render:
-                run_render_stage(job_id, work_root=work_root)
-        except Exception:
-            pass
+        with _REUP_EXEC_SEM:
+            try:
+                run_prepare_stage(job_id, custom_cookies=custom_cookies, work_root=work_root)
+                if auto_render:
+                    run_render_stage(job_id, work_root=work_root)
+            except Exception:
+                pass
 
     threading.Thread(target=_worker, name=f"ReupStudio_{job_id}", daemon=True).start()
 
@@ -370,9 +419,10 @@ def start_render_async(
 ) -> None:
     """Run Stage 2 (TTS -> Mix -> Render) in a background thread."""
     def _worker():
-        try:
-            run_render_stage(job_id, override_settings=override_settings, work_root=work_root)
-        except Exception:
-            pass
+        with _REUP_EXEC_SEM:
+            try:
+                run_render_stage(job_id, override_settings=override_settings, work_root=work_root)
+            except Exception:
+                pass
 
     threading.Thread(target=_worker, name=f"ReupRender_{job_id}", daemon=True).start()

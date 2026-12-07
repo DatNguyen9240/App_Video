@@ -141,6 +141,10 @@ def test_per_platform_cookie_isolation_and_error_classification(tmp_path, monkey
         p.stdout = _Out()
         return p
 
+    monkeypatch.setattr(
+        "creator_reup.playwright_media_downloader.download_douyin_with_playwright",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("skip_pw_for_ytdlp_unit_test")),
+    )
     monkeypatch.setattr(subprocess, "Popen", _fake_popen)
     with pytest.raises(RuntimeError, match="blocked_authorized_source"):
         reup_pipeline.download_video_from_url("https://www.douyin.com/video/7689", str(tmp_path / "dl"), browser_cookies="manual")

@@ -208,7 +208,9 @@ class TestReupPipeline(unittest.TestCase):
             # 3) Flask GET/POST/DELETE /api/reup/cookies + /api/reup/crawl custom_cookies passthrough + UI HTML hooks
             client = app_ui.app.test_client()
             with patch.object(app_ui, "load_mod", return_value=reup_mod):
-                with patch.object(reup_mod, "REUP_MANUAL_COOKIES_PATH", cookie_file):
+                with patch.object(reup_mod, "REUP_MANUAL_COOKIES_PATH", cookie_file), \
+                     patch.object(reup_mod, "BASE_DIR", tmp), \
+                     patch.object(reup_mod, "_hydrate_cookies_from_supabase", lambda *a, **k: None):
                     if os.path.exists(cookie_file):
                         os.remove(cookie_file)
 

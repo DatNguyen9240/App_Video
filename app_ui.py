@@ -592,14 +592,19 @@ HTML_TEMPLATE = """
     }
   </script>
   <script src="/static/js/autopub_mixin.js"></script>
+  <script src="/static/js/gsap.min.js"></script>
+  <script src="/static/js/ScrollTrigger.min.js"></script>
+  <script src="/static/js/studio_motion.js"></script>
   <script>
     tailwind.config = {
       darkMode: 'class',
       theme: {
         extend: {
           colors: {
-            brand: { 500: '#6366f1', 600: '#4f46e5', 700: '#4338ca' },
-            dark: { 900: '#090d16', 800: '#0f172a', 700: '#1e293b', 600: '#334155' }
+            sage: { 400: '#8FA98C', 500: '#789575', 600: '#5E7B5B', 700: '#486146' },
+            cream: { 100: '#F4F5EC', 200: '#E5E8CE', 300: '#D5DABF' },
+            brand: { 500: '#789575', 600: '#5E7B5B', 700: '#486146' },
+            dark: { 900: '#0D140F', 800: '#18231B', 700: '#202E24', 600: '#2F4034' }
           }
         }
       }
@@ -608,31 +613,30 @@ HTML_TEMPLATE = """
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
     [v-cloak] { display: none !important; }
-    body { font-family: 'Plus Jakarta Sans', sans-serif; background-color: #F4F7FA; margin: 0; }
+    body { font-family: 'Plus Jakarta Sans', sans-serif; background-color: #F4F5EC; margin: 0; }
     .font-mono { font-family: 'JetBrains Mono', monospace; }
     .glass-panel {
-      background: rgba(15, 23, 42, 0.72);
+      background: rgba(24, 35, 27, 0.88);
       backdrop-filter: blur(20px);
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      box-shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.5);
+      border: 1px solid rgba(229, 232, 206, 0.14);
+      box-shadow: 0 10px 30px -10px rgba(8, 14, 10, 0.5);
     }
     .glass-input {
-      background: rgba(30, 41, 59, 0.55);
-      border: 1px solid rgba(255, 255, 255, 0.1);
-      transition: all 0.2s ease;
+      background: rgba(32, 46, 36, 0.72);
+      border: 1px solid rgba(229, 232, 206, 0.16);
+      transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
     }
     .glass-input:focus {
-      border-color: #6366f1;
-      box-shadow: 0 0 16px rgba(99, 102, 241, 0.3);
-      background: rgba(30, 41, 59, 0.85);
+      border-color: #789575;
+      box-shadow: 0 0 0 3px rgba(120, 149, 117, 0.28);
+      background: rgba(32, 46, 36, 0.94);
     }
     .card-item-hover {
-      transition: all 0.2s ease;
+      transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
     }
     .card-item-hover:hover {
-      border-color: rgba(99, 102, 241, 0.4);
-      background: rgba(15, 23, 42, 0.9);
-      box-shadow: 0 8px 24px -6px rgba(0, 0, 0, 0.6);
+      border-color: #789575;
+      box-shadow: 0 8px 24px -6px rgba(120, 149, 117, 0.25);
     }
     ::-webkit-scrollbar { width: 7px; height: 7px; }
     ::-webkit-scrollbar-track { background: rgba(15, 23, 42, 0.6); border-radius: 8px; }
@@ -952,22 +956,33 @@ HTML_TEMPLATE = """
         <!-- Cột trái: Danh sách Job Reup -->
         <div class="xl:col-span-4 datta-card p-4 space-y-3">
           <div class="flex items-center justify-between border-b border-slate-200/70 pb-2.5">
-            <h2 class="text-sm font-bold"><i class="fa-solid fa-list-check mr-1.5 text-sky-600"></i>Hàng đợi Job Reup</h2>
+            <h2 class="text-sm font-bold"><i class="fa-solid fa-list-check mr-1.5 text-emerald-500"></i>Hàng đợi Job Reup ({{ filteredReupJobs.length }})</h2>
             <div class="flex items-center gap-2">
-              <button type="button" @click="loadReupJobs()" class="px-2.5 py-1 rounded border text-xs cursor-pointer"><i class="fa-solid fa-rotate"></i></button>
+              <button type="button" @click="loadReupJobs()" class="px-2.5 py-1 rounded border text-xs cursor-pointer" title="Làm mới hàng đợi"><i class="fa-solid fa-rotate"></i></button>
               <button type="button" @click="currentTab = 'reup'" class="px-2.5 py-1 rounded text-xs datta-btn-teal cursor-pointer">+ Tạo Job</button>
             </div>
           </div>
-          <div v-if="reupJobs.length === 0" class="text-xs opacity-70 py-8 text-center">Chưa có Job nào.</div>
+          <div class="flex flex-wrap gap-1.5 text-[11px]">
+            <button v-for="flt in [{id:'all',lbl:'Tất cả'},{id:'running',lbl:'Đang chạy'},{id:'ready_for_edit',lbl:'Chờ biên tập'},{id:'done',lbl:'Hoàn thành'},{id:'failed',lbl:'Lỗi'}]"
+              :key="flt.id" type="button" @click="reupJobStatusFilter = flt.id"
+              :class="['px-2.5 py-1 rounded-full font-semibold cursor-pointer border transition', reupJobStatusFilter === flt.id ? 'datta-btn-teal border-transparent' : 'border-slate-500/30 opacity-80 hover:opacity-100']">
+              {{ flt.lbl }}
+            </button>
+          </div>
+          <div v-if="filteredReupJobs.length === 0" class="text-xs opacity-70 py-8 text-center">Chưa có Job nào khớp bộ lọc.</div>
           <div class="space-y-2 max-h-[680px] overflow-y-auto pr-1">
-            <div v-for="j in reupJobs" :key="j.job_id" @click="selectReupJob(j.job_id)"
-              :class="['p-3 rounded-lg border cursor-pointer transition', selectedReupJob && selectedReupJob.job_id === j.job_id ? 'border-sky-500 bg-sky-500/10' : 'border-slate-200/70 hover:border-sky-400/60']">
+            <div v-for="j in filteredReupJobs" :key="j.job_id" @click="selectReupJob(j.job_id)"
+              :class="['p-3 rounded-xl border cursor-pointer transition sage-card-interactive', selectedReupJob && selectedReupJob.job_id === j.job_id ? 'border-[#789575] bg-[#789575]/15' : 'border-slate-500/25 hover:border-[#789575]/60']">
               <div class="flex items-center justify-between gap-2">
-                <span class="text-[11px] font-bold px-2 py-0.5 rounded bg-slate-200/70">{{ j.platform }}</span>
-                <span class="text-[11px] font-semibold">{{ j.status }} ({{ j.progress || 0 }}%)</span>
+                <span class="text-[11px] font-bold px-2 py-0.5 rounded sage-badge">{{ j.platform }}</span>
+                <span :class="['text-[11px] font-semibold inline-flex items-center gap-1',
+                  j.status === 'done' ? 'text-emerald-400' : (j.status === 'failed' ? 'text-rose-400' : (j.status === 'ready_for_edit' ? 'text-amber-400' : 'text-sky-400'))]">
+                  <i v-if="['queued','preparing','rendering'].includes(j.status)" class="fa-solid fa-spinner fa-spin text-[10px]"></i>
+                  {{ j.status === 'done' ? 'Hoàn thành' : (j.status === 'ready_for_edit' ? 'Chờ biên tập' : (j.status === 'failed' ? 'Lỗi' : (j.status + ' (' + (j.progress || 0) + '%)'))) }}
+                </span>
               </div>
               <div class="text-xs font-bold mt-1.5 truncate">{{ j.title || j.source_url }}</div>
-              <div class="text-[11px] opacity-70 mt-0.5 truncate">{{ j.message }}</div>
+              <div class="text-[11px] opacity-75 mt-0.5 truncate">{{ j.message }}</div>
               <div class="datta-progress-track mt-2"><div class="datta-progress-teal" :style="{ width: (j.progress || 0) + '%' }"></div></div>
             </div>
           </div>
@@ -982,9 +997,11 @@ HTML_TEMPLATE = """
                 <h2 class="text-base font-bold">{{ selectedReupJob.title || selectedReupJob.job_id }}</h2>
                 <div class="text-xs opacity-70">{{ selectedReupJob.source_url }}</div>
               </div>
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <button v-if="selectedReupJob.status === 'failed'" type="button" @click="retryReupJob(selectedReupJob)" class="px-3 py-1.5 rounded-lg text-xs bg-amber-600 hover:bg-amber-500 text-white font-semibold cursor-pointer">🔄 Thử Lại</button>
                 <button type="button" @click="saveReupJobSegments()" class="px-3 py-1.5 rounded-lg text-xs datta-btn-purple cursor-pointer">💾 Lưu Kịch Bản</button>
-                <button type="button" @click="renderSelectedReupJob()" class="px-3.5 py-1.5 rounded-lg text-xs datta-btn-teal cursor-pointer">🎬 Lưu &amp; Render Từ TTS</button>
+                <button type="button" @click="renderSelectedReupJob()" :disabled="['queued','preparing','rendering'].includes(selectedReupJob.status)"
+                  class="px-3.5 py-1.5 rounded-lg text-xs datta-btn-teal cursor-pointer disabled:opacity-50">🎬 Lưu &amp; Render Từ TTS</button>
                 <button type="button" @click="deleteReupJob(selectedReupJob.job_id)" class="px-2.5 py-1.5 rounded-lg text-xs bg-rose-600 text-white cursor-pointer">🗑️</button>
               </div>
             </div>
@@ -1048,14 +1065,15 @@ HTML_TEMPLATE = """
                       <span>Câu #{{ seg.id || (sIdx + 1) }} • {{ (seg.start_ms / 1000).toFixed(1) }}s - {{ (seg.end_ms / 1000).toFixed(1) }}s</span>
                       <span class="truncate max-w-xs">{{ seg.original_text }}</span>
                     </div>
-                    <textarea v-model="seg.vi_text" rows="2" class="w-full glass-input rounded px-2.5 py-1.5 text-xs"></textarea>
+                    <textarea v-model="seg.vi_text" @input="reupSegmentsDirty = true" rows="2" class="w-full glass-input rounded px-2.5 py-1.5 text-xs"></textarea>
                   </div>
                 </div>
 
                 <div v-if="selectedReupJob.output_filename" class="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-2 text-xs">
                   <span class="font-bold text-emerald-700">✅ Video xuất: {{ selectedReupJob.output_filename }}</span>
-                  <div class="flex items-center gap-2">
+                  <div class="flex flex-wrap items-center gap-2">
                     <a :href="'/api/video/' + encodeURIComponent(selectedReupJob.output_filename)" target="_blank" class="px-3 py-1 rounded datta-btn-teal">Mở / Tải MP4</a>
+                    <a v-if="selectedReupJob.drive_url" :href="selectedReupJob.drive_url" target="_blank" rel="noreferrer" class="px-3 py-1 rounded border border-emerald-500/40 text-emerald-400 font-semibold hover:underline">☁️ Drive ↗</a>
                     <button type="button" @click="openAutopub('create', { rel_video: selectedReupJob.output_filename, title: selectedReupJob.title || selectedReupJob.output_filename, caption: selectedReupJob.caption || '' })" class="px-3 py-1 rounded datta-btn-purple cursor-pointer">🚀 Đăng AutoPub</button>
                   </div>
                 </div>
@@ -7000,26 +7018,32 @@ HTML_TEMPLATE = """
         <div v-if="!(creatorCrawler.videos || []).length" class="text-xs opacity-70 py-8 text-center">
           Chưa có video nào khớp bộ lọc. Dán link Profile Douyin/Bilibili ở ô phía trên rồi bấm <strong>Tìm Video Nguồn</strong>.
         </div>
-        <div v-else class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-          <div v-for="v in creatorCrawler.videos" :key="v.video_key" class="p-3 rounded-xl border border-slate-200/80 space-y-2 text-xs">
+        <div v-else class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+          <div v-for="v in creatorCrawler.videos" :key="v.video_key" class="p-3.5 rounded-xl border border-slate-500/25 space-y-2.5 text-xs sage-reveal-card sage-card-interactive">
             <div class="flex items-start gap-2.5">
-              <input type="checkbox" :value="v.video_key" v-model="creatorCrawler.selectedKeys" class="mt-1 accent-sky-600">
+              <input type="checkbox" :value="v.video_key" v-model="creatorCrawler.selectedKeys" class="mt-1 accent-[#789575]">
               <img v-if="v.thumbnail" :src="v.thumbnail" referrerpolicy="no-referrer" @error="$event.target.style.display='none'"
-                class="w-16 h-20 object-cover rounded-lg bg-slate-200 shrink-0">
+                class="w-16 h-20 object-cover rounded-lg bg-slate-800 shrink-0 border border-slate-500/20">
               <div class="min-w-0 flex-1 space-y-1">
                 <div class="font-bold line-clamp-2">{{ v.title || '(Thiếu tiêu đề)' }}</div>
                 <div class="text-[11px] opacity-80 truncate">👤 {{ v.creator_name || v.creator_id || 'Creator' }} • {{ v.platform || v.source_platform }}</div>
                 <div class="flex flex-wrap items-center gap-1 text-[10px]">
-                  <span class="px-1.5 py-0.5 rounded bg-slate-500/10 font-mono">{{ v.crawl_id || v.request_id || 'legacy' }}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-slate-500/15 font-mono">{{ v.crawl_id || v.request_id || 'legacy' }}</span>
                   <span>{{ v.duration_seconds ? (v.duration_seconds + 's') : '--' }}</span>
-                  <span class="px-1.5 py-0.5 rounded" :class="v.rights_status === 'approved_for_reup' ? 'bg-emerald-500/15 text-emerald-700 font-semibold' : 'bg-amber-500/15 text-amber-700'">{{ v.rights_status || 'pending' }}</span>
+                  <span class="px-1.5 py-0.5 rounded font-semibold"
+                    :class="v.rights_status === 'approved_for_reup' ? 'bg-emerald-500/15 text-emerald-700' : (v.rights_status === 'rejected' ? 'bg-rose-500/15 text-rose-500' : 'bg-amber-500/15 text-amber-700')">
+                    {{ v.rights_status === 'approved_for_reup' ? '✅ Đã duyệt' : (v.rights_status === 'rejected' ? '⛔ Đã loại' : '⏳ Chờ duyệt') }}
+                  </span>
+                  <span v-if="v.dedup_status && v.dedup_status !== 'new'" class="px-1.5 py-0.5 rounded sage-badge font-semibold">
+                    ♻️ {{ v.dedup_status }}
+                  </span>
                 </div>
               </div>
             </div>
-            <div class="flex items-center justify-end gap-1.5 pt-1 border-t border-slate-200/60">
-              <button type="button" @click="updateCreatorVideoRights(v.video_key, 'approved_for_reup')" class="px-2 py-1 rounded border text-[11px] cursor-pointer">Duyệt</button>
-              <button type="button" @click="reupHubInput = v.video_url; syncReupHubInput(); createReupEditorJob();" class="px-2.5 py-1 rounded datta-btn-purple text-[11px] cursor-pointer">Biên tập</button>
-              <button type="button" @click="runSingleCreatorVideo(v)" class="px-2.5 py-1 rounded datta-btn-teal text-[11px] cursor-pointer">Reup</button>
+            <div class="flex items-center justify-end gap-1.5 pt-1.5 border-t border-slate-500/20">
+              <button type="button" @click="updateCreatorVideoRights(v.video_key, 'approved_for_reup')" class="px-2.5 py-1 rounded-lg border border-slate-500/30 text-[11px] font-semibold cursor-pointer hover:border-[#789575]">Duyệt</button>
+              <button type="button" @click="openCreatorVideoInReupEditor(v)" class="px-2.5 py-1 rounded-lg datta-btn-purple text-[11px] cursor-pointer">Biên tập</button>
+              <button type="button" @click="runSingleCreatorVideo(v)" class="px-2.5 py-1 rounded-lg datta-btn-teal text-[11px] cursor-pointer">Reup</button>
             </div>
           </div>
         </div>
@@ -7230,6 +7254,9 @@ HTML_TEMPLATE = """
           regeneratingThumbFolder: '',
           reupJobs: [],
           selectedReupJob: null,
+          reupJobStatusFilter: 'all',
+          reupPollTimer: null,
+          reupSegmentsDirty: false,
           reupPreviewBust: Date.now(),
           showMarketTechTools: false,
           reupHubInput: '',
@@ -7628,6 +7655,15 @@ HTML_TEMPLATE = """
         }
       },
       computed: {
+        filteredReupJobs() {
+          const jobs = Array.isArray(this.reupJobs) ? this.reupJobs : [];
+          const f = String(this.reupJobStatusFilter || 'all').toLowerCase();
+          if (f === 'all') return jobs;
+          if (f === 'running') {
+            return jobs.filter(j => ['queued', 'preparing', 'rendering'].includes(String(j.status || '').toLowerCase()));
+          }
+          return jobs.filter(j => String(j.status || '').toLowerCase() === f);
+        },
         filteredDashboardOutputs() {
           const rows = Array.isArray(this.dashboardOverview?.recent_outputs) ? this.dashboardOverview.recent_outputs : [];
           const f = this.dashboardOutputFilter || { status: 'all', videoType: 'all', missingPlatform: 'all' };
@@ -7891,6 +7927,13 @@ HTML_TEMPLATE = """
           } else {
             this.stopCreatorSyncPolling();
           }
+          if (newTab === 'reup_editor' && hasStudio) {
+            this.loadReupJobs();
+            this.startReupPolling();
+          }
+          this.$nextTick(() => {
+            if (window.StudioMotion) window.StudioMotion.animateTabEnter();
+          });
         }
       },
       mounted() {
@@ -7909,6 +7952,12 @@ HTML_TEMPLATE = """
         if (this.currentTab === 'reup' && (!this.isStudioStandalone || (this.studioConn && this.studioConn.apiUrl))) {
           this.startCreatorSyncPolling();
         }
+        if (this.currentTab === 'reup_editor' && (!this.isStudioStandalone || (this.studioConn && this.studioConn.apiUrl))) {
+          this.startReupPolling();
+        }
+        this.$nextTick(() => {
+          if (window.StudioMotion) window.StudioMotion.init();
+        });
       },
       beforeUnmount() {
         if (this.pollTimer) {
@@ -7917,6 +7966,8 @@ HTML_TEMPLATE = """
         }
         this.stopCrawlCenterPolling();
         this.stopCreatorSyncPolling();
+        this.stopReupPolling();
+        if (window.StudioMotion) window.StudioMotion.cleanup();
       },
       methods: {
         loadStudioBootstrapAll() {
@@ -8646,6 +8697,9 @@ HTML_TEMPLATE = """
           this._toastTimer = setTimeout(() => {
             this.toast.show = false;
           }, 2500);
+        },
+        showToast(msg, type = 'success') {
+          this.notify(msg, type);
         },
         async saveSettings(manual = false) {
           try {
@@ -10655,6 +10709,9 @@ HTML_TEMPLATE = """
               if (data.summary) this.creatorCrawler.summary = data.summary;
               if (data.facets) this.creatorCrawler.facets = data.facets;
               if (data.pagination) this.creatorCrawler.pagination = data.pagination;
+              this.$nextTick(() => {
+                if (window.StudioMotion) window.StudioMotion.refreshBatch();
+              });
             }
           } catch (e) {}
         },
@@ -10928,6 +10985,20 @@ HTML_TEMPLATE = """
         async _dispatchCreatorReup(videoKeys) {
           if (!videoKeys || videoKeys.length === 0) return;
           try {
+            if (videoKeys.length === 1) {
+              const vidObj = (this.creatorCrawler.videos || []).find(x => x.video_key === videoKeys[0]);
+              if (vidObj) {
+                if (vidObj.rights_status === 'rejected') {
+                  this.notify('⚠️ Video này đang ở trạng thái Đã loại. Hãy bấm Duyệt trước nếu vẫn muốn Reup.', 'error');
+                  return;
+                }
+                if (vidObj.rights_status !== 'approved_for_reup') {
+                  const okApprove = confirm('Video này đang Chờ duyệt quyền. Duyệt nhanh và đẩy sang Hàng đợi Reup chạy ngay?');
+                  if (!okApprove) return;
+                  await this.updateCreatorVideoRights(vidObj.video_key, 'approved_for_reup');
+                }
+              }
+            }
             const payload = {
               video_keys: videoKeys,
               voice: this.reup?.voice || this.reupSettings?.voice || 'capcut:BV075_streaming',
@@ -10957,9 +11028,13 @@ HTML_TEMPLATE = """
             }
             if (res.ok && data.ok) {
               this.creatorCrawler.selectedKeys = [];
-              this.currentTab = 'pipeline';
-              await this.loadCreatorCrawlerAll();
-              this.notify(`🚀 Đã khởi chạy Reup ${data.queued} video đã duyệt quyền!`, 'success');
+              this.currentTab = 'reup_editor';
+              await Promise.all([this.loadCreatorCrawlerAll(), this.loadReupJobs()]);
+              if (Array.isArray(data.reup_studio_job_ids) && data.reup_studio_job_ids.length) {
+                await this.selectReupJob(data.reup_studio_job_ids[0]);
+              }
+              this.startReupPolling();
+              this.notify(`🚀 Đã đẩy ${data.queued} video vào Hàng đợi Reup Studio!`, 'success');
             } else {
               this.notify(data.error || `Không chạy được Reup (HTTP ${res.status}).`, 'error');
             }
@@ -11191,7 +11266,7 @@ HTML_TEMPLATE = """
           this.reup.customCookiesText = this.sharedReupCookiesText;
         },
         applyBodyTheme() {
-          const bg = this.uiDarkMode ? '#0B1120' : '#F4F7FA';
+          const bg = this.uiDarkMode ? '#111913' : '#F4F5EC';
           document.documentElement.style.backgroundColor = bg;
           document.body.style.backgroundColor = bg;
         },
@@ -11352,6 +11427,25 @@ HTML_TEMPLATE = """
           await fetch('/api/threads/queue/jobs/' + encodeURIComponent(jobId), { method: 'DELETE' });
           await this.loadThreadsQueueJobs();
         },
+        startReupPolling() {
+          this.stopReupPolling();
+          const tick = async () => {
+            await this.loadReupJobs();
+            const hasActive = (this.reupJobs || []).some(j => ['queued', 'preparing', 'rendering'].includes(String(j.status || '').toLowerCase()));
+            if (this.currentTab === 'reup_editor' || hasActive) {
+              this.reupPollTimer = setTimeout(tick, hasActive ? 1800 : 4500);
+            } else {
+              this.reupPollTimer = null;
+            }
+          };
+          this.reupPollTimer = setTimeout(tick, 1800);
+        },
+        stopReupPolling() {
+          if (this.reupPollTimer) {
+            clearTimeout(this.reupPollTimer);
+            this.reupPollTimer = null;
+          }
+        },
         async loadReupJobs() {
           try {
             const res = await fetch('/api/reup/jobs');
@@ -11360,9 +11454,24 @@ HTML_TEMPLATE = """
               this.reupJobs = data.jobs;
               if (this.selectedReupJob) {
                 const updated = data.jobs.find(j => j.job_id === this.selectedReupJob.job_id);
-                if (updated && updated.status !== 'ready_for_edit') {
-                  this.selectedReupJob = updated;
+                if (updated) {
+                  const prevSt = String(this.selectedReupJob.status || '');
+                  const nextSt = String(updated.status || '');
+                  if (prevSt === 'ready_for_edit' && nextSt === 'ready_for_edit' && this.reupSegmentsDirty) {
+                    this.selectedReupJob.logs = updated.logs;
+                    this.selectedReupJob.message = updated.message;
+                    this.selectedReupJob.progress = updated.progress;
+                  } else {
+                    this.selectedReupJob = updated;
+                    if (prevSt !== nextSt && nextSt === 'ready_for_edit') {
+                      this.reupSegmentsDirty = false;
+                      this.reupPreviewBust = Date.now();
+                    }
+                  }
                 }
+              } else if (data.jobs.length && this.currentTab === 'reup_editor') {
+                this.selectedReupJob = data.jobs[0];
+                this.reupSegmentsDirty = false;
               }
             }
           } catch (e) {}
@@ -11373,23 +11482,38 @@ HTML_TEMPLATE = """
             const data = await res.json();
             if (data.success && data.job) {
               this.selectedReupJob = data.job;
+              this.reupSegmentsDirty = false;
               this.reupPreviewBust = Date.now();
             }
           } catch (e) {}
         },
-        async createReupEditorJob() {
-          const lines = (this.reup.urlsText || '').split(String.fromCharCode(10)).map(s => s.trim()).filter(Boolean);
-          if (!lines.length) {
-            this.showToast('⚠️ Vui lòng nhập ít nhất 1 link video để tạo Job Reup.', 'warning');
+        async openCreatorVideoInReupEditor(v) {
+          if (!v || !v.video_url) {
+            this.notify('⚠️ Video này thiếu link nguồn để biên tập.', 'error');
             return;
           }
+          await this._submitReupJobs([v.video_url], {
+            autoRender: false,
+            title: v.title || '',
+            creatorVideoKey: v.video_key || ''
+          });
+        },
+        async _submitReupJobs(urls, opts = {}) {
+          const list = Array.from(new Set((urls || []).map(u => String(u || '').trim()).filter(Boolean)));
+          if (!list.length) {
+            this.notify('⚠️ Vui lòng nhập ít nhất 1 link video để tạo Job Reup.', 'warning');
+            return;
+          }
+          const autoRender = Boolean(opts.autoRender);
           try {
             const res = await fetch('/api/reup/jobs', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                urls: lines,
-                auto_render: false,
+                urls: list,
+                auto_render: autoRender,
+                title: opts.title || '',
+                creator_video_key: opts.creatorVideoKey || '',
                 custom_prompt: this.reup.customPrompt,
                 browser_cookies: (this.reup.customCookiesText || '').trim() ? 'manual' : this.reup.browserCookies,
                 custom_cookies: (this.reup.customCookiesText || '').trim()
@@ -11397,21 +11521,46 @@ HTML_TEMPLATE = """
             });
             const data = await res.json();
             if (data.success && Array.isArray(data.jobs) && data.jobs.length) {
-              this.showToast('✅ Đã tạo ' + data.jobs.length + ' Job Reup! Đang tải & bóc thoại để biên tập.', 'success');
+              this.notify(
+                autoRender
+                  ? `🚀 Đã tạo ${data.jobs.length} Job Reup Tự Động! Đang chạy trong Hàng đợi Reup.`
+                  : `✅ Đã tạo ${data.jobs.length} Job Reup! Đang tải & bóc thoại để biên tập.`,
+                'success'
+              );
               await this.loadReupJobs();
               this.selectedReupJob = data.jobs[0];
+              this.reupSegmentsDirty = false;
               this.currentTab = 'reup_editor';
+              this.startReupPolling();
             } else {
-              this.showToast('❌ ' + (data.error || 'Không tạo được Job'), 'error');
+              this.notify('❌ ' + (data.error || 'Không tạo được Job Reup'), 'error');
             }
           } catch (e) {
-            this.showToast('❌ Lỗi tạo Job: ' + e.message, 'error');
+            this.notify('❌ Lỗi tạo Job Reup: ' + (e.message || e), 'error');
           }
+        },
+        async createReupEditorJob() {
+          const lines = (this.reup.urlsText || '').split(String.fromCharCode(10)).map(s => s.trim()).filter(Boolean);
+          await this._submitReupJobs(lines, { autoRender: false });
+        },
+        async retryReupJob(job) {
+          if (!job) return;
+          if ((job.segments || []).length > 0 && job.source_video) {
+            this.selectedReupJob = job;
+            await this.renderSelectedReupJob();
+            return;
+          }
+          await this._submitReupJobs([job.source_url], {
+            autoRender: Boolean(job.auto_render),
+            title: job.title || '',
+            creatorVideoKey: job.creator_video_key || ''
+          });
         },
         addMemeToSelectedJob() {
           if (!this.selectedReupJob || !this.manualMemeDraft.meme_file) return;
           if (!Array.isArray(this.selectedReupJob.meme_inserts)) this.selectedReupJob.meme_inserts = [];
           this.selectedReupJob.meme_inserts.push({ ...this.manualMemeDraft });
+          this.reupSegmentsDirty = true;
         },
         async saveReupJobSegments() {
           if (!this.selectedReupJob) return false;
@@ -11427,7 +11576,8 @@ HTML_TEMPLATE = """
             });
             const data = await res.json();
             if (data.success) {
-              this.showToast('✅ Đã lưu kịch bản & meme cho Job!', 'success');
+              this.reupSegmentsDirty = false;
+              this.notify('✅ Đã lưu kịch bản & meme cho Job!', 'success');
               return true;
             }
           } catch (e) {}
@@ -11443,10 +11593,11 @@ HTML_TEMPLATE = """
           });
           const data = await res.json();
           if (data.success) {
-            this.showToast('🎬 Đang render lại từ bước TTS -> FFmpeg...', 'success');
-            setTimeout(() => this.loadReupJobs(), 1500);
+            this.selectedReupJob.status = 'rendering';
+            this.notify('🎬 Đang render lại từ bước TTS -> FFmpeg...', 'success');
+            this.startReupPolling();
           } else {
-            this.showToast('❌ ' + (data.error || 'Lỗi render'), 'error');
+            this.notify('❌ ' + (data.error || 'Lỗi render'), 'error');
           }
         },
         async deleteReupJob(jobId) {
@@ -11502,10 +11653,10 @@ HTML_TEMPLATE = """
             const data = await res.json();
             if (data.success && data.settings) {
               this.reupSettings = data.settings;
-              this.showToast('✅ Đã lưu Bộ Cài Đặt Reup độc lập!', 'success');
+              this.notify('✅ Đã lưu Bộ Cài Đặt Reup độc lập!', 'success');
             }
           } catch (e) {
-            this.showToast('❌ Lỗi lưu cài đặt Reup: ' + e.message, 'error');
+            this.notify('❌ Lỗi lưu cài đặt Reup: ' + e.message, 'error');
           }
         },
         async startReupPipeline(singleUrl = null) {
@@ -11519,38 +11670,10 @@ HTML_TEMPLATE = """
             return;
           }
           if (urls.some(u => this._isCreatorProfileUrl(u))) {
-            this.notify('Link Profile Douyin/Bilibili vui lòng dùng Khu vực A — Creator Crawler ở phía trên.', 'error');
+            this.notify('Link Profile Douyin/Bilibili vui lòng dùng nút Crawl Kênh & Lưu Kho phía trên.', 'error');
             return;
           }
-          this.currentTab = 'pipeline';
-          try {
-            const res = await fetch('/api/reup/run', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                urls,
-                voice: this.reup.voice,
-                translation_mode: this.reup.translationMode,
-                frame_mode: this.reup.frameMode,
-                original_volume: this.reup.originalVolume,
-                mask_old_sub: this.reup.maskOldSub,
-                anti_reup: this.reup.antiReup,
-                mirror_video: this.reup.mirrorVideo,
-                custom_prompt: this.reup.customPrompt,
-                browser_cookies: (this.reup.customCookiesText || '').trim() ? 'manual' : this.reup.browserCookies,
-                custom_cookies: (this.reup.customCookiesText || '').trim(),
-                bgm_choice: this.reup.bgmChoice
-              })
-            });
-            const data = await res.json();
-            if (data.success) {
-              this.notify(`🚀 Đã bắt đầu Reup ${urls.length} video! Theo dõi tại tab Giám Sát Quy Trình.`, 'success');
-            } else {
-              this.notify(data.error || 'Không thể khởi chạy Reup.', 'error');
-            }
-          } catch (e) {
-            this.notify('Lỗi khởi chạy Reup: ' + e, 'error');
-          }
+          await this._submitReupJobs(urls, { autoRender: true });
         }
       }
     }).mount('#app');
@@ -14124,6 +14247,8 @@ def api_reup_jobs():
     custom_prompt = str(body.get("custom_prompt") or "")
     browser_cookies = str(body.get("browser_cookies") or "")
     custom_cookies = str(body.get("custom_cookies") or "")
+    title_hint = str(body.get("title") or "").strip() if len(urls) == 1 else ""
+    creator_vkey = str(body.get("creator_video_key") or "").strip() if len(urls) == 1 else ""
     snap = rs_mod.load_reup_settings()
 
     created = []
@@ -14135,6 +14260,8 @@ def api_reup_jobs():
             browser_cookies=browser_cookies,
             custom_cookies=custom_cookies,
             settings_snapshot=snap,
+            title=title_hint,
+            creator_video_key=creator_vkey,
         )
         reup_studio.start_job_async(job["job_id"], custom_cookies=custom_cookies, auto_render=auto_render)
         created.append(job)
@@ -14564,6 +14691,35 @@ def api_creator_reup_run_selected():
         tracker.start_step("script", f"Chuẩn bị xử lý {len(jobs)} video Creator Reup...", percent=2)
 
     all_job_ids = [j["job_id"] for j in jobs]
+    studio_job_map = {}
+    if not body.get("sync_execution"):
+        try:
+            import reup_studio
+            rs_snap = load_mod("reup_settings", "reup_settings.py").load_reup_settings()
+            for c_job in jobs:
+                sj = reup_studio.create_job(
+                    c_job["source_url"],
+                    auto_render=True,
+                    custom_prompt=safe_job_cfg.get("custom_prompt", ""),
+                    browser_cookies=runtime_auth["browser_cookies"],
+                    custom_cookies=runtime_auth["custom_cookies"],
+                    settings_snapshot={**rs_snap, **(body.get("reup_settings") if isinstance(body.get("reup_settings"), dict) else {})},
+                    title=str(c_job.get("title") or c_job["video_key"]),
+                    creator_video_key=str(c_job.get("video_key") or ""),
+                )
+                studio_job_map[c_job["job_id"]] = sj["job_id"]
+        except Exception:
+            studio_job_map = {}
+
+    def _mirror_studio_job(c_job_id, updates):
+        sj_id = studio_job_map.get(c_job_id)
+        if not sj_id:
+            return
+        try:
+            import reup_studio
+            reup_studio.job_store.update_job(sj_id, updates)
+        except Exception:
+            pass
 
     def _creator_batch_worker():
         reup_mod = load_mod("reup_pipeline", "reup_pipeline.py")
@@ -14577,9 +14733,11 @@ def api_creator_reup_run_selected():
                 job_id = job["job_id"]
                 try:
                     tracker.check_cancelled()
+                    _mirror_studio_job(job_id, {"status": "preparing", "step": "downloading", "progress": 15, "message": "Đang tải & xử lý video Reup..."})
                     ok_start, _started_job, pre_err = store.reverify_and_start_job(job_id)
                     if not ok_start:
                         failures.append({"job_id": job_id, "video_key": job["video_key"], "error": f"pre_run_blocked:{pre_err}"})
+                        _mirror_studio_job(job_id, {"status": "failed", "step": "blocked", "error": pre_err, "message": f"Bị chặn: {pre_err}"})
                         tracker.log(f"⛔ Bỏ qua {job['video_key']} do thay đổi trạng thái trước khi chạy: {pre_err}")
                         continue
 
@@ -14621,10 +14779,21 @@ def api_creator_reup_run_selected():
                             video_type="reup_douyin",
                             title=res.get("title") or job.get("title") or job.get("video_key") or "",
                         )
+                        _mirror_studio_job(job_id, {
+                            "status": "done",
+                            "step": "done",
+                            "progress": 100,
+                            "message": "Hoàn thành xuất video Reup!",
+                            "output_filename": res.get("video_filename") or "",
+                            "video_path": out_path,
+                            "caption": res.get("caption", ""),
+                            "error": "",
+                        })
                         last_ok = res
                         succeeded_count += 1
                     else:
                         err_msg = (updated_job or {}).get("error_message") or "MP4 output verification failed"
+                        _mirror_studio_job(job_id, {"status": "failed", "step": "render_failed", "error": err_msg, "message": err_msg})
                         failures.append({"job_id": job_id, "video_key": job["video_key"], "error": err_msg})
                         tracker.log(f"❌ {job['video_key']} không đạt kiểm tra file MP4 đầu ra: {err_msg}")
                 except Exception as exc:
@@ -14635,9 +14804,12 @@ def api_creator_reup_run_selected():
                             status="cancelled",
                             reason="Đã hủy bởi người dùng.",
                         )
+                        for cj in all_job_ids[idx - 1:]:
+                            _mirror_studio_job(cj, {"status": "failed", "step": "cancelled", "error": "Đã hủy bởi người dùng.", "message": "Đã hủy bởi người dùng."})
                         tracker.set_error("Đã ngắt quy trình Creator Reup theo yêu cầu.")
                         break
                     err_txt = str(exc)
+                    _mirror_studio_job(job_id, {"status": "failed", "step": "render_failed", "error": err_txt, "message": f"Lỗi: {err_txt}"})
                     failures.append({"job_id": job_id, "video_key": job["video_key"], "error": err_txt})
                     store.update_reup_job_status(job_id, status="failed", error_message=err_txt)
                     tracker.log(f"⚠️ Lỗi ở {job['video_key']}, tiếp tục video kế tiếp: {err_txt}")
@@ -14675,7 +14847,12 @@ def api_creator_reup_run_selected():
         })
 
     threading.Thread(target=_creator_batch_worker, daemon=True).start()
-    return jsonify({"ok": True, "queued": len(jobs), "jobs": jobs})
+    return jsonify({
+        "ok": True,
+        "queued": len(jobs),
+        "jobs": jobs,
+        "reup_studio_job_ids": [studio_job_map[j["job_id"]] for j in jobs if j["job_id"] in studio_job_map],
+    })
 
 
 def start_studio(port=5000, auto_open=True):
