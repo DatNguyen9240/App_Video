@@ -329,7 +329,9 @@ def detect_job_ocr(
     if not cand_mp4:
         return job
 
-    cfg = reup_settings.merge_with_defaults(job.get("settings_snapshot") or reup_settings.load_reup_settings())
+    cfg = reup_settings.load_profile_reup_settings(str(job.get("profile_slug") or "default"))
+    if isinstance(job.get("settings_snapshot"), dict) and job.get("settings_snapshot"):
+        cfg = reup_settings.merge_with_defaults({**cfg, **job["settings_snapshot"]})
     dur_sec = float(job.get("duration_sec") or 0.0)
     det = detect_subtitle_band(
         cand_mp4,
@@ -337,19 +339,29 @@ def detect_job_ocr(
         duration_sec=dur_sec,
         ocr_engine=str(ocr_engine or cfg.get("ocr_engine") or "auto"),
         ffmpeg_exe=reup_pipeline.get_ffmpeg_exe(),
+        segments=job.get("segments") or None,
+        tracking_mode=str(cfg.get("ocr_tracking_mode") or "dynamic_sub_only"),
+        ignore_watermarks=bool(cfg.get("mask_ignore_watermarks", True)),
     )
     snap = dict(job.get("settings_snapshot") or cfg)
     snap["mask_mode"] = "auto_ocr"
     snap["auto_detect_sub_box"] = True
+    dyn_tracks = list(det.get("dynamic_mask_tracks") or [])
     if det.get("detected") and det.get("mask_y_percent") is not None:
         snap["mask_y_percent"] = float(det["mask_y_percent"])
         snap["mask_height_percent"] = float(det["mask_height_percent"])
+    job_store.append_log(
+        job_id,
+        f"🎯 [OCR Tracking] source={det.get('source')} | {len(dyn_tracks)} đoạn động | bỏ qua {det.get('ignored_watermarks_count', 0)} logo góc",
+        work_root=work_root,
+    )
     return job_store.update_job(
         job_id,
         {
             "mask_mode": "auto_ocr",
             "detected_subtitle_band": det,
             "mask_boxes": list(det.get("mask_boxes") or []),
+            "dynamic_mask_tracks": dyn_tracks,
             "settings_snapshot": snap,
         },
         work_root=work_root,
@@ -362,7 +374,7 @@ def run_prepare_stage(
     custom_cookies: str = "",
     work_root: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Stage 1: Download source video, probe metadata, extract preview frame, transcribe & translate."""
+    """Stage 1: Download source video, probe metadata, extract preview frame, transcribe/translate, and run Dynamic OCR."""
     import reup_pipeline
     import reup_settings
 
@@ -372,9 +384,17 @@ def run_prepare_stage(
 
     work_dir = job["work_dir"]
     os.makedirs(work_dir, exist_ok=True)
-    cfg = reup_settings.merge_with_defaults(job.get("settings_snapshot") or reup_settings.load_reup_settings())
+    prof_cfg = reup_settings.load_profile_reup_settings(str(job.get("profile_slug") or "default"))
+    cfg = reup_settings.merge_with_defaults({**prof_cfg, **(job.get("settings_snapshot") or {})})
 
     try:
+        job_store.append_log(
+            job_id,
+            f"⚙️ [Prepare] Profile={job.get('profile_slug') or 'default'} | Tone={cfg.get('translation_mode')} | OCR={cfg.get('ocr_tracking_mode')}",
+            message="Đang tải video nguồn...",
+            progress=10,
+            work_root=work_root,
+        )
         job_store.update_job(
             job_id,
             {"status": "preparing", "step": "downloading", "progress": 10, "message": "Đang tải video nguồn..."},
@@ -387,44 +407,26 @@ def run_prepare_stage(
                 work_dir,
                 browser_cookies=job.get("browser_cookies", ""),
                 custom_cookies=custom_cookies,
+                log_cb=lambda m: job_store.append_log(job_id, m, work_root=work_root),
             )
 
         vinfo = reup_pipeline.probe_video_info(source_video)
         dur_sec = float(vinfo.get("duration") or 0.0)
+        job_store.append_log(
+            job_id,
+            f"🎬 [Nguồn OK] {vinfo.get('width', 0)}x{vinfo.get('height', 0)} | {dur_sec:.1f}s | audio={vinfo.get('has_audio')}",
+            work_root=work_root,
+        )
 
         preview_jpg = os.path.join(work_dir, "preview_frame.jpg")
         preview_path = _extract_preview_frame(reup_pipeline.get_ffmpeg_exe(), source_video, preview_jpg, dur_sec)
-
-        detected_band: Dict[str, Any] = {}
-        eff_mask_mode = str(job.get("mask_mode") or cfg.get("mask_mode") or ("auto_ocr" if cfg.get("auto_detect_sub_box", True) else "manual")).lower()
-        if cfg.get("mask_old_sub", True) and eff_mask_mode != "manual" and cfg.get("auto_detect_sub_box", True) and str(cfg.get("subtitle_cover_mode", "blur_band")) != "none":
-            try:
-                from .subtitle_detector import detect_subtitle_band
-                detected_band = detect_subtitle_band(
-                    source_video,
-                    work_dir,
-                    duration_sec=dur_sec,
-                    ocr_engine=str(cfg.get("ocr_engine") or "auto"),
-                    ffmpeg_exe=reup_pipeline.get_ffmpeg_exe(),
-                )
-                if detected_band.get("detected") and detected_band.get("mask_y_percent") is not None:
-                    cfg["mask_y_percent"] = float(detected_band["mask_y_percent"])
-                    cfg["mask_height_percent"] = float(detected_band["mask_height_percent"])
-                    boxes_cnt = max(1, len(detected_band.get("mask_boxes") or []))
-                    job_store.append_log(
-                        job_id,
-                        f"🎯 AI OCR phát hiện {boxes_cnt} vùng chữ cũ: Y={int(cfg['mask_y_percent']*100)}% (cao {int(cfg['mask_height_percent']*100)}%, nguồn: {detected_band.get('source')})",
-                        work_root=work_root,
-                    )
-            except Exception:
-                detected_band = {}
 
         job_store.update_job(
             job_id,
             {
                 "step": "transcribing",
-                "progress": 35,
-                "message": "Gemini AI đang bóc thoại & dịch theo Tone Gen Z...",
+                "progress": 30,
+                "message": "Gemini AI đang bóc thoại & dịch theo Tone đã chọn...",
                 "source_video": source_video,
                 "source_width": int(vinfo.get("width") or 0),
                 "source_height": int(vinfo.get("height") or 0),
@@ -432,9 +434,6 @@ def run_prepare_stage(
                 "preview_is_rendered": False,
                 "duration_sec": dur_sec,
                 "settings_snapshot": cfg,
-                "mask_mode": eff_mask_mode,
-                "detected_subtitle_band": detected_band,
-                "mask_boxes": list(detected_band.get("mask_boxes") or []),
             },
             work_root=work_root,
         )
@@ -443,7 +442,7 @@ def run_prepare_stage(
             source_video,
             work_dir,
             translation_mode=str(cfg.get("translation_mode") or "review_phim"),
-            custom_prompt=str(job.get("custom_prompt") or ""),
+            custom_prompt=str(job.get("custom_prompt") or cfg.get("custom_prompt_default") or ""),
             duration_sec=dur_sec,
         )
 
@@ -456,6 +455,36 @@ def run_prepare_stage(
                 "original_text": str(s.get("original_text") or ""),
                 "vi_text": str(s.get("vi_text") or "").strip(),
             })
+        job_store.append_log(job_id, f"✍️ [AI Script OK] Bóc được {len(segs)} câu thoại.", work_root=work_root)
+
+        detected_band: Dict[str, Any] = {}
+        eff_mask_mode = str(job.get("mask_mode") or cfg.get("mask_mode") or ("auto_ocr" if cfg.get("auto_detect_sub_box", True) else "manual")).lower()
+        if cfg.get("mask_old_sub", True) and eff_mask_mode != "manual" and cfg.get("auto_detect_sub_box", True) and str(cfg.get("subtitle_cover_mode", "blur_band")) != "none":
+            try:
+                from .subtitle_detector import detect_subtitle_band
+                detected_band = detect_subtitle_band(
+                    source_video,
+                    work_dir,
+                    duration_sec=dur_sec,
+                    ocr_engine=str(cfg.get("ocr_engine") or "auto"),
+                    ffmpeg_exe=reup_pipeline.get_ffmpeg_exe(),
+                    segments=segs,
+                    tracking_mode=str(cfg.get("ocr_tracking_mode") or "dynamic_sub_only"),
+                    ignore_watermarks=bool(cfg.get("mask_ignore_watermarks", True)),
+                )
+                if detected_band.get("detected") and detected_band.get("mask_y_percent") is not None:
+                    cfg["mask_y_percent"] = float(detected_band["mask_y_percent"])
+                    cfg["mask_height_percent"] = float(detected_band["mask_height_percent"])
+                    tracks_cnt = len(detected_band.get("dynamic_mask_tracks") or [])
+                    boxes_cnt = max(1, len(detected_band.get("mask_boxes") or []))
+                    job_store.append_log(
+                        job_id,
+                        f"🎯 AI OCR ({detected_band.get('source')}): {tracks_cnt} đoạn sub động ({boxes_cnt} vùng tổng) • Y={int(cfg['mask_y_percent']*100)}% • bỏ qua {detected_band.get('ignored_watermarks_count', 0)} logo góc",
+                        work_root=work_root,
+                    )
+            except Exception as det_exc:
+                job_store.append_log(job_id, f"⚠️ AI OCR lỗi nhẹ ({det_exc})", work_root=work_root)
+                detected_band = {}
 
         caption_txt = str(script_data.get("video_caption") or "").strip()
         hashtags_txt = str(script_data.get("hashtags") or "").strip()
@@ -471,12 +500,18 @@ def run_prepare_stage(
                 "segments": segs,
                 "caption": caption_txt,
                 "hashtags": hashtags_txt,
+                "mask_mode": eff_mask_mode,
+                "detected_subtitle_band": detected_band,
+                "mask_boxes": list(detected_band.get("mask_boxes") or []),
+                "dynamic_mask_tracks": list(detected_band.get("dynamic_mask_tracks") or []),
+                "settings_snapshot": cfg,
                 "error": "",
             },
             work_root=work_root,
         )
         return updated or {}
     except Exception as exc:
+        job_store.append_log(job_id, f"❌ [Prepare Lỗi] {exc}", message=f"Lỗi chuẩn bị: {exc}", work_root=work_root)
         job_store.update_job(
             job_id,
             {"status": "failed", "step": "prepare_failed", "error": str(exc), "message": f"Lỗi chuẩn bị: {exc}"},
@@ -503,8 +538,10 @@ def run_render_stage(
     if not source_video or not os.path.exists(source_video):
         raise RuntimeError("Không tìm thấy video nguồn để render.")
 
+    prof_cfg = reup_settings.load_profile_reup_settings(str(job.get("profile_slug") or "default"))
     cfg = reup_settings.merge_with_defaults({
-        **(job.get("settings_snapshot") or reup_settings.load_reup_settings()),
+        **prof_cfg,
+        **(job.get("settings_snapshot") or {}),
         **(override_settings or {}),
     })
     if job.get("meme_inserts"):
@@ -589,6 +626,7 @@ def run_render_stage(
 
         eff_mask_mode = str(job.get("mask_mode") or cfg.get("mask_mode") or ("auto_ocr" if cfg.get("auto_detect_sub_box", True) else "manual")).lower()
         render_boxes: list[Dict[str, Any]] = []
+        layout_boxes: list[Dict[str, Any]] = []
         if eff_mask_mode == "manual":
             manual_boxes = [b for b in (job.get("manual_mask_boxes") or []) if isinstance(b, dict)]
             if manual_boxes:
@@ -601,8 +639,12 @@ def run_render_stage(
                     "height_percent": float(cfg.get("mask_height_percent", 0.14)),
                     "region": "manual",
                 }]
+            layout_boxes = render_boxes
         else:
-            render_boxes = list(job.get("mask_boxes") or [])
+            dyn_tracks = [b for b in (job.get("dynamic_mask_tracks") or []) if isinstance(b, dict)]
+            summary_boxes = [b for b in (job.get("mask_boxes") or []) if isinstance(b, dict)]
+            render_boxes = dyn_tracks or summary_boxes
+            layout_boxes = summary_boxes or dyn_tracks
             if not render_boxes and cfg.get("mask_old_sub", True) and cfg.get("auto_detect_sub_box", True) and str(cfg.get("subtitle_cover_mode", "blur_band")) != "none":
                 try:
                     from .subtitle_detector import detect_subtitle_band
@@ -612,9 +654,15 @@ def run_render_stage(
                         duration_sec=dur_sec,
                         ocr_engine=str(cfg.get("ocr_engine") or "auto"),
                         ffmpeg_exe=reup_pipeline.get_ffmpeg_exe(),
+                        segments=enriched_segs,
+                        tracking_mode=str(cfg.get("ocr_tracking_mode") or "dynamic_sub_only"),
+                        ignore_watermarks=bool(cfg.get("mask_ignore_watermarks", True)),
                     )
                     if det_r.get("detected"):
-                        render_boxes = list(det_r.get("mask_boxes") or [])
+                        dyn_tracks = list(det_r.get("dynamic_mask_tracks") or [])
+                        summary_boxes = list(det_r.get("mask_boxes") or [])
+                        render_boxes = dyn_tracks or summary_boxes
+                        layout_boxes = summary_boxes or dyn_tracks
                         if det_r.get("mask_y_percent") is not None:
                             cfg["mask_y_percent"] = float(det_r["mask_y_percent"])
                             cfg["mask_height_percent"] = float(det_r["mask_height_percent"])
@@ -647,7 +695,7 @@ def run_render_stage(
             crop_ratio=crop_ratio,
             subtitle_position_mode=eff_sub_pos_mode,
             subtitle_y_percent=eff_sub_y,
-            mask_boxes=render_boxes,
+            mask_boxes=layout_boxes,
             mask_y_percent=float(cfg.get("mask_y_percent", 0.72)),
             mask_height_percent=float(cfg.get("mask_height_percent", 0.14)),
             mask_x_percent=float(cfg.get("mask_x_percent", 0.04)),

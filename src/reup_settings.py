@@ -11,6 +11,7 @@ from typing import Any, Dict, Optional
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 DEFAULT_REUP_SETTINGS_PATH = BASE_DIR / "data" / "reup_settings.json"
+DEFAULT_PROFILE_SETTINGS_PATH = BASE_DIR / "data" / "reup_profile_settings.json"
 
 _settings_lock = threading.Lock()
 
@@ -20,6 +21,7 @@ DEFAULT_REUP_SETTINGS: Dict[str, Any] = {
     "rate": "+15%",
     "pitch": "+0Hz",
     "translation_mode": "genz_viet",  # genz_viet | review_phim | viral | funny | dramatic | serious | natural | literal
+    "custom_prompt_default": "",
     "auto_fit_speed": True,
     "max_fit_speed": 1.35,
     # 2. Âm thanh 3 kênh
@@ -32,6 +34,8 @@ DEFAULT_REUP_SETTINGS: Dict[str, Any] = {
     "mask_old_sub": True,
     "mask_mode": "auto_ocr",  # auto_ocr | manual | none
     "ocr_engine": "auto",  # auto (Gemini Vision -> EasyOCR -> OpenCV) | easyocr
+    "ocr_tracking_mode": "dynamic_sub_only",  # dynamic_sub_only | static_sub_only | all_text
+    "mask_ignore_watermarks": True,
     "auto_detect_sub_box": True,
     "subtitle_cover_mode": "blur_band",  # blur_band | solid_box | none
     "mask_x_percent": 0.04,
@@ -115,6 +119,9 @@ def merge_with_defaults(raw: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     merged["max_workers"] = max(1, min(int(merged.get("max_workers") or 2), 3))
     if merged.get("mask_mode") not in ("auto_ocr", "manual", "none"):
         merged["mask_mode"] = "auto_ocr" if merged.get("auto_detect_sub_box", True) else "manual"
+    if merged.get("ocr_tracking_mode") not in ("dynamic_sub_only", "static_sub_only", "all_text"):
+        merged["ocr_tracking_mode"] = "dynamic_sub_only"
+    merged["mask_ignore_watermarks"] = bool(merged.get("mask_ignore_watermarks", True))
     return merged
 
 
@@ -191,3 +198,155 @@ def save_reup_settings(new_settings: Dict[str, Any], settings_path: str | Path |
         except Exception:
             pass
     return merged
+
+
+# ---------------------------------------------------------------------------
+# Per-Profile Reup Settings Overrides (`data/reup_profile_settings.json`)
+# ---------------------------------------------------------------------------
+
+def _resolve_profile_settings_path(profile_settings_path: str | Path | None = None) -> Path:
+    if profile_settings_path:
+        return Path(profile_settings_path)
+    env_p = os.environ.get("REUP_PROFILE_SETTINGS_PATH", "").strip()
+    if env_p:
+        return Path(env_p)
+    return DEFAULT_PROFILE_SETTINGS_PATH
+
+
+def _use_profile_cloud(profile_settings_path: str | Path | None) -> bool:
+    return (
+        profile_settings_path is None
+        and not os.environ.get("REUP_PROFILE_SETTINGS_PATH", "").strip()
+        and not os.environ.get("REUP_SETTINGS_PATH", "").strip()
+        and not os.environ.get("PYTEST_CURRENT_TEST")
+    )
+
+
+def _normalize_profile_key(profile_slug: str) -> str:
+    raw = str(profile_slug or "").strip()
+    if not raw or raw in ("__global__", "global", "all"):
+        return ""
+    return raw
+
+
+def _read_all_profile_overrides(profile_settings_path: str | Path | None = None) -> Dict[str, Dict[str, Any]]:
+    path = _resolve_profile_settings_path(profile_settings_path)
+    data: Dict[str, Dict[str, Any]] = {}
+    with _settings_lock:
+        if path.exists():
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    for k, v in loaded.items():
+                        if isinstance(v, dict) and str(k).strip():
+                            data[str(k).strip()] = dict(v)
+            except Exception:
+                data = {}
+    if not data and _use_profile_cloud(profile_settings_path):
+        try:
+            import db_store
+            st = db_store.get_studio_settings()
+            raw_cloud = st.get("reup_profile_settings")
+            if raw_cloud:
+                parsed = json.loads(raw_cloud) if isinstance(raw_cloud, str) else raw_cloud
+                if isinstance(parsed, dict):
+                    data = {str(k).strip(): dict(v) for k, v in parsed.items() if isinstance(v, dict) and str(k).strip()}
+        except Exception:
+            pass
+    return data
+
+
+def _write_all_profile_overrides(data: Dict[str, Dict[str, Any]], profile_settings_path: str | Path | None = None) -> None:
+    path = _resolve_profile_settings_path(profile_settings_path)
+    with _settings_lock:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    if _use_profile_cloud(profile_settings_path):
+        try:
+            import db_store
+            db_store.save_studio_settings({"reup_profile_settings": json.dumps(data, ensure_ascii=False)})
+        except Exception:
+            pass
+
+
+def list_profile_reup_settings(profile_settings_path: str | Path | None = None) -> Dict[str, Dict[str, Any]]:
+    """Return map of profile_slug -> custom Reup settings override dict."""
+    return _read_all_profile_overrides(profile_settings_path)
+
+
+def load_profile_reup_settings(
+    profile_slug: str = "",
+    *,
+    settings_path: str | Path | None = None,
+    profile_settings_path: str | Path | None = None,
+) -> Dict[str, Any]:
+    """Load effective Reup settings for a profile (Global defaults merged with profile override)."""
+    base = load_reup_settings(settings_path)
+    pkey = _normalize_profile_key(profile_slug)
+    if not pkey:
+        return base
+    overrides = _read_all_profile_overrides(profile_settings_path)
+    prof_ov = overrides.get(pkey)
+    if not isinstance(prof_ov, dict) or not prof_ov:
+        return base
+    return merge_with_defaults({**base, **prof_ov})
+
+
+def save_profile_reup_settings(
+    profile_slug: str,
+    new_settings: Dict[str, Any],
+    *,
+    settings_path: str | Path | None = None,
+    profile_settings_path: str | Path | None = None,
+) -> Dict[str, Any]:
+    """Save Reup settings either globally (`__global__`) or scoped cleanly to a single profile."""
+    pkey = _normalize_profile_key(profile_slug)
+    if not pkey:
+        return save_reup_settings(new_settings, settings_path=settings_path)
+    base = load_reup_settings(settings_path)
+    overrides = _read_all_profile_overrides(profile_settings_path)
+    prev_ov = overrides.get(pkey) if isinstance(overrides.get(pkey), dict) else {}
+    cleaned = merge_with_defaults({**base, **prev_ov, **(new_settings or {})})
+    overrides[pkey] = cleaned
+    _write_all_profile_overrides(overrides, profile_settings_path)
+    return cleaned
+
+
+def reset_profile_reup_settings(
+    profile_slug: str,
+    *,
+    profile_settings_path: str | Path | None = None,
+) -> bool:
+    """Remove per-profile override so profile falls back to Global Reup settings."""
+    pkey = _normalize_profile_key(profile_slug)
+    if not pkey:
+        return False
+    overrides = _read_all_profile_overrides(profile_settings_path)
+    if pkey not in overrides:
+        return False
+    overrides.pop(pkey, None)
+    _write_all_profile_overrides(overrides, profile_settings_path)
+    return True
+
+
+def copy_profile_reup_settings(
+    src_profile_slug: str,
+    dst_profile_slug: str,
+    *,
+    settings_path: str | Path | None = None,
+    profile_settings_path: str | Path | None = None,
+) -> Dict[str, Any]:
+    """Copy effective settings from `src_profile_slug` into `dst_profile_slug`."""
+    src_cfg = load_profile_reup_settings(
+        src_profile_slug,
+        settings_path=settings_path,
+        profile_settings_path=profile_settings_path,
+    )
+    return save_profile_reup_settings(
+        dst_profile_slug,
+        src_cfg,
+        settings_path=settings_path,
+        profile_settings_path=profile_settings_path,
+    )

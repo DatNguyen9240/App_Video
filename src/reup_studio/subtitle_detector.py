@@ -62,55 +62,64 @@ def _extract_sample_frames(
     return sorted(frame_dir.glob("sub_sample_*.jpg"))
 
 
-def _build_contact_sheet(frames: List[Path], out_path: Path) -> Optional[Path]:
-    """Combine up to 4 frames into a single 2x2 contact sheet with full X & Y% guide ticks."""
+def _annotate_single_frame(frame_path: Path, out_path: Path) -> Optional[Path]:
+    """Annotate ONE single representative frame with X/Y% ruler ticks (never a 2x2 grid)."""
     try:
         from PIL import Image, ImageDraw
     except Exception:
         return None
 
-    picked = frames[:4]
-    if not picked:
-        return None
-
-    opened: List[Image.Image] = []
     try:
-        for p in picked:
-            im = Image.open(p).convert("RGB")
-            im.thumbnail((540, 960))
-            opened.append(im)
-
-        w, h = opened[0].size
-        cols = 2 if len(opened) > 1 else 1
-        rows = math.ceil(len(opened) / cols)
-        sheet = Image.new("RGB", (w * cols, h * rows), (15, 23, 42))
-        draw = ImageDraw.Draw(sheet)
-
-        for idx, im in enumerate(opened):
-            r, c = divmod(idx, cols)
-            x0, y0 = c * w, r * h
-            resized = im.resize((w, h))
-            sheet.paste(resized, (x0, y0))
-            # Draw full vertical Y% guide ticks (10%..90%) so Gemini sees top titles & bottom subs accurately
-            for pct in (0.10, 0.20, 0.30, 0.50, 0.60, 0.70, 0.80, 0.90):
-                yy = int(y0 + h * pct)
-                draw.line([(x0 + w - 42, yy), (x0 + w, yy)], fill=(255, 80, 80), width=2)
-                draw.text((x0 + w - 40, max(y0, yy - 12)), f"{int(pct * 100)}%", fill=(255, 220, 80))
-            # Draw horizontal X% ticks along top
+        with Image.open(frame_path) as im:
+            rgb = im.convert("RGB")
+            w, h = rgb.size
+            if w > 720:
+                nh = max(64, int(round(h * (720.0 / w))))
+                rgb = rgb.resize((720, nh))
+                w, h = 720, nh
+            draw = ImageDraw.Draw(rgb)
+            for pct in (0.10, 0.20, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80, 0.90):
+                yy = int(h * pct)
+                draw.line([(w - 44, yy), (w, yy)], fill=(255, 80, 80), width=2)
+                draw.text((w - 42, max(0, yy - 12)), f"{int(pct * 100)}%", fill=(255, 220, 80))
             for xp in (0.20, 0.50, 0.80):
-                xx = int(x0 + w * xp)
-                draw.line([(xx, y0), (xx, y0 + 18)], fill=(80, 220, 255), width=2)
-
-        sheet.save(out_path, quality=88)
+                xx = int(w * xp)
+                draw.line([(xx, 0), (xx, 16)], fill=(80, 220, 255), width=2)
+            rgb.save(out_path, quality=90)
         return out_path
     except Exception:
         return None
-    finally:
-        for im in opened:
-            try:
-                im.close()
-            except Exception:
-                pass
+
+
+def _build_contact_sheet(frames: List[Path], out_path: Path) -> Optional[Path]:
+    """Deprecated 2x2 grid name preserved as alias -> picks the clearest mid-video single frame."""
+    if not frames:
+        return None
+    picked = frames[min(len(frames) - 1, len(frames) // 2)]
+    return _annotate_single_frame(picked, out_path)
+
+
+def _is_corner_watermark(box: Dict[str, Any]) -> bool:
+    """Detect small static corner logos/watermarks (top/bottom edges, narrow width)."""
+    try:
+        x = float(box.get("x_percent") or 0.0)
+        y = float(box.get("y_percent") or 0.0)
+        w = float(box.get("width_percent") or 0.0)
+        h = float(box.get("height_percent") or 0.0)
+    except (TypeError, ValueError):
+        return False
+    reg = str(box.get("region") or "").lower()
+    if "watermark" in reg or "logo" in reg:
+        return True
+    # Small corner logo (e.g., top-left/top-right channel badge like 特工一号, or small corner tag)
+    if w < 0.32 and h < 0.18:
+        in_left_corner = x <= 0.18
+        in_right_corner = (x + w) >= 0.82
+        in_top = y <= 0.25
+        in_bottom_corner = (y + h) >= 0.85 and (in_left_corner or in_right_corner)
+        if (in_top and (in_left_corner or in_right_corner or w < 0.22)) or in_bottom_corner:
+            return True
+    return False
 
 
 def _normalize_region_box(raw_box: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -181,15 +190,17 @@ def _detect_with_gemini_vision(sheet_path: Path) -> Optional[Dict[str, Any]]:
 
     img_bytes = sheet_path.read_bytes()
     prompt = (
-        "Inspect this 2x2 grid of video frames (red ruler ticks mark Y=10%..90% height; cyan ticks mark X=20%,50%,80%).\n"
-        "Act as a precise OCR detector. Find ALL persistent burned-in text overlays/banners/subtitles in the frames "
-        "(including top titles/captions, bottom Chinese/English/Vietnamese subtitles, or persistent mid-screen text bars).\n"
-        "Ignore incidental background signs on buildings/clothes that move away.\n"
+        "Inspect this SINGLE video frame (red ruler ticks on right edge mark Y=10%..90% height; cyan ticks on top mark X=20%,50%,80%).\n"
+        "Act as a precise OCR detector for burned-in subtitles and main caption banners inside THIS SINGLE FRAME.\n"
+        "IMPORTANT:\n"
+        "- Coordinates (x_percent, y_percent, width_percent, height_percent) MUST be relative to this SINGLE image (0.0 to 1.0).\n"
+        "- Focus on spoken burned-in subtitles (bottom_sub) and large centered title banners (top_title).\n"
+        "- IGNORE small corner channel logos/watermarks (e.g., top-left/top-right station badges) and incidental background signs.\n"
         "Return STRICT JSON only:\n"
         '{"has_text": true, "regions": ['
-        '{"x_percent": 0.06, "y_percent": 0.75, "width_percent": 0.88, "height_percent": 0.13, "region": "bottom_sub", "sample_text": "...", "confidence": 0.92}'
-        '], "has_subtitle": true, "y_top_percent": 0.75, "y_bottom_percent": 0.88, "confidence": 0.92}\n'
-        "If there is NO persistent text overlay or subtitle anywhere, return {\"has_text\": false, \"has_subtitle\": false, \"regions\": [], \"confidence\": 0.8}."
+        '{"x_percent": 0.08, "y_percent": 0.78, "width_percent": 0.84, "height_percent": 0.11, "region": "bottom_sub", "sample_text": "...", "confidence": 0.92}'
+        '], "has_subtitle": true, "y_top_percent": 0.78, "y_bottom_percent": 0.89, "confidence": 0.92}\n'
+        "If there is NO subtitle or caption overlay, return {\"has_text\": false, \"has_subtitle\": false, \"regions\": [], \"confidence\": 0.8}."
     )
 
     for key in keys[:2]:
@@ -306,11 +317,17 @@ def _detect_with_easyocr(frames: List[Path]) -> Optional[Dict[str, Any]]:
     if not hits:
         return None
 
-    # Cluster into vertical bands: top_title (<0.33), mid_text (0.33..0.55), bottom_sub (>=0.55)
+    # Cluster into vertical bands: separate small corner watermarks from top_title/mid_text/bottom_sub
     bands: Dict[str, List[Tuple[int, float, float, float, float, str, float]]] = {}
     for item in hits:
-        yc = (item[2] + item[4]) / 2.0
-        bkey = "top_title" if yc < 0.33 else ("mid_text" if yc < 0.55 else "bottom_sub")
+        _f, hx1, hy1, hx2, hy2, _txt, _c = item
+        hw = hx2 - hx1
+        hh = hy2 - hy1
+        yc = (hy1 + hy2) / 2.0
+        if hw < 0.24 and hh < 0.16 and ((hy1 <= 0.25 and (hx1 <= 0.18 or hx2 >= 0.82 or hw < 0.20)) or (hy2 >= 0.85 and (hx1 <= 0.18 or hx2 >= 0.82))):
+            bkey = "watermark"
+        else:
+            bkey = "top_title" if yc < 0.33 else ("mid_text" if yc < 0.55 else "bottom_sub")
         bands.setdefault(bkey, []).append(item)
 
     min_frames = 2 if len(frames[:4]) >= 2 else 1
@@ -499,6 +516,251 @@ def _detect_with_pillow_heuristic(frames: List[Path], crop_bottom_ratio: float =
     }
 
 
+def _build_temporal_probes(
+    duration_sec: float,
+    segments: Optional[List[Dict[str, Any]]] = None,
+    max_probes: int = 36,
+) -> List[Tuple[float, float, float]]:
+    """Build (probe_time_sec, window_start_sec, window_end_sec) tuples aligned with subtitles or uniform sampling."""
+    dur = max(0.5, float(duration_sec or 0.0))
+    probes: List[Tuple[float, float, float]] = []
+
+    valid_segs = [
+        s for s in (segments or [])
+        if isinstance(s, dict) and int(s.get("end_ms") or 0) > int(s.get("start_ms") or 0)
+    ]
+    if valid_segs:
+        # Subsample evenly if video has more segments than max_probes
+        step = max(1, math.ceil(len(valid_segs) / float(max_probes)))
+        for idx in range(0, len(valid_segs), step):
+            group = valid_segs[idx:idx + step]
+            s_sec = max(0.0, (int(group[0].get("start_ms") or 0) / 1000.0) - 0.12)
+            e_sec = min(dur, (int(group[-1].get("end_ms") or 0) / 1000.0) + 0.15)
+            if e_sec <= s_sec + 0.08:
+                continue
+            mid_t = max(0.05, min(dur - 0.05, (s_sec + e_sec) / 2.0))
+            probes.append((mid_t, s_sec, e_sec))
+        if probes:
+            return probes
+
+    # Fallback when segments absent: dense uniform grid (e.g. ~0.8-1.5s slices, max 28 probes)
+    n_probes = max(3, min(28, int(round(dur / 1.0))))
+    slice_len = dur / float(n_probes)
+    for i in range(n_probes):
+        ws = max(0.0, i * slice_len)
+        we = min(dur, (i + 1) * slice_len)
+        mid_t = max(0.05, min(dur - 0.05, (ws + we) / 2.0))
+        probes.append((mid_t, ws, we))
+    return probes
+
+
+def _read_frames_at_timestamps(video_path: str, timestamps: List[float], max_width: int = 540) -> Dict[float, Any]:
+    """Read RGB numpy arrays at given timestamps efficiently via OpenCV VideoCapture."""
+    frames_map: Dict[float, Any] = {}
+    if not timestamps:
+        return frames_map
+    try:
+        import cv2
+    except Exception:
+        return frames_map
+
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return frames_map
+    try:
+        for ts in sorted(set(timestamps)):
+            cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, float(ts)) * 1000.0)
+            ok, bgr = cap.read()
+            if not ok or bgr is None:
+                continue
+            h, w = bgr.shape[:2]
+            if w <= 0 or h <= 0:
+                continue
+            if w > max_width:
+                nh = max(64, int(round(h * (max_width / float(w)))))
+                bgr = cv2.resize(bgr, (max_width, nh))
+            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+            frames_map[ts] = rgb
+    finally:
+        cap.release()
+    return frames_map
+
+
+def _detect_sub_in_strip_numpy(
+    strip_rgb: Any,
+    strip_y0: float,
+    strip_y1: float,
+    *,
+    use_easyocr: bool = True,
+) -> Optional[Dict[str, Any]]:
+    """Detect tight bounding box of active subtitle text inside a horizontal strip crop [strip_y0..strip_y1]."""
+    sh, sw = strip_rgb.shape[:2]
+    if sh < 16 or sw < 32:
+        return None
+
+    if use_easyocr:
+        try:
+            reader = _get_easyocr_reader()
+            results = reader.readtext(strip_rgb, detail=1, paragraph=False)
+            valid_hits: List[Tuple[float, float, float, float, str, float]] = []
+            for box, txt, conf in (results or []):
+                c_val = float(conf or 0.0)
+                t_clean = str(txt or "").strip()
+                if c_val < 0.30 or not t_clean:
+                    continue
+                # Ignore single punctuation / noise glyphs
+                if len(t_clean) == 1 and not any("\u4e00" <= ch <= "\u9fff" for ch in t_clean) and not t_clean.isalnum():
+                    continue
+                xs = [pt[0] for pt in box]
+                ys = [pt[1] for pt in box]
+                x1 = max(0.0, min(xs) / float(sw))
+                x2 = min(1.0, max(xs) / float(sw))
+                y1_loc = max(0.0, min(ys) / float(sh))
+                y2_loc = min(1.0, max(ys) / float(sh))
+                y1_full = strip_y0 + y1_loc * (strip_y1 - strip_y0)
+                y2_full = strip_y0 + y2_loc * (strip_y1 - strip_y0)
+                cand = {
+                    "x_percent": x1,
+                    "y_percent": y1_full,
+                    "width_percent": max(0.02, x2 - x1),
+                    "height_percent": max(0.015, y2_full - y1_full),
+                    "region": "bottom_sub",
+                }
+                if _is_corner_watermark(cand):
+                    continue
+                valid_hits.append((x1, y1_full, x2, y2_full, t_clean, c_val))
+            if valid_hits:
+                gx1 = min(h[0] for h in valid_hits)
+                gy1 = min(h[1] for h in valid_hits)
+                gx2 = max(h[2] for h in valid_hits)
+                gy2 = max(h[3] for h in valid_hits)
+                x_pad = max(0.0, gx1 - 0.02)
+                y_pad = max(0.0, gy1 - 0.014)
+                w_pad = min(1.0 - x_pad, (gx2 - gx1) + 0.04)
+                h_pad = min(1.0 - y_pad, max(0.05, min(0.32, (gy2 - gy1) + 0.028)))
+                sample = " ".join(h[4] for h in valid_hits)[:60]
+                return {
+                    "x_percent": round(x_pad, 3),
+                    "y_percent": round(y_pad, 3),
+                    "width_percent": round(w_pad, 3),
+                    "height_percent": round(h_pad, 3),
+                    "region": "bottom_sub",
+                    "sample_text": sample,
+                    "confidence": round(max(h[5] for h in valid_hits), 2),
+                }
+            return None
+        except Exception:
+            pass
+
+    # Pure OpenCV fallback inside strip: white/bright subtitle stroke edges with dark outline
+    try:
+        import cv2
+        gray = cv2.cvtColor(strip_rgb, cv2.COLOR_RGB2GRAY)
+        bright = cv2.inRange(gray, 200, 255)
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (16, 4))
+        closed = cv2.morphologyEx(bright, cv2.MORPH_CLOSE, kernel, iterations=1)
+        contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        c_boxes: List[Tuple[int, int, int, int]] = []
+        for cnt in contours:
+            x, y, w, h = cv2.boundingRect(cnt)
+            if w >= sw * 0.14 and 8 <= h <= sh * 0.72 and w * h >= sw * sh * 0.008:
+                # Require centered/horizontal text band rather than solid full-frame snow background
+                if w <= sw * 0.94:
+                    c_boxes.append((x, y, x + w, y + h))
+        if not c_boxes:
+            return None
+        gx1 = max(0.0, (min(b[0] for b in c_boxes) / float(sw)) - 0.02)
+        gx2 = min(1.0, (max(b[2] for b in c_boxes) / float(sw)) + 0.02)
+        gy1 = strip_y0 + (min(b[1] for b in c_boxes) / float(sh)) * (strip_y1 - strip_y0)
+        gy2 = strip_y0 + (max(b[3] for b in c_boxes) / float(sh)) * (strip_y1 - strip_y0)
+        y_pad = max(0.0, gy1 - 0.012)
+        h_pad = min(1.0 - y_pad, max(0.05, min(0.30, (gy2 - gy1) + 0.024)))
+        return {
+            "x_percent": round(gx1, 3),
+            "y_percent": round(y_pad, 3),
+            "width_percent": round(max(0.14, gx2 - gx1), 3),
+            "height_percent": round(h_pad, 3),
+            "region": "bottom_sub",
+            "sample_text": "",
+            "confidence": 0.72,
+        }
+    except Exception:
+        return None
+
+
+def _merge_adjacent_dynamic_tracks(tracks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Merge consecutive timed subtitle boxes with tiny gaps and nearly identical geometry."""
+    if not tracks:
+        return []
+    ordered = sorted(tracks, key=lambda t: (float(t.get("start_sec") or 0.0), float(t.get("end_sec") or 0.0)))
+    merged: List[Dict[str, Any]] = [dict(ordered[0])]
+    for cur in ordered[1:]:
+        prev = merged[-1]
+        gap = float(cur["start_sec"]) - float(prev["end_sec"])
+        dx = abs(float(cur["x_percent"]) - float(prev["x_percent"]))
+        dy = abs(float(cur["y_percent"]) - float(prev["y_percent"]))
+        dw = abs(float(cur["width_percent"]) - float(prev["width_percent"]))
+        dh = abs(float(cur["height_percent"]) - float(prev["height_percent"]))
+        if gap <= 0.35 and dx <= 0.06 and dy <= 0.03 and dw <= 0.12 and dh <= 0.04:
+            x1 = min(float(prev["x_percent"]), float(cur["x_percent"]))
+            y1 = min(float(prev["y_percent"]), float(cur["y_percent"]))
+            x2 = max(float(prev["x_percent"]) + float(prev["width_percent"]), float(cur["x_percent"]) + float(cur["width_percent"]))
+            y2 = max(float(prev["y_percent"]) + float(prev["height_percent"]), float(cur["y_percent"]) + float(cur["height_percent"]))
+            prev["end_sec"] = round(max(float(prev["end_sec"]), float(cur["end_sec"])), 2)
+            prev["x_percent"] = round(x1, 3)
+            prev["y_percent"] = round(y1, 3)
+            prev["width_percent"] = round(min(1.0 - x1, x2 - x1), 3)
+            prev["height_percent"] = round(min(1.0 - y1, y2 - y1), 3)
+            prev["confidence"] = round(max(float(prev.get("confidence") or 0.8), float(cur.get("confidence") or 0.8)), 2)
+        else:
+            merged.append(dict(cur))
+    return merged
+
+
+def _track_dynamic_subtitles(
+    video_path: str,
+    *,
+    duration_sec: float,
+    anchor_box: Dict[str, Any],
+    segments: Optional[List[Dict[str, Any]]] = None,
+    use_easyocr: bool = True,
+) -> List[Dict[str, Any]]:
+    """Track subtitle appearance & tight width/height over time ('sub tới đâu che tới đó, hết sub hết che')."""
+    probes = _build_temporal_probes(duration_sec, segments=segments)
+    if not probes:
+        return []
+    frames_map = _read_frames_at_timestamps(video_path, [p[0] for p in probes])
+    if not frames_map:
+        return []
+
+    ay = float(anchor_box.get("y_percent") or 0.72)
+    ah = float(anchor_box.get("height_percent") or 0.14)
+    strip_y0 = max(0.42, ay - 0.08)
+    strip_y1 = min(0.99, ay + ah + 0.08)
+    if strip_y1 - strip_y0 < 0.16:
+        strip_y0 = max(0.45, strip_y1 - 0.24)
+
+    tracks: List[Dict[str, Any]] = []
+    for mid_t, ws, we in probes:
+        rgb = frames_map.get(mid_t)
+        if rgb is None:
+            continue
+        fh, _fw = rgb.shape[:2]
+        py0 = max(0, int(fh * strip_y0))
+        py1 = min(fh, int(fh * strip_y1))
+        if py1 - py0 < 16:
+            continue
+        strip_rgb = rgb[py0:py1, :]
+        det = _detect_sub_in_strip_numpy(strip_rgb, strip_y0, strip_y1, use_easyocr=use_easyocr)
+        if det is not None:
+            tracks.append({
+                "start_sec": round(ws, 2),
+                "end_sec": round(we, 2),
+                **det,
+            })
+    return _merge_adjacent_dynamic_tracks(tracks)
+
+
 def detect_subtitle_band(
     video_path: str,
     work_dir: str,
@@ -508,10 +770,13 @@ def detect_subtitle_band(
     use_easyocr: bool = True,
     ocr_engine: str = "auto",
     ffmpeg_exe: str = "",
+    segments: Optional[List[Dict[str, Any]]] = None,
+    tracking_mode: str = "auto",
+    ignore_watermarks: bool = True,
 ) -> Dict[str, Any]:
-    """Detect persistent text/subtitle regions across video frames and return multi-box & primary coordinates."""
+    """Detect text/subtitle regions and optionally track dynamic subtitles over time."""
     if not video_path or not os.path.exists(video_path):
-        return {"detected": False, "source": "missing_video", "mask_boxes": []}
+        return {"detected": False, "source": "missing_video", "mask_boxes": [], "dynamic_mask_tracks": []}
 
     if not ffmpeg_exe:
         try:
@@ -523,36 +788,112 @@ def detect_subtitle_band(
     detect_dir = Path(work_dir) / "sub_detect"
     frames = _extract_sample_frames(video_path, detect_dir, duration_sec=duration_sec, ffmpeg_exe=ffmpeg_exe)
     if not frames:
-        return {"detected": False, "source": "no_frames", "mask_boxes": []}
+        return {"detected": False, "source": "no_frames", "mask_boxes": [], "dynamic_mask_tracks": []}
 
     eng = (ocr_engine or "auto").strip().lower()
-    if eng == "easyocr" and use_easyocr:
-        ez = _detect_with_easyocr(frames)
-        if ez is not None:
-            return ez
+    tmode = (tracking_mode or "auto").strip().lower()
+    if tmode not in ("auto", "dynamic_sub_only", "static_sub_only", "all_text"):
+        tmode = "dynamic_sub_only" if segments else "auto"
 
-    if use_gemini:
-        sheet = _build_contact_sheet(frames, detect_dir / "contact_sheet.jpg")
-        if sheet is not None:
-            gem = _detect_with_gemini_vision(sheet)
+    discovery: Optional[Dict[str, Any]] = None
+    if eng == "easyocr" and use_easyocr:
+        discovery = _detect_with_easyocr(frames)
+
+    if discovery is None and use_gemini:
+        single_annotated = _annotate_single_frame(frames[min(len(frames) - 1, len(frames) // 2)], detect_dir / "contact_sheet.jpg")
+        if single_annotated is not None:
+            gem = _detect_with_gemini_vision(single_annotated)
             if gem is not None:
                 if gem.get("detected"):
-                    return gem
-                # If Gemini said no text/subtitle at all, still double-check local EasyOCR once if requested
-                if not use_easyocr:
-                    return gem
+                    gem_boxes = list(gem.get("mask_boxes") or [])
+                    if ignore_watermarks and tmode != "all_text" and use_easyocr and gem_boxes and all(_is_corner_watermark(b) for b in gem_boxes):
+                        discovery = None  # Mid-frame only caught a corner logo; check full sample frames via EasyOCR
+                    else:
+                        discovery = gem
+                elif not use_easyocr:
+                    discovery = gem
 
-    if eng != "easyocr" and use_easyocr:
-        ez = _detect_with_easyocr(frames)
-        if ez is not None:
-            return ez
+    if discovery is None and eng != "easyocr" and use_easyocr:
+        discovery = _detect_with_easyocr(frames)
 
-    heur = _detect_with_opencv_heuristic(frames)
-    if heur is not None:
-        return heur
+    if discovery is None:
+        discovery = _detect_with_opencv_heuristic(frames)
+    if discovery is None:
+        discovery = _detect_with_pillow_heuristic(frames)
 
-    pil_heur = _detect_with_pillow_heuristic(frames)
-    if pil_heur is not None:
-        return pil_heur
+    if not discovery or not discovery.get("detected"):
+        return {
+            "detected": False,
+            "source": (discovery or {}).get("source") or "none_found",
+            "mask_boxes": [],
+            "dynamic_mask_tracks": [],
+            "ignored_watermarks_count": 0,
+        }
 
-    return {"detected": False, "source": "none_found", "mask_boxes": []}
+    raw_boxes = list(discovery.get("mask_boxes") or [])
+    ignored_wm = 0
+    if ignore_watermarks and tmode != "all_text":
+        kept_boxes: List[Dict[str, Any]] = []
+        for b in raw_boxes:
+            if _is_corner_watermark(b):
+                ignored_wm += 1
+            else:
+                kept_boxes.append(b)
+        raw_boxes = kept_boxes
+
+    # In subtitle-only modes, filter out non-subtitle clutter unless no bottom_sub exists
+    if tmode in ("dynamic_sub_only", "static_sub_only") and raw_boxes:
+        sub_cands = [
+            b for b in raw_boxes
+            if str(b.get("region") or "").lower() == "bottom_sub"
+            or (float(b.get("y_percent") or 0.0) + float(b.get("height_percent") or 0.0) / 2.0) >= 0.48
+        ]
+        if sub_cands:
+            raw_boxes = sub_cands
+
+    if not raw_boxes:
+        return {
+            "detected": False,
+            "source": discovery.get("source") or "watermark_only",
+            "mask_boxes": [],
+            "dynamic_mask_tracks": [],
+            "ignored_watermarks_count": ignored_wm,
+        }
+
+    # Pick widest/most confident subtitle anchor for temporal tracking
+    anchor_box = max(raw_boxes, key=lambda b: (1 if str(b.get("region") or "").lower() == "bottom_sub" else 0, float(b.get("width_percent") or 0.0), float(b.get("confidence") or 0.0)))
+    dynamic_tracks: List[Dict[str, Any]] = []
+    if tmode == "dynamic_sub_only" or (tmode == "auto" and segments):
+        dur_val = float(duration_sec or 0.0)
+        if dur_val <= 0.0:
+            dur_val = 4.0
+        dynamic_tracks = _track_dynamic_subtitles(
+            video_path,
+            duration_sec=dur_val,
+            anchor_box=anchor_box,
+            segments=segments,
+            use_easyocr=use_easyocr,
+        )
+
+    # Summary boxes for UI Preview: if dynamic tracks exist, collapse to clean envelope bottom_sub box
+    summary_boxes = raw_boxes
+    if dynamic_tracks:
+        ex1 = min(float(t["x_percent"]) for t in dynamic_tracks)
+        ey1 = min(float(t["y_percent"]) for t in dynamic_tracks)
+        ex2 = max(float(t["x_percent"]) + float(t["width_percent"]) for t in dynamic_tracks)
+        ey2 = max(float(t["y_percent"]) + float(t["height_percent"]) for t in dynamic_tracks)
+        summary_boxes = [{
+            "x_percent": round(ex1, 3),
+            "y_percent": round(ey1, 3),
+            "width_percent": round(min(1.0 - ex1, ex2 - ex1), 3),
+            "height_percent": round(min(1.0 - ey1, ey2 - ey1), 3),
+            "region": "bottom_sub",
+            "sample_text": dynamic_tracks[0].get("sample_text") or anchor_box.get("sample_text") or "",
+            "confidence": round(max(float(t.get("confidence") or 0.8) for t in dynamic_tracks), 2),
+        }]
+
+    out = _summarize_boxes_result(summary_boxes, str(discovery.get("source") or "easyocr"))
+    out["dynamic_mask_tracks"] = dynamic_tracks
+    out["ignored_watermarks_count"] = ignored_wm
+    out["tracking_mode"] = tmode
+    return out

@@ -118,7 +118,7 @@ def _cookies_list_to_jar(cookies: List[Dict[str, Any]]) -> requests.cookies.Requ
         jar.set(
             name,
             str(c.get("value") or ""),
-            domain=c.get("domain") or None,
+            domain=str(c.get("domain") or ""),
             path=c.get("path") or "/",
         )
     return jar
@@ -239,28 +239,46 @@ def _is_real_douyin_stream_url(url: str) -> bool:
     )
 
 
-def _find_aweme_dict(obj: Any, depth: int = 0) -> Optional[Dict[str, Any]]:
-    """Recursively locate an aweme_detail dict containing video play_addr inside SSR JSON."""
+def _aweme_matches_target(d: Dict[str, Any], target_vid: str = "") -> bool:
+    if not isinstance(d, dict):
+        return False
+    if not target_vid:
+        return True
+    aid = str(d.get("aweme_id") or d.get("item_id") or d.get("id") or "").strip()
+    if aid:
+        return aid == target_vid
+    return True
+
+
+def _find_aweme_dict(obj: Any, depth: int = 0, target_vid: str = "") -> Optional[Dict[str, Any]]:
+    """Recursively locate an aweme_detail dict containing video play_addr matching target_vid."""
     if depth > 6:
         return None
     if isinstance(obj, dict):
-        if isinstance(obj.get("aweme_detail"), dict) and isinstance(obj["aweme_detail"].get("video"), dict):
-            return obj["aweme_detail"]
-        if isinstance(obj.get("video"), dict) and isinstance(obj["video"].get("play_addr"), dict):
+        ad = obj.get("aweme_detail")
+        if isinstance(ad, dict) and isinstance(ad.get("video"), dict) and _aweme_matches_target(ad, target_vid):
+            return ad
+        alist = obj.get("aweme_list")
+        if isinstance(alist, list):
+            for item in alist[:20]:
+                if isinstance(item, dict) and isinstance(item.get("video"), dict) and _aweme_matches_target(item, target_vid):
+                    if not target_vid or str(item.get("aweme_id") or "").strip() == target_vid:
+                        return item
+        if isinstance(obj.get("video"), dict) and isinstance(obj["video"].get("play_addr"), dict) and _aweme_matches_target(obj, target_vid):
             return obj
         for val in obj.values():
-            found = _find_aweme_dict(val, depth + 1)
+            found = _find_aweme_dict(val, depth + 1, target_vid=target_vid)
             if found is not None:
                 return found
     elif isinstance(obj, list):
         for item in obj[:10]:
-            found = _find_aweme_dict(item, depth + 1)
+            found = _find_aweme_dict(item, depth + 1, target_vid=target_vid)
             if found is not None:
                 return found
     return None
 
 
-def _extract_douyin_ssr_aweme(page: Any) -> Optional[Dict[str, Any]]:
+def _extract_douyin_ssr_aweme(page: Any, target_vid: str = "") -> Optional[Dict[str, Any]]:
     """Extract aweme_detail from Douyin SSR hydration globals (window._ROUTER_DATA / #RENDER_DATA)."""
     try:
         raw_payload = page.evaluate(
@@ -284,7 +302,7 @@ def _extract_douyin_ssr_aweme(page: Any) -> Optional[Dict[str, Any]]:
             decoded = urllib.parse.unquote(raw_payload["text"])
             data_obj = json.loads(decoded)
         if data_obj is not None:
-            return _find_aweme_dict(data_obj)
+            return _find_aweme_dict(data_obj, target_vid=target_vid)
     except Exception:
         return None
     return None
@@ -411,7 +429,7 @@ def validate_downloaded_media(video_path: str, *, ffmpeg_exe: Optional[str] = No
         raise RuntimeError(f"Downloaded media file missing or too small: {video_path}")
 
     ffprobe = _resolve_ffprobe_exe(ffmpeg_exe)
-    info: Dict[str, Any] = {"width": 0, "height": 0, "duration": 0.0, "has_audio": False, "file_size": vp.stat().st_size}
+    info: Dict[str, Any] = {"width": 0, "height": 0, "duration": 0.0, "has_audio": False, "probed": False, "file_size": vp.stat().st_size}
     if shutil.which(ffprobe) or os.path.exists(ffprobe):
         res = subprocess.run(
             [ffprobe, "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", str(vp)],
@@ -421,6 +439,7 @@ def validate_downloaded_media(video_path: str, *, ffmpeg_exe: Optional[str] = No
         )
         if res.returncode == 0 and res.stdout:
             data = json.loads(res.stdout)
+            info["probed"] = True
             info["duration"] = float(data.get("format", {}).get("duration") or 0.0)
             for s in data.get("streams") or []:
                 if s.get("codec_type") == "video":
@@ -585,8 +604,16 @@ def download_douyin_with_playwright(
     ffmpeg_exe: Optional[str] = None,
     playwright_factory: Optional[Callable[[], Any]] = None,
     http_get: Optional[Callable[..., Any]] = None,
+    log_cb: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
-    """Download watermark-free Douyin video via Playwright detail API intercept + CDN download."""
+    """Download watermark-free Douyin video via Playwright detail API intercept + strict target_vid CDN verification."""
+    def _log(msg: str) -> None:
+        if log_cb:
+            try:
+                log_cb(msg)
+            except Exception:
+                pass
+
     clean_url = resolve_short_url(url)
     m_vid = re.search(r"/video/(\d+)", clean_url)
     target_vid = m_vid.group(1) if m_vid else ""
@@ -599,11 +626,14 @@ def download_douyin_with_playwright(
         custom_cookies=custom_cookies,
         cookies_file=cookies_file,
     )
+    _log(f"🌐 [Douyin] Mở Playwright kiểm tra video ID={target_vid or '?'} (cookies={len(cookies)})")
 
     aweme_detail: Optional[Dict[str, Any]] = None
     dom_cdn_urls: List[str] = []
-    network_cdn_urls: List[str] = []
+    matched_network_urls: List[str] = []
+    generic_network_urls: List[str] = []
     dom_title: str = ""
+    current_page_url: str = ""
     ctx_cookies: List[Dict[str, Any]] = []
 
     with PlaywrightSessionManager(
@@ -623,57 +653,90 @@ def download_douyin_with_playwright(
             ) and status == 200:
                 try:
                     data = response.json()
-                    if isinstance(data, dict) and isinstance(data.get("aweme_detail"), dict):
-                        aweme_detail = data["aweme_detail"]
+                    cand = _find_aweme_dict(data, target_vid=target_vid)
+                    if isinstance(cand, dict):
+                        aweme_detail = cand
                         return
                 except Exception:
                     pass
             if status in (200, 206) and _is_real_douyin_stream_url(r_url):
-                network_cdn_urls.append(r_url)
+                if target_vid and target_vid in r_url:
+                    matched_network_urls.append(r_url)
+                else:
+                    generic_network_urls.append(r_url)
 
         page.on("response", _on_response)
         page.goto(clean_url, wait_until="domcontentloaded", timeout=int(timeout_sec * 1000))
 
+        def _page_url_str() -> str:
+            try:
+                u = getattr(page, "url", "")
+                return u if isinstance(u, str) else ""
+            except Exception:
+                return ""
+
         first_phase = time.monotonic() + min(12.0, float(timeout_sec) * 0.45)
         while time.monotonic() < first_phase and aweme_detail is None:
-            aweme_detail = _extract_douyin_ssr_aweme(page)
+            current_page_url = _page_url_str() or current_page_url
+            aweme_detail = _extract_douyin_ssr_aweme(page, target_vid=target_vid)
             if aweme_detail is not None:
                 break
             dom_cdn_urls, dom_title = _extract_douyin_dom_streams(page, target_vid=target_vid)
-            if dom_cdn_urls or network_cdn_urls:
+            matched_dom = [u for u in dom_cdn_urls if not target_vid or target_vid in u]
+            if matched_dom or matched_network_urls or (not target_vid and generic_network_urls):
                 break
             page.wait_for_timeout(1200)
 
-        if aweme_detail is None and not dom_cdn_urls and not network_cdn_urls:
-            aweme_detail = _extract_douyin_ssr_aweme(page)
+        if aweme_detail is None and not dom_cdn_urls and not matched_network_urls:
+            aweme_detail = _extract_douyin_ssr_aweme(page, target_vid=target_vid)
             if aweme_detail is None:
                 dom_cdn_urls, dom_title = _extract_douyin_dom_streams(page, target_vid=target_vid)
 
-        if aweme_detail is None and not dom_cdn_urls and not network_cdn_urls and hasattr(page, "reload"):
+        if aweme_detail is None and not dom_cdn_urls and not matched_network_urls and hasattr(page, "reload"):
             try:
                 page.reload(wait_until="domcontentloaded", timeout=int(timeout_sec * 1000))
                 second_phase = time.monotonic() + min(15.0, float(timeout_sec) * 0.5)
                 while time.monotonic() < second_phase and aweme_detail is None:
-                    aweme_detail = _extract_douyin_ssr_aweme(page)
+                    current_page_url = _page_url_str() or current_page_url
+                    aweme_detail = _extract_douyin_ssr_aweme(page, target_vid=target_vid)
                     if aweme_detail is not None:
                         break
                     dom_cdn_urls, dom_title = _extract_douyin_dom_streams(page, target_vid=target_vid)
-                    if dom_cdn_urls or network_cdn_urls:
+                    matched_dom = [u for u in dom_cdn_urls if not target_vid or target_vid in u]
+                    if matched_dom or matched_network_urls:
                         break
                     page.wait_for_timeout(1200)
             except Exception:
                 pass
 
+        current_page_url = _page_url_str() or current_page_url
         try:
             ctx_cookies = list(session.context.cookies() or [])
         except Exception:
             ctx_cookies = list(cookies)
 
-    cdn_urls = (
-        _extract_douyin_cdn_urls(aweme_detail)
-        if aweme_detail
-        else _clean_douyin_stream_candidates(dom_cdn_urls + network_cdn_urls, target_vid=target_vid)
-    )
+    # Guard against Douyin redirecting to homepage/feed and trapping a recommended movie clip
+    if (
+        aweme_detail is None
+        and target_vid
+        and current_page_url.startswith("http")
+        and target_vid not in current_page_url
+        and not matched_network_urls
+    ):
+        raise RuntimeError(
+            f"Douyin chuyển hướng khỏi video mục tiêu (cần ID {target_vid}, trang hiện tại: {current_page_url[:90]}). "
+            "Cookie Douyin có thể hết hạn hoặc bị xác minh — từ chối tải nhầm video đề xuất."
+        )
+
+    if aweme_detail:
+        cdn_urls = _extract_douyin_cdn_urls(aweme_detail)
+    else:
+        # Never blindly accept unverified generic_network_urls if Douyin navigated away from target_vid
+        fallback_net = matched_network_urls if (target_vid and matched_network_urls) else (
+            generic_network_urls if (not target_vid or not current_page_url.startswith("http") or target_vid in current_page_url) else []
+        )
+        cdn_urls = _clean_douyin_stream_candidates(dom_cdn_urls + fallback_net, target_vid=target_vid)
+
     if not aweme_detail and not cdn_urls:
         if not cookies:
             raise RuntimeError(
@@ -681,7 +744,7 @@ def download_douyin_with_playwright(
                 "Vui lòng dán cookie Douyin và bấm 'Lưu và sử dụng'."
             )
         raise RuntimeError(
-            "Không lấy được dữ liệu video Douyin từ Playwright Chrome (có thể cookie hết hạn hoặc bị chặn xác minh)."
+            "Không lấy được dữ liệu video Douyin đúng ID mục tiêu từ Playwright Chrome (có thể cookie hết hạn hoặc bị chặn xác minh)."
         )
 
     if not cdn_urls:
@@ -692,27 +755,66 @@ def download_douyin_with_playwright(
         "User-Agent": PlaywrightSessionManager.DEFAULT_USER_AGENT,
         "Referer": "https://www.douyin.com/",
     }
-    _stream_download_file(
-        cdn_urls,
-        dest_path,
-        headers=headers,
-        jar=jar,
-        min_bytes=50 * 1024,
-        http_get=http_get,
-    )
 
-    media_info = validate_downloaded_media(str(dest_path), ffmpeg_exe=ffmpeg_exe)
+    # Try candidates until we get a valid video WITH audio (avoiding 4K silent video-only streams if muxed exists)
+    media_info: Dict[str, Any] = {}
+    silent_fallback_path = work_path / "_silent_fallback.mp4"
+    silent_fallback_info: Optional[Dict[str, Any]] = None
+    last_dl_err = ""
+    try:
+        for cand_idx, cand_url in enumerate(cdn_urls):
+            try:
+                _stream_download_file(
+                    [cand_url],
+                    dest_path,
+                    headers=headers,
+                    jar=jar,
+                    min_bytes=50 * 1024,
+                    http_get=http_get,
+                )
+                probe_res = validate_downloaded_media(str(dest_path), ffmpeg_exe=ffmpeg_exe)
+                if probe_res.get("probed") and not probe_res.get("has_audio") and cand_idx < len(cdn_urls) - 1:
+                    _log(f"⚠️ Candidate #{cand_idx + 1} là luồng câm (has_audio=False, {probe_res.get('width')}x{probe_res.get('height')}), thử luồng khác có tiếng...")
+                    if silent_fallback_info is None:
+                        shutil.copy2(dest_path, silent_fallback_path)
+                        silent_fallback_info = probe_res
+                    continue
+                media_info = probe_res
+                break
+            except Exception as exc:
+                last_dl_err = str(exc)
+                continue
+        if not media_info:
+            if silent_fallback_info is not None and silent_fallback_path.exists():
+                os.replace(silent_fallback_path, dest_path)
+                media_info = silent_fallback_info
+            else:
+                raise RuntimeError(f"Tải luồng CDN Douyin thất bại: {last_dl_err or 'unknown error'}")
+    finally:
+        if silent_fallback_path.exists():
+            try:
+                silent_fallback_path.unlink()
+            except OSError:
+                pass
+
+    verified_aid = str((aweme_detail or {}).get("aweme_id") or target_vid)
     dur_raw = ((aweme_detail or {}).get("video") or {}).get("duration") or (aweme_detail or {}).get("duration") or 0
     dur_fallback = (float(dur_raw) / 1000.0) if float(dur_raw) > 1000 else float(dur_raw)
     raw_title = (aweme_detail or {}).get("desc") or dom_title or "Video Douyin"
     clean_title = re.sub(r"\s*-\s*抖音\s*$", "", str(raw_title)).strip() or "Video Douyin"
+    _log(
+        f"✅ [Douyin] Đã xác thực ID={verified_aid or '?'} | "
+        f"{media_info.get('width', 0)}x{media_info.get('height', 0)} | "
+        f"{round(float(media_info.get('duration') or dur_fallback), 1)}s | audio={media_info.get('has_audio')}"
+    )
     return {
         "video_path": str(dest_path),
         "title": clean_title,
-        "duration": media_info["duration"] or dur_fallback,
-        "width": media_info["width"],
-        "height": media_info["height"],
-        "has_audio": media_info["has_audio"],
+        "verified_aweme_id": verified_aid,
+        "duration": media_info.get("duration") or dur_fallback,
+        "width": media_info.get("width", 0),
+        "height": media_info.get("height", 0),
+        "has_audio": media_info.get("has_audio", False),
         "downloader": "playwright",
     }
 

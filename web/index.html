@@ -516,10 +516,10 @@
                         @error="$event.target.style.display='none'"
                         class="w-full h-full object-cover pointer-events-none">
 
-                      <!-- Multi-box AI OCR overlay khi chế độ AI OCR đang bật -->
+                      <!-- Multi-box AI OCR overlay khi chế độ AI OCR đang bật (hiển thị tối đa 3 vùng đại diện gọn) -->
                       <template v-if="reupSettings.subtitle_cover_mode !== 'none' && (selectedReupJob.mask_mode || 'auto_ocr') !== 'manual'">
                         <template v-if="(selectedReupJob.mask_boxes || []).length">
-                          <div v-for="(box, bIdx) in selectedReupJob.mask_boxes" :key="'ocrb-' + bIdx"
+                          <div v-for="(box, bIdx) in (selectedReupJob.mask_boxes || []).slice(0, 3)" :key="'ocrb-' + bIdx"
                             :style="{ left: ((box.x_percent || 0.03) * 100) + '%', width: ((box.width_percent || 0.94) * 100) + '%', top: ((box.y_percent || 0.72) * 100) + '%', height: ((box.height_percent || 0.14) * 100) + '%' }"
                             :title="box.sample_text || ('AI OCR #' + (bIdx + 1))"
                             class="absolute border-2 border-dashed border-emerald-400 bg-emerald-500/20 pointer-events-none flex items-center justify-center text-[10px] font-bold text-white px-1 text-center">
@@ -620,11 +620,36 @@
                 </div>
 
                 <div v-if="selectedReupJob.detected_subtitle_band?.detected" class="p-2 rounded bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-400">
-                  🎯 AI OCR ({{ selectedReupJob.detected_subtitle_band.source }}): {{ (selectedReupJob.mask_boxes || []).length || 1 }} vùng chữ • Y={{ Math.round((selectedReupJob.detected_subtitle_band.mask_y_percent || 0.72) * 100) }}% • Cao {{ Math.round((selectedReupJob.detected_subtitle_band.mask_height_percent || 0.14) * 100) }}%
+                  🎯 AI OCR ({{ selectedReupJob.detected_subtitle_band.source }}):
+                  <template v-if="(selectedReupJob.dynamic_mask_tracks || []).length">
+                    {{ selectedReupJob.dynamic_mask_tracks.length }} đoạn sub động (chỉ che khi hiện chữ, bỏ qua {{ selectedReupJob.detected_subtitle_band.ignored_watermarks_count || 0 }} logo góc)
+                  </template>
+                  <template v-else>
+                    {{ (selectedReupJob.mask_boxes || []).length || 1 }} vùng chữ • Y={{ Math.round((selectedReupJob.detected_subtitle_band.mask_y_percent || 0.72) * 100) }}% • Cao {{ Math.round((selectedReupJob.detected_subtitle_band.mask_height_percent || 0.14) * 100) }}%
+                  </template>
                 </div>
-                <div v-if="(selectedReupJob.logs || []).length" class="p-2.5 rounded-lg bg-slate-900 text-slate-200 font-mono text-[10px] max-h-40 overflow-y-auto space-y-1">
-                  <div class="font-bold text-cyan-300 mb-1">📜 Tiến độ xử lý &amp; TTS từng câu:</div>
-                  <div v-for="(lg, lIdx) in selectedReupJob.logs" :key="'rlog-' + lIdx">{{ lg }}</div>
+
+                <!-- Khung Log Chi Tiết Luôn Hiển Thị Cho Mọi Job (Đang chạy / Hoàn thành / Lỗi) -->
+                <div class="reup-live-logs-panel p-2.5 rounded-xl bg-slate-950/90 border border-slate-700/70 text-slate-200 font-mono text-[10px] space-y-1.5">
+                  <div class="flex items-center justify-between gap-2 pb-1 border-b border-slate-800">
+                    <span class="font-bold text-cyan-300">📜 Nhật ký chạy Job (Live Logs)</span>
+                    <div class="flex items-center gap-1.5">
+                      <span class="px-1.5 py-0.5 rounded bg-slate-800 text-[9px] uppercase">{{ selectedReupJob.status }} · {{ selectedReupJob.progress || 0 }}%</span>
+                      <button type="button" @click="copySelectedReupLogs()" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[9px] text-slate-200 cursor-pointer">📋 Copy Log</button>
+                    </div>
+                  </div>
+                  <div v-if="selectedReupJob.error" class="p-2 rounded bg-rose-500/15 border border-rose-500/40 text-rose-300 whitespace-pre-wrap break-all select-all">
+                    ❌ Lỗi chi tiết: {{ selectedReupJob.error }}
+                  </div>
+                  <div class="max-h-48 overflow-y-auto space-y-1 pr-1">
+                    <div v-if="!(selectedReupJob.logs || []).length" class="text-slate-400 italic py-1">
+                      {{ selectedReupJob.message || 'Chưa có log chi tiết — nhật ký tải nguồn, OCR, TTS &amp; FFmpeg sẽ tự hiện tại đây.' }}
+                    </div>
+                    <div v-for="(lg, lIdx) in (selectedReupJob.logs || [])" :key="'rlog-' + lIdx"
+                      :class="['break-words leading-relaxed', String(lg).includes('❌') || String(lg).includes('Lỗi') ? 'text-rose-400' : (String(lg).includes('⚠️') ? 'text-amber-300' : (String(lg).includes('✅') || String(lg).includes('🎉') ? 'text-emerald-300' : 'text-slate-200'))]">
+                      {{ lg }}
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -793,10 +818,44 @@
       <div class="datta-card p-6 space-y-5">
         <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70 pb-3">
           <div>
-            <h2 class="text-base font-bold">⚙️ Cài đặt Reup Studio (Độc lập hoàn toàn với Threads Studio)</h2>
-            <p class="text-xs opacity-70">Lưu tại <code>data/reup_settings.json</code> — áp dụng cho toàn bộ Job Reup Douyin, Bilibili, TikTok, YouTube &amp; Facebook.</p>
+            <h2 class="text-base font-bold">⚙️ Cài đặt Reup Studio (Độc lập từng Profile)</h2>
+            <p class="text-xs opacity-70">Mặc định lưu tại <code>data/reup_settings.json</code>; cấu hình riêng từng Profile lưu tại <code>data/reup_profile_settings.json</code>.</p>
           </div>
-          <button type="button" @click="saveReupSettings()" class="px-4 py-2 rounded-lg text-xs datta-btn-teal cursor-pointer">💾 Lưu Cài Đặt Reup</button>
+          <button type="button" @click="saveReupSettings()" class="px-4 py-2 rounded-lg text-xs datta-btn-teal cursor-pointer">
+            {{ activeReupSettingsProfile === '__global__' ? '💾 Lưu Mặc Định Chung' : ('💾 Lưu Cho Profile: ' + (apFindVaultProfile('reup', activeReupSettingsProfile)?.name || activeReupSettingsProfile)) }}
+          </button>
+        </div>
+
+        <!-- Thanh chọn Profile cấu hình riêng -->
+        <div class="p-3.5 rounded-xl border border-[#789575]/40 bg-[#789575]/10 space-y-2.5 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="font-bold">🎯 Đang cài đặt cho Profile:</div>
+            <div class="flex flex-wrap items-center gap-2">
+              <div v-if="activeReupSettingsProfile !== '__global__'" class="flex items-center gap-1.5">
+                <select v-model="copyFromReupProfile" class="glass-input rounded-lg px-2 py-1 text-[11px]">
+                  <option value="">-- Copy cấu hình từ... --</option>
+                  <option value="__global__">🌐 Mặc định chung (Global)</option>
+                  <option v-for="rp in (vaultProfiles.reup || []).filter(p => p.slug !== activeReupSettingsProfile)" :key="'cp-' + rp.slug" :value="rp.slug">👤 {{ rp.name }}</option>
+                </select>
+                <button type="button" @click="copyReupProfileSettings()" :disabled="!copyFromReupProfile" class="px-2.5 py-1 rounded-lg border border-slate-500/40 text-[11px] font-semibold cursor-pointer disabled:opacity-40">📋 Áp dụng</button>
+                <button v-if="reupCustomizedProfiles.includes(activeReupSettingsProfile)" type="button" @click="resetActiveReupProfileSettings()" class="px-2.5 py-1 rounded-lg border border-rose-500/40 text-rose-400 text-[11px] font-semibold cursor-pointer">↩️ Về mặc định chung</button>
+              </div>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" @click="loadReupSettings('__global__')"
+              :class="['px-3 py-1.5 rounded-lg border font-semibold cursor-pointer transition', activeReupSettingsProfile === '__global__' ? 'datta-btn-teal border-transparent' : 'border-slate-500/35 opacity-85 hover:opacity-100']">
+              🌐 Mặc định chung (Global)
+            </button>
+            <button v-for="rp in (vaultProfiles.reup || [])" :key="'rset-' + rp.slug" type="button" @click="loadReupSettings(rp.slug)"
+              :class="['px-3 py-1.5 rounded-lg border font-semibold cursor-pointer transition inline-flex items-center gap-1.5', activeReupSettingsProfile === rp.slug ? 'datta-btn-purple border-transparent' : 'border-slate-500/35 opacity-85 hover:opacity-100']">
+              <span>👤 {{ rp.name }}</span>
+              <span v-if="reupCustomizedProfiles.includes(rp.slug)" class="w-2 h-2 rounded-full bg-emerald-400" title="Đã tùy chỉnh riêng cho Profile này"></span>
+            </button>
+          </div>
+          <div class="text-[11px] opacity-75">
+            Khi chạy Reup theo lô có cả video của Profile A và Profile B, mỗi video sẽ tự động dùng đúng giọng đọc, tone dịch, BGM và cấu hình che sub của Profile đó.
+          </div>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-5 text-xs">
@@ -828,6 +887,10 @@
                 <input type="checkbox" v-model="reupSettings.auto_fit_speed" class="accent-sky-600">
                 <span>Tự động co tốc độ TTS khớp thời lượng câu gốc (max {{ reupSettings.max_fit_speed || 1.35 }}x)</span>
               </label>
+              <div class="col-span-2">
+                <label class="block opacity-70 mb-1">Ghi chú / Prompt hướng dẫn AI riêng cho Profile này (tùy chọn)</label>
+                <textarea v-model="reupSettings.custom_prompt_default" rows="2" placeholder="VD: Luôn gọi tên kênh là Gấu Review Động Vật, văn phong hồi hộp kịch tính..." class="w-full glass-input rounded-lg px-2.5 py-1.5 text-xs"></textarea>
+              </div>
               <div class="col-span-2 pt-2 border-t border-slate-500/20">
                 <button type="button" @click="showTranslationProfilesEditor = !showTranslationProfilesEditor; if (showTranslationProfilesEditor) loadTranslationProfiles();"
                   class="text-[11px] font-semibold text-emerald-400 hover:underline cursor-pointer">
@@ -928,12 +991,24 @@
                 </select>
               </div>
               <div class="col-span-2">
+                <label class="block opacity-70 mb-1">Chế độ theo dõi AI OCR (Tracking phụ đề)</label>
+                <select v-model="reupSettings.ocr_tracking_mode" class="w-full glass-input rounded-lg px-2 py-1.5">
+                  <option value="dynamic_sub_only">🎯 Tracking phụ đề động (Sub tới đâu che tới đó, hết sub hết che)</option>
+                  <option value="static_sub_only">▬ Che cố định đúng dải phụ đề (bỏ qua logo/watermark góc)</option>
+                  <option value="all_text">🔲 Quét che mọi vùng chữ trên màn hình</option>
+                </select>
+              </div>
+              <div class="col-span-2">
                 <label class="block opacity-70 mb-1">Vị trí đặt Sub Việt mới mặc định</label>
                 <select v-model="reupSettings.subtitle_position_mode" class="w-full glass-input rounded-lg px-2 py-1.5">
                   <option value="at_old_sub">📍 Đặt ngay trên vùng che sub cũ</option>
                   <option value="below_video">⬇️ Đặt phía dưới khung video (khi video ngang blur_bg)</option>
                 </select>
               </div>
+              <label class="col-span-2 flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" v-model="reupSettings.mask_ignore_watermarks" class="accent-emerald-600">
+                <span>🚫 Tự động bỏ qua logo / watermark tĩnh nhỏ ở góc video</span>
+              </label>
               <label class="col-span-2 flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" v-model="reupSettings.auto_sync_manual_mask_to_settings" class="accent-[#789575]">
                 <span>Tự chỉnh cỡ chữ &amp; Setup theo kích thước khung che vừa kéo thủ công</span>
@@ -7301,6 +7376,7 @@
             voice: 'capcut:BV075_streaming',
             rate: '+15%',
             translation_mode: 'genz_viet',
+            custom_prompt_default: '',
             auto_fit_speed: true,
             max_fit_speed: 1.35,
             original_volume: 0.0,
@@ -7308,6 +7384,8 @@
             bgm_volume: 0.30,
             mask_mode: 'auto_ocr',
             ocr_engine: 'auto',
+            ocr_tracking_mode: 'dynamic_sub_only',
+            mask_ignore_watermarks: true,
             auto_detect_sub_box: true,
             subtitle_cover_mode: 'blur_band',
             mask_x_percent: 0.04,
@@ -7331,6 +7409,9 @@
             default_profile_slug: 'default',
             auto_profile_by_creator: true
           },
+          activeReupSettingsProfile: '__global__',
+          reupCustomizedProfiles: [],
+          copyFromReupProfile: '',
           creatorCrawler: {
             summary: {
               total_videos: 0,
@@ -12391,10 +12472,28 @@
             await this.loadReupJobs();
           }
         },
-        async loadReupSettings() {
+        async copySelectedReupLogs() {
+          if (!this.selectedReupJob) return;
+          const lines = [];
+          if (this.selectedReupJob.error) lines.push('ERROR: ' + this.selectedReupJob.error);
+          (this.selectedReupJob.logs || []).forEach(l => lines.push(l));
+          const text = lines.join(String.fromCharCode(10)) || (this.selectedReupJob.message || '');
           try {
+            await navigator.clipboard.writeText(text);
+            this.notify('📋 Đã copy toàn bộ Log Job!', 'success');
+          } catch (e) {
+            this.notify('Không thể copy tự động: ' + e, 'warning');
+          }
+        },
+        async loadReupSettings(profileSlug = null) {
+          if (profileSlug !== null && profileSlug !== undefined) {
+            this.activeReupSettingsProfile = String(profileSlug || '__global__');
+          }
+          const targetProf = this.activeReupSettingsProfile || '__global__';
+          try {
+            const qs = targetProf !== '__global__' ? ('?profile_slug=' + encodeURIComponent(targetProf)) : '';
             const [sRes, mRes] = await Promise.all([
-              fetch('/api/reup/settings'),
+              fetch('/api/reup/settings' + qs),
               fetch('/api/reup/memes')
             ]);
             const sData = await sRes.json();
@@ -12403,6 +12502,9 @@
               if (sData.settings.voice) this.reup.voice = sData.settings.voice;
               if (sData.settings.translation_mode) this.reup.translationMode = sData.settings.translation_mode;
               if (sData.settings.frame_mode) this.reup.frameMode = sData.settings.frame_mode;
+              if (sData.settings.bgm_choice) this.reup.bgmChoice = sData.settings.bgm_choice;
+              if (sData.settings.original_volume !== undefined) this.reup.originalVolume = Number(sData.settings.original_volume);
+              if (Array.isArray(sData.customized_profiles)) this.reupCustomizedProfiles = sData.customized_profiles;
             }
             const mData = await mRes.json();
             if (mData.success && Array.isArray(mData.memes)) {
@@ -12417,8 +12519,10 @@
         },
         async saveReupSettings() {
           try {
+            const targetProf = this.activeReupSettingsProfile || '__global__';
             const payload = {
               ...this.reupSettings,
+              profile_slug: targetProf,
               voice: this.reup.voice,
               translation_mode: this.reup.translationMode,
               frame_mode: this.reup.frameMode,
@@ -12435,11 +12539,56 @@
             });
             const data = await res.json();
             if (data.success && data.settings) {
-              this.reupSettings = data.settings;
-              this.notify('✅ Đã lưu Bộ Cài Đặt Reup độc lập!', 'success');
+              this.reupSettings = { ...this.reupSettings, ...data.settings };
+              if (Array.isArray(data.customized_profiles)) this.reupCustomizedProfiles = data.customized_profiles;
+              this.notify(
+                targetProf === '__global__'
+                  ? '✅ Đã lưu Bộ Cài Đặt Reup Mặc Định Chung!'
+                  : ('✅ Đã lưu Cài Đặt Reup riêng cho Profile: ' + targetProf),
+                'success'
+              );
             }
           } catch (e) {
             this.notify('❌ Lỗi lưu cài đặt Reup: ' + e.message, 'error');
+          }
+        },
+        async resetActiveReupProfileSettings() {
+          const targetProf = this.activeReupSettingsProfile;
+          if (!targetProf || targetProf === '__global__') return;
+          try {
+            const res = await fetch('/api/reup/settings/profile/' + encodeURIComponent(targetProf), { method: 'DELETE' });
+            const data = await res.json();
+            if (data.success) {
+              if (Array.isArray(data.customized_profiles)) this.reupCustomizedProfiles = data.customized_profiles;
+              await this.loadReupSettings(targetProf);
+              this.notify('↩️ Đã đưa Profile "' + targetProf + '" về cấu hình mặc định chung.', 'info');
+            }
+          } catch (e) {
+            this.notify('❌ Lỗi reset profile: ' + e.message, 'error');
+          }
+        },
+        async copyReupProfileSettings() {
+          const dst = this.activeReupSettingsProfile;
+          const src = this.copyFromReupProfile;
+          if (!dst || dst === '__global__' || !src) return;
+          try {
+            const res = await fetch('/api/reup/settings/copy', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ src_profile_slug: src, dst_profile_slug: dst })
+            });
+            const data = await res.json();
+            if (data.success && data.settings) {
+              this.reupSettings = { ...this.reupSettings, ...data.settings };
+              if (Array.isArray(data.customized_profiles)) this.reupCustomizedProfiles = data.customized_profiles;
+              if (data.settings.voice) this.reup.voice = data.settings.voice;
+              if (data.settings.translation_mode) this.reup.translationMode = data.settings.translation_mode;
+              if (data.settings.frame_mode) this.reup.frameMode = data.settings.frame_mode;
+              if (data.settings.bgm_choice) this.reup.bgmChoice = data.settings.bgm_choice;
+              this.notify('📋 Đã copy cấu hình từ "' + src + '" sang "' + dst + '"!', 'success');
+            }
+          } catch (e) {
+            this.notify('❌ Lỗi copy cấu hình: ' + e.message, 'error');
           }
         },
         async startReupPipeline(singleUrl = null) {

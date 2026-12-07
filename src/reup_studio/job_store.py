@@ -151,6 +151,7 @@ def create_job(
         "target_account_ids": [str(a).strip() for a in (target_account_ids or []) if str(a).strip()],
         "mask_mode": eff_mask_mode,
         "mask_boxes": [],
+        "dynamic_mask_tracks": [],
         "manual_mask_boxes": [],
         "source_width": 0,
         "source_height": 0,
@@ -231,8 +232,11 @@ def append_log(
     progress: Optional[int] = None,
     work_root: Optional[str | Path] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Append a timestamped log line to a Reup Studio job (keeps latest 80 lines)."""
+    """Append a timestamped log line to a Reup Studio job (keeps latest 150 lines)."""
     path = _job_json_path(job_id, work_root)
+    txt = str(line or "").strip()
+    if txt and not txt.startswith("["):
+        txt = f"[{datetime.now().strftime('%H:%M:%S')}] {txt}"
     with _store_lock:
         if not path.exists():
             return None
@@ -241,8 +245,9 @@ def append_log(
         except Exception:
             return None
         logs = list(job.get("logs") or [])
-        logs.append(str(line))
-        job["logs"] = logs[-80:]
+        if txt:
+            logs.append(txt)
+        job["logs"] = logs[-150:]
         if message is not None:
             job["message"] = str(message)
         if progress is not None:

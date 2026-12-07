@@ -25,6 +25,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -927,17 +928,27 @@ def download_video_from_url(
     work_dir: str,
     browser_cookies: str = "",
     custom_cookies: str = "",
+    log_cb: Optional[Callable[[str], None]] = None,
 ) -> str:
     """
     Tải video từ link (YouTube/TikTok/Douyin/Bilibili/FB) về work_dir/source.mp4.
     - Douyin: ưu tiên Playwright Authenticated Chrome (intercept API + CDN), fallback yt-dlp.
     - Bilibili: thử yt-dlp trước, nếu bị HTTP 403/chặn tự động chuyển sang Playwright Chrome + DASH FFmpeg merge.
     """
+    def _emit(msg: str, level: str = "INFO") -> None:
+        default_tracker.log(msg, level=level)
+        if log_cb:
+            try:
+                log_cb(msg)
+            except Exception:
+                pass
+
     os.makedirs(work_dir, exist_ok=True)
     clean_url = normalize_video_url(url)
     out_tpl = os.path.join(work_dir, "source.%(ext)s")
     ffmpeg_exe = get_ffmpeg_exe()
     plat = _detect_platform_from_url(clean_url)
+    _emit(f"⬇️ [Tải nguồn] Nền tảng={plat} | URL={clean_url}")
 
     auth_args = _build_ytdlp_auth_and_net_args(clean_url, browser_cookies=browser_cookies, custom_cookies=custom_cookies)
 
@@ -950,12 +961,16 @@ def download_video_from_url(
                 work_dir,
                 custom_cookies=custom_cookies,
                 ffmpeg_exe=ffmpeg_exe,
+                log_cb=log_cb,
             )
             default_tracker.update_progress(24, "Đã tải xong video Douyin qua Playwright.")
-            default_tracker.log("Đã tải video Douyin qua Playwright Authenticated Chrome.")
+            _emit(
+                f"Đã tải video Douyin (ID={pw_res.get('verified_aweme_id') or '?'}) "
+                f"{pw_res.get('width', 0)}x{pw_res.get('height', 0)} | {round(float(pw_res.get('duration') or 0), 1)}s | audio={pw_res.get('has_audio')}"
+            )
             return pw_res["video_path"]
         except Exception as pw_err:
-            default_tracker.log(f"⚠️ Playwright Douyin chưa tải được ({pw_err}), thử fallback yt-dlp...", level="WARN")
+            _emit(f"⚠️ Playwright Douyin chưa tải được ({pw_err}), thử fallback yt-dlp...", level="WARN")
 
     format_candidates = [
         "bv*[vcodec^=avc][height<=1080]+ba/bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b",
@@ -1376,13 +1391,13 @@ def extract_and_translate_segments(
         with open(audio_mp3, "rb") as f:
             parts.append(types.Part.from_bytes(data=f.read(), mime_type="audio/mp3"))
     else:
-        # Fallback trích 6 frame đại diện khi video câm
+        # Fallback trích 6 frame đại diện khi video câm (scale <= 960px để không timeout trên 4K)
         frames_dir = os.path.join(work_dir, "vision_frames")
         os.makedirs(frames_dir, exist_ok=True)
         fps_expr = f"6/{max(duration_sec, 6.0):.2f}"
         subprocess.run(
-            [ffmpeg_exe, "-y", "-nostdin", "-i", video_path, "-vf", f"fps={fps_expr}", "-frames:v", "6", "-q:v", "4", os.path.join(frames_dir, "f_%02d.jpg")],
-            capture_output=True, timeout=30
+            [ffmpeg_exe, "-y", "-nostdin", "-i", video_path, "-vf", f"fps={fps_expr},scale=960:-2", "-frames:v", "6", "-q:v", "4", os.path.join(frames_dir, "f_%02d.jpg")],
+            capture_output=True, timeout=90
         )
         for fn in sorted(os.listdir(frames_dir)):
             fp = os.path.join(frames_dir, fn)
@@ -2084,12 +2099,18 @@ def compute_effective_subtitle_layout(
             b for b in (mask_boxes or [])
             if isinstance(b, dict) and b.get("y_percent") is not None and b.get("height_percent") is not None
         ]
-        # Prefer explicit bottom_sub or lowest persistent box on screen
+        # Prefer explicit bottom_sub (>= 45% height) and pick widest/most representative box
         target_box: Dict[str, Any]
         if valid_boxes:
-            bottom_cands = [b for b in valid_boxes if str(b.get("region") or "").lower() == "bottom_sub"]
-            target_box = bottom_cands[0] if bottom_cands else max(
-                valid_boxes, key=lambda b: float(b.get("y_percent") or 0.0) + float(b.get("height_percent") or 0.0)
+            bottom_cands = [
+                b for b in valid_boxes
+                if str(b.get("region") or "").lower() == "bottom_sub"
+                or (float(b.get("y_percent") or 0.0) + float(b.get("height_percent") or 0.0) / 2.0) >= 0.45
+            ]
+            pool = bottom_cands or valid_boxes
+            target_box = max(
+                pool,
+                key=lambda b: (float(b.get("width_percent") or 0.0), float(b.get("y_percent") or 0.0)),
             )
         else:
             target_box = {
@@ -2107,11 +2128,15 @@ def compute_effective_subtitle_layout(
             mirror_video=mirror_video,
         )
         eff_y = max(0.08, min(0.94, (by + bh * 0.85) / float(out_h)))
-        ml = max(48, min(280, bx + 16))
-        mr = max(48, min(280, (out_w - (bx + bw)) + 16))
-        if (ml + mr) > (out_w - 300):
-            ml = 60
-            mr = 60
+        # Keep subtitles balanced & centered; only hug mask edges when mask is centered & >= 55% wide
+        is_centered_wide = bw >= (out_w * 0.55) and abs((bx + bw / 2.0) - (out_w / 2.0)) <= (out_w * 0.14)
+        if is_centered_wide:
+            ml = max(48, min(220, bx + 16))
+            mr = max(48, min(220, (out_w - (bx + bw)) + 16))
+            if (ml + mr) > (out_w - 420):
+                ml, mr = 60, 60
+        else:
+            ml, mr = 60, 60
         return {"subtitle_y_percent": round(eff_y, 3), "margin_l": ml, "margin_r": mr, "mode": "at_old_sub"}
 
     # `below_video`
@@ -2192,7 +2217,7 @@ def render_reup_video(
         filters.append(f"{cur}{','.join(anti_ops)}[anti_v]")
         cur = "[anti_v]"
 
-    # 3. Che chữ / phụ đề cũ (hỗ trợ đa vùng AI OCR mask_boxes[] hoặc 1 vùng thủ công)
+    # 3. Che chữ / phụ đề cũ (hỗ trợ cả che động enable='between(t,s,e)' lẫn tĩnh)
     cover_mode = (subtitle_cover_mode or "blur_band").lower()
     if mask_old_sub and cover_mode != "none":
         raw_boxes = [
@@ -2206,33 +2231,59 @@ def render_reup_video(
                 "width_percent": 0.94,
                 "height_percent": mask_height_percent,
             }]
-        for idx_b, box in enumerate(raw_boxes):
-            band_x, band_y, band_w, band_h = _compute_subtitle_mask_rect(
-                src_w, src_h, out_w, out_h, frame_mode, crop_ratio,
-                float(box.get("y_percent") or mask_y_percent),
-                float(box.get("height_percent") or mask_height_percent),
-                mask_x_percent=float(box.get("x_percent") if box.get("x_percent") is not None else 0.03),
-                mask_width_percent=float(box.get("width_percent") if box.get("width_percent") is not None else 0.94),
-                mirror_video=mirror_video,
-            )
-            out_lbl = f"[masked_v_{idx_b}]"
-            if cover_mode == "solid_box":
-                op = max(0.1, min(float(mask_bg_opacity or 0.75), 1.0))
-                filters.append(f"{cur}drawbox=x={band_x}:y={band_y}:w={band_w}:h={band_h}:color=black@{op:.2f}:t=fill{out_lbl}")
-                cur = out_lbl
-            else:
-                low_w = max(48, band_w // 12)
-                low_h = max(24, band_h // 4)
-                blur_r = max(1, min(3, min(low_w, low_h) // 4))
-                m_lbl = f"[main_s_{idx_b}]"
-                s_lbl = f"[sub_s_{idx_b}]"
-                b_lbl = f"[blur_band_{idx_b}]"
-                filters.append(f"{cur}split=2{m_lbl}{s_lbl}")
-                filters.append(
-                    f"{s_lbl}crop={band_w}:{band_h}:{band_x}:{band_y},"
-                    f"scale={low_w}:{low_h},boxblur={blur_r}:2,scale={band_w}:{band_h}:flags=bilinear,eq=brightness=-0.22{b_lbl}"
+        if cover_mode == "solid_box":
+            op = max(0.1, min(float(mask_bg_opacity or 0.75), 1.0))
+            for idx_b, box in enumerate(raw_boxes):
+                band_x, band_y, band_w, band_h = _compute_subtitle_mask_rect(
+                    src_w, src_h, out_w, out_h, frame_mode, crop_ratio,
+                    float(box.get("y_percent") or mask_y_percent),
+                    float(box.get("height_percent") or mask_height_percent),
+                    mask_x_percent=float(box.get("x_percent") if box.get("x_percent") is not None else 0.03),
+                    mask_width_percent=float(box.get("width_percent") if box.get("width_percent") is not None else 0.94),
+                    mirror_video=mirror_video,
                 )
-                filters.append(f"{m_lbl}{b_lbl}overlay={band_x}:{band_y}{out_lbl}")
+                s_t = box.get("start_sec")
+                e_t = box.get("end_sec")
+                en_part = (
+                    f":enable='between(t,{float(s_t):.2f},{float(e_t):.2f})'"
+                    if (s_t is not None and e_t is not None and float(e_t) > float(s_t))
+                    else ""
+                )
+                out_lbl = f"[masked_v_{idx_b}]"
+                filters.append(f"{cur}drawbox=x={band_x}:y={band_y}:w={band_w}:h={band_h}:color=black@{op:.2f}:t=fill{en_part}{out_lbl}")
+                cur = out_lbl
+        else:
+            # Build ONE downscaled blurred canvas and split for all temporal/static blur boxes (fast & low RAM)
+            n_boxes = len(raw_boxes)
+            filters.append(f"{cur}split=2[cur_unblurred][cur_for_blur]")
+            blur_out_lbl = "[fb_0]" if n_boxes == 1 else "[full_blur_src]"
+            filters.append(
+                f"[cur_for_blur]scale=270:480,boxblur=3:2,scale={out_w}:{out_h}:flags=bilinear,eq=brightness=-0.22{blur_out_lbl}"
+            )
+            if n_boxes > 1:
+                fb_outs = "".join(f"[fb_{i}]" for i in range(n_boxes))
+                filters.append(f"[full_blur_src]split={n_boxes}{fb_outs}")
+            cur = "[cur_unblurred]"
+            for idx_b, box in enumerate(raw_boxes):
+                band_x, band_y, band_w, band_h = _compute_subtitle_mask_rect(
+                    src_w, src_h, out_w, out_h, frame_mode, crop_ratio,
+                    float(box.get("y_percent") or mask_y_percent),
+                    float(box.get("height_percent") or mask_height_percent),
+                    mask_x_percent=float(box.get("x_percent") if box.get("x_percent") is not None else 0.03),
+                    mask_width_percent=float(box.get("width_percent") if box.get("width_percent") is not None else 0.94),
+                    mirror_video=mirror_video,
+                )
+                s_t = box.get("start_sec")
+                e_t = box.get("end_sec")
+                en_ov = (
+                    f":enable='between(t,{float(s_t):.2f},{float(e_t):.2f})'"
+                    if (s_t is not None and e_t is not None and float(e_t) > float(s_t))
+                    else ""
+                )
+                b_lbl = f"[blur_band_{idx_b}]"
+                out_lbl = f"[masked_v_{idx_b}]"
+                filters.append(f"[fb_{idx_b}]crop={band_w}:{band_h}:{band_x}:{band_y}{b_lbl}")
+                filters.append(f"{cur}{b_lbl}overlay={band_x}:{band_y}{en_ov}{out_lbl}")
                 cur = out_lbl
 
     # 4. Chuẩn bị input phụ (meme overlays + logo)
@@ -2295,12 +2346,22 @@ def render_reup_video(
     if duration_sec <= 0 and target_dur > 0:
         duration_sec = target_dur
 
+    filter_str = ";".join(filters)
+    if len(filters) > 10 or len(filter_str) > 1500:
+        script_dir = os.path.dirname(ass_path) if ass_path else os.path.dirname(output_mp4)
+        os.makedirs(script_dir, exist_ok=True)
+        filter_script_path = os.path.join(script_dir, "ffmpeg_filter.txt")
+        with open(filter_script_path, "w", encoding="utf-8") as ff_f:
+            ff_f.write(filter_str)
+        fc_args = ["-filter_complex_script", filter_script_path]
+    else:
+        fc_args = ["-filter_complex", filter_str]
+
     cmd = [
         ffmpeg_exe, "-y", "-nostdin",
         "-i", source_video,
         "-i", mixed_audio_wav,
-    ] + extra_inputs + [
-        "-filter_complex", ";".join(filters),
+    ] + extra_inputs + fc_args + [
         "-map", "[outv]",
         "-map", "1:a",
         "-map_metadata", "-1",
@@ -2388,6 +2449,20 @@ def _find_valid_cached_source(work_dir: str) -> Optional[str]:
     return None
 
 
+def _extract_platform_video_id(source_url: str) -> str:
+    raw = str(source_url or "").strip()
+    m_dy = re.search(r"/video/(\d+)", raw)
+    if m_dy:
+        return m_dy.group(1)
+    m_modal = re.search(r"[?&]modal_id=(\d+)", raw)
+    if m_modal:
+        return m_modal.group(1)
+    m_bv = re.search(r"(BV[0-9A-Za-z]+)", raw)
+    if m_bv:
+        return m_bv.group(1)
+    return ""
+
+
 def _url_cache_meta_path(source_url: str) -> str:
     clean = normalize_video_url(source_url) or str(source_url or "").strip()
     digest = hashlib.sha256(clean.encode("utf-8", errors="ignore")).hexdigest()[:16]
@@ -2404,23 +2479,35 @@ def _find_cached_source_for_url(source_url: str) -> Optional[str]:
         cand = str((data or {}).get("source_video") or "").strip()
         if not cand or not os.path.isfile(cand) or os.path.getsize(cand) <= 10240:
             return None
+        expected_vid = _extract_platform_video_id(source_url)
+        cached_vid = str((data or {}).get("verified_video_id") or "").strip()
+        if expected_vid and cached_vid and cached_vid != expected_vid:
+            return None
         info = probe_video_info(cand)
-        if float(info.get("duration") or 0.0) > 0.0:
-            return cand
+        if float(info.get("duration") or 0.0) <= 0.0:
+            return None
+        # Reject suspiciously silent cached files for platforms that should carry narration/audio
+        if _detect_platform_from_url(source_url) in ("Douyin", "Bilibili") and ("has_audio" in info and not info.get("has_audio")):
+            return None
+        return cand
     except Exception:
         return None
-    return None
 
 
-def _save_cached_source_for_url(source_url: str, source_video: str) -> None:
+def _save_cached_source_for_url(source_url: str, source_video: str, *, verified_video_id: str = "") -> None:
     if not source_url or not source_video or not os.path.isfile(source_video):
         return
     try:
         if os.path.getsize(source_video) <= 10240:
             return
+        info = probe_video_info(source_video)
+        if _detect_platform_from_url(source_url) in ("Douyin", "Bilibili") and ("has_audio" in info and not info.get("has_audio")):
+            return
         meta_path = _url_cache_meta_path(source_url)
         payload = {
             "url": normalize_video_url(source_url) or str(source_url).strip(),
+            "verified_video_id": verified_video_id or _extract_platform_video_id(source_url),
+            "has_audio": bool(info.get("has_audio")),
             "source_video": os.path.abspath(source_video),
             "saved_at": int(time.time()),
         }
@@ -2448,9 +2535,18 @@ def run_reup_pipeline(
     stage_cb: Optional[Callable[[str, Optional[str]], None]] = None,
     reup_settings: Optional[Dict] = None,
     profile_slug: str = "default",
+    log_cb: Optional[Callable[[str, Optional[int], Optional[str]], None]] = None,
 ) -> Dict:
-    """Chạy trọn vẹn quy trình Reup 1 video từ URL theo Reup Settings độc lập."""
+    """Chạy trọn vẹn quy trình Reup 1 video từ URL theo Reup Settings độc lập (hỗ trợ Profile & Dynamic OCR)."""
     import reup_settings as rs_mod
+
+    def _emit_log(msg: str, progress: Optional[int] = None, step_msg: Optional[str] = None, level: str = "INFO") -> None:
+        default_tracker.log(msg, level=level)
+        if log_cb:
+            try:
+                log_cb(msg, progress, step_msg)
+            except Exception:
+                pass
 
     cfg = rs_mod.merge_with_defaults(reup_settings if reup_settings is not None else rs_mod.load_reup_settings())
     if voice is not None:
@@ -2484,20 +2580,28 @@ def run_reup_pipeline(
 
     if work_dir:
         work_dir = os.path.abspath(work_dir)
-        job_slug = os.path.basename(os.path.normpath(work_dir)) or f"reup_{int(time.time())}"
+        job_slug = os.path.basename(os.path.normpath(work_dir)) or f"reup_{int(time.time())}_{uuid.uuid4().hex[:6]}"
     else:
-        job_slug = f"reup_{int(time.time())}"
+        job_slug = f"reup_{int(time.time())}_{uuid.uuid4().hex[:6]}"
         work_dir = os.path.join(REUP_WORK_DIR, job_slug)
     os.makedirs(work_dir, exist_ok=True)
     os.makedirs(FINAL_DIR, exist_ok=True)
 
+    _emit_log(
+        f"⚙️ [Profile={profile_slug}] Voice={voice} | Tone={translation_mode} | Frame={frame_mode} | "
+        f"OCR={cfg.get('ocr_tracking_mode', 'dynamic_sub_only')} | SubPos={cfg.get('subtitle_position_mode', 'at_old_sub')}",
+        progress=10,
+    )
+
     source_video = _find_valid_cached_source(work_dir) or _find_cached_source_for_url(source_url)
     if source_video:
         default_tracker.start_step("script", f"Tái sử dụng video nguồn đã tải sẵn ({os.path.basename(source_video)})...", percent=18)
+        _emit_log(f"📦 [Cache] Tái sử dụng video nguồn hợp lệ: {source_video}", progress=18, step_msg="Đã nạp video từ cache")
         if stage_cb:
             stage_cb("downloaded", source_video)
     else:
         default_tracker.start_step("script", f"Đang tải video nguồn từ link: {source_url[:60]}...", percent=8)
+        _emit_log(f"🌐 [Download] Bắt đầu tải nguồn: {source_url}", progress=12, step_msg="Đang tải video nguồn...")
         if stage_cb:
             stage_cb("downloading", None)
         source_video = download_video_from_url(
@@ -2505,13 +2609,19 @@ def run_reup_pipeline(
             work_dir,
             browser_cookies=browser_cookies,
             custom_cookies=custom_cookies,
+            log_cb=lambda m: _emit_log(m),
         )
-        _save_cached_source_for_url(source_url, source_video)
+        _save_cached_source_for_url(source_url, source_video, verified_video_id=_extract_platform_video_id(source_url))
         if stage_cb:
             stage_cb("downloaded", source_video)
 
     vinfo = probe_video_info(source_video)
     dur_sec = vinfo.get("duration") or 0.0
+    _emit_log(
+        f"🎬 [Nguồn OK] {vinfo.get('width', 0)}x{vinfo.get('height', 0)} | {dur_sec:.1f}s | has_audio={vinfo.get('has_audio')} | dir={os.path.basename(work_dir)}",
+        progress=24,
+        step_msg=f"Đã tải xong ({dur_sec:.0f}s)",
+    )
 
     # Extract preview_frame.jpg early so Reup Editor always has source preview frame
     preview_frame_path = os.path.join(work_dir, "preview_frame.jpg")
@@ -2525,6 +2635,7 @@ def run_reup_pipeline(
         stage_cb("processing", source_video)
 
     default_tracker.start_step("cards", "Gemini AI đang nghe bóc thoại & dịch/viết lại kịch bản...", percent=28)
+    _emit_log(f"🧠 [AI Script] Bóc thoại & dịch theo tone `{translation_mode}`...", progress=30, step_msg="Đang bóc thoại & dịch kịch bản...")
     script_data = extract_and_translate_segments(
         source_video,
         work_dir,
@@ -2536,6 +2647,7 @@ def run_reup_pipeline(
     default_tracker.finish_step("cards")
 
     segments_in = list(script_data.get("segments", []))
+    _emit_log(f"✍️ [AI Script OK] Bóc được {len(segments_in)} câu thoại | Title: {script_data.get('video_title', '')[:60]}", progress=45)
     if cfg.get("enable_voice_cta") and cfg.get("voice_cta_text"):
         last_end = max((int(s.get("end_ms") or 0) for s in segments_in), default=0)
         segments_in.append({
@@ -2546,6 +2658,7 @@ def run_reup_pipeline(
         })
 
     default_tracker.start_step("tts", f"Đang lồng tiếng ({voice}) cho {len(segments_in)} câu...", percent=48)
+    _emit_log(f"🎙️ [TTS] Lồng tiếng giọng `{voice}` cho {len(segments_in)} câu...", progress=50, step_msg=f"Đang đọc TTS {len(segments_in)} câu...")
     enriched_segs = synthesize_reup_tts(
         segments_in,
         work_dir,
@@ -2557,6 +2670,7 @@ def run_reup_pipeline(
     if not enriched_segs:
         raise RuntimeError("Không tạo được đoạn giọng đọc nào từ kịch bản Reup.")
     default_tracker.finish_step("tts")
+    _emit_log(f"✅ [TTS OK] Tạo xong {len(enriched_segs)} đoạn audio.", progress=64)
 
     meme_inserts = resolve_reup_memes(cfg, enriched_segs, dur_sec)
 
@@ -2581,6 +2695,7 @@ def run_reup_pipeline(
     mask_mode = str(cfg.get("mask_mode") or ("auto_ocr" if cfg.get("auto_detect_sub_box", True) else "manual")).lower()
     detected_band: Dict = {}
     detected_boxes: List[Dict] = []
+    dynamic_tracks: List[Dict] = []
     if mask_old_sub and mask_mode != "manual" and cfg.get("auto_detect_sub_box", True) and str(cfg.get("subtitle_cover_mode", "blur_band")) != "none":
         try:
             from reup_studio.subtitle_detector import detect_subtitle_band
@@ -2590,19 +2705,26 @@ def run_reup_pipeline(
                 duration_sec=dur_sec,
                 ocr_engine=str(cfg.get("ocr_engine") or "auto"),
                 ffmpeg_exe=get_ffmpeg_exe(),
+                segments=enriched_segs,
+                tracking_mode=str(cfg.get("ocr_tracking_mode") or "dynamic_sub_only"),
+                ignore_watermarks=bool(cfg.get("mask_ignore_watermarks", True)),
             )
             detected_band = det
             if det.get("detected"):
                 detected_boxes = list(det.get("mask_boxes") or [])
+                dynamic_tracks = list(det.get("dynamic_mask_tracks") or [])
                 if det.get("mask_y_percent") is not None:
                     cfg["mask_y_percent"] = float(det["mask_y_percent"])
                     cfg["mask_height_percent"] = float(det["mask_height_percent"])
-                default_tracker.log(
-                    f"🎯 AI OCR phát hiện {max(1, len(detected_boxes))} vùng chữ cũ: Y={int(cfg['mask_y_percent']*100)}% "
-                    f"(cao {int(cfg['mask_height_percent']*100)}%, nguồn: {det.get('source')})"
+                _emit_log(
+                    f"🎯 [AI OCR] Nguồn={det.get('source')} | {len(dynamic_tracks)} đoạn che động (bỏ qua {det.get('ignored_watermarks_count', 0)} logo góc) | Y={int(cfg['mask_y_percent']*100)}%",
+                    progress=82,
+                    step_msg=f"Đang render che {len(dynamic_tracks) or len(detected_boxes)} vùng sub...",
                 )
+            else:
+                _emit_log(f"ℹ️ [AI OCR] Không phát hiện dải sub cũ cần che ({det.get('source', 'none')}).", progress=82)
         except Exception as det_exc:
-            default_tracker.log(f"⚠️ AI OCR nhận diện chữ bỏ qua ({det_exc}), dùng tọa độ mặc định.")
+            _emit_log(f"⚠️ AI OCR nhận diện chữ bỏ qua ({det_exc}), dùng tọa độ mặc định.", level="WARN")
 
     if mask_mode == "manual":
         render_boxes = [
@@ -2614,8 +2736,10 @@ def run_reup_pipeline(
                 "region": "manual",
             }
         ]
+        layout_boxes = render_boxes
     else:
-        render_boxes = detected_boxes
+        render_boxes = dynamic_tracks or detected_boxes
+        layout_boxes = detected_boxes or dynamic_tracks
 
     out_w = 1080
     out_h = 1350 if frame_mode == "ratio_4x5" else 1920
@@ -2630,7 +2754,7 @@ def run_reup_pipeline(
         crop_ratio=crop_ratio,
         subtitle_position_mode=str(cfg.get("subtitle_position_mode") or "at_old_sub"),
         subtitle_y_percent=float(cfg.get("subtitle_y_percent", 0.76)),
-        mask_boxes=render_boxes,
+        mask_boxes=layout_boxes,
         mask_y_percent=float(cfg.get("mask_y_percent", 0.72)),
         mask_height_percent=float(cfg.get("mask_height_percent", 0.14)),
         mask_x_percent=float(cfg.get("mask_x_percent", 0.04)),
@@ -2671,6 +2795,7 @@ def run_reup_pipeline(
     out_mp4 = os.path.join(FINAL_DIR, output_filename)
     out_dir = os.path.dirname(out_mp4)
     os.makedirs(out_dir, exist_ok=True)
+    _emit_log(f"🎞️ [FFmpeg] Dựng MP4 ({len(render_boxes)} hộp che | sub Y={int(sub_layout['subtitle_y_percent']*100)}%): {output_filename}", progress=86)
     render_reup_video(
         source_video=source_video,
         mixed_audio_wav=mixed_wav,
@@ -2722,6 +2847,7 @@ def run_reup_pipeline(
         pass
     total_dur = max(dur_sec, (enriched_segs[-1]["end_ms"] / 1000.0) if enriched_segs else 0.0)
     default_tracker.finish_step("export")
+    _emit_log(f"🎉 [Hoàn tất] Đã xuất: {output_filename} ({round(total_dur, 1)}s)", progress=100)
 
     clean_segs = [
         {
@@ -2746,6 +2872,7 @@ def run_reup_pipeline(
         "thumbnail_path": thumb_path if (thumb_path and os.path.exists(thumb_path)) else "",
         "detected_subtitle_band": detected_band,
         "mask_boxes": detected_boxes,
+        "dynamic_mask_tracks": dynamic_tracks,
         "source_video": source_video,
         "work_dir": work_dir,
     }
