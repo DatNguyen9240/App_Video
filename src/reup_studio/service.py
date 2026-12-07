@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import os
 import subprocess
 import threading
@@ -9,7 +10,57 @@ from typing import Any, Dict, Optional
 
 from . import job_store
 
-_REUP_EXEC_SEM = threading.Semaphore(2)
+_POOL_LOCK = threading.Lock()
+_REUP_EXECUTOR: Optional[concurrent.futures.ThreadPoolExecutor] = None
+_REUP_MAX_WORKERS: Optional[int] = None
+
+
+def get_max_workers() -> int:
+    global _REUP_MAX_WORKERS
+    with _POOL_LOCK:
+        if _REUP_MAX_WORKERS is None:
+            try:
+                import reup_settings
+                _REUP_MAX_WORKERS = max(1, min(3, int(reup_settings.load_reup_settings().get("max_workers") or 2)))
+            except Exception:
+                _REUP_MAX_WORKERS = 2
+        return _REUP_MAX_WORKERS
+
+
+def set_max_workers(count: int) -> int:
+    global _REUP_EXECUTOR, _REUP_MAX_WORKERS
+    n = max(1, min(3, int(count or 2)))
+    with _POOL_LOCK:
+        if n != _REUP_MAX_WORKERS:
+            _REUP_MAX_WORKERS = n
+            if _REUP_EXECUTOR is not None:
+                _REUP_EXECUTOR.shutdown(wait=False)
+                _REUP_EXECUTOR = None
+        if _REUP_EXECUTOR is None:
+            _REUP_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=n, thread_name_prefix="ReupWorker")
+    return n
+
+
+def _get_executor() -> concurrent.futures.ThreadPoolExecutor:
+    global _REUP_EXECUTOR
+    cur_max = get_max_workers()
+    with _POOL_LOCK:
+        if _REUP_EXECUTOR is None:
+            _REUP_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=cur_max, thread_name_prefix="ReupWorker")
+        return _REUP_EXECUTOR
+
+
+def cancel_job(job_id: str, *, work_root: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    job = job_store.get_job(job_id, work_root=work_root)
+    if not job:
+        return None
+    if job.get("status") in ("queued",):
+        return job_store.update_job(
+            job_id,
+            {"status": "cancelled", "step": "cancelled", "message": "Đã hủy chờ trong hàng đợi."},
+            work_root=work_root,
+        )
+    return job
 
 
 def _on_reup_render_complete(job: Dict[str, Any], out_name: str, out_mp4: str, work_root: Optional[str]) -> None:
@@ -17,6 +68,8 @@ def _on_reup_render_complete(job: Dict[str, Any], out_name: str, out_mp4: str, w
     job_id = str(job.get("job_id") or "")
     plat = str(job.get("platform") or "douyin").lower()
     vtype = f"reup_{plat}" if plat not in ("web", "") else "reup_douyin"
+    pslug = str(job.get("profile_slug") or "default")
+    pname = str(job.get("profile_name") or "")
     try:
         import video_lifecycle_store
 
@@ -29,6 +82,8 @@ def _on_reup_render_complete(job: Dict[str, Any], out_name: str, out_mp4: str, w
                 "source_post_id": str(job.get("creator_video_key") or ""),
                 "post_url": str(job.get("source_url") or ""),
                 "title": str(job.get("title") or job_id),
+                "profile_slug": pslug,
+                "profile_name": pname,
             },
             sync_db=sync_db,
         )
@@ -303,9 +358,22 @@ def run_render_stage(
             {"step": "render", "progress": 88, "message": "FFmpeg đang che sub cũ, ghép meme & render MP4..."},
             work_root=work_root,
         )
-        video_folder = os.path.join(reup_pipeline.FINAL_DIR, job_id)
-        os.makedirs(video_folder, exist_ok=True)
-        out_name = f"{job_id}/video.mp4"
+        job = job_store.get_job(job_id, work_root=work_root)
+        if not job or job.get("status") == "cancelled":
+            return job or {}
+        profile_slug = str(job.get("profile_slug") or "default").strip() or "default"
+        profile_name = str(job.get("profile_name") or "").strip()
+        try:
+            import vault_manager
+            rel_folder, vf_path = vault_manager.resolve_vault_output_dir(
+                reup_pipeline.FINAL_DIR, "reup", profile_slug, job_id
+            )
+            video_folder = str(vf_path)
+            out_name = f"{rel_folder}/video.mp4"
+        except Exception:
+            video_folder = os.path.join(reup_pipeline.FINAL_DIR, "reup", profile_slug, job_id)
+            os.makedirs(video_folder, exist_ok=True)
+            out_name = f"reup/{profile_slug}/{job_id}/video.mp4"
         out_mp4 = os.path.join(video_folder, "video.mp4")
         reup_pipeline.render_reup_video(
             source_video=source_video,
@@ -352,8 +420,12 @@ def run_render_stage(
             with open(os.path.join(video_folder, "meta.json"), "w", encoding="utf-8") as mf:
                 import json as _json
                 _json.dump({
-                    "folder": job_id,
+                    "folder": out_name.rsplit("/", 1)[0],
                     "source": "reup",
+                    "vault": "reup",
+                    "profile_slug": profile_slug,
+                    "profile_name": profile_name or ("Reup Chung" if profile_slug == "default" else profile_slug),
+                    "creator_name": str(job.get("creator_name") or ""),
                     "title": str(job.get("title") or job_id),
                     "duration_sec": round(float(dur_sec or 0.0), 2),
                     "video_file": "video.mp4",
@@ -398,17 +470,19 @@ def start_job_async(
     auto_render: bool = True,
     work_root: Optional[str] = None,
 ) -> None:
-    """Run Stage 1 (and Stage 2 if auto_render=True) in a background thread."""
+    """Enqueue Stage 1 (and Stage 2 if auto_render=True) on the configurable Reup Worker Pool."""
     def _worker():
-        with _REUP_EXEC_SEM:
-            try:
-                run_prepare_stage(job_id, custom_cookies=custom_cookies, work_root=work_root)
-                if auto_render:
-                    run_render_stage(job_id, work_root=work_root)
-            except Exception:
-                pass
+        cur = job_store.get_job(job_id, work_root=work_root)
+        if not cur or cur.get("status") == "cancelled":
+            return
+        try:
+            run_prepare_stage(job_id, custom_cookies=custom_cookies, work_root=work_root)
+            if auto_render:
+                run_render_stage(job_id, work_root=work_root)
+        except Exception:
+            pass
 
-    threading.Thread(target=_worker, name=f"ReupStudio_{job_id}", daemon=True).start()
+    _get_executor().submit(_worker)
 
 
 def start_render_async(
@@ -417,12 +491,14 @@ def start_render_async(
     override_settings: Optional[Dict[str, Any]] = None,
     work_root: Optional[str] = None,
 ) -> None:
-    """Run Stage 2 (TTS -> Mix -> Render) in a background thread."""
+    """Enqueue Stage 2 (TTS -> Mix -> Render) on the configurable Reup Worker Pool."""
     def _worker():
-        with _REUP_EXEC_SEM:
-            try:
-                run_render_stage(job_id, override_settings=override_settings, work_root=work_root)
-            except Exception:
-                pass
+        cur = job_store.get_job(job_id, work_root=work_root)
+        if not cur or cur.get("status") == "cancelled":
+            return
+        try:
+            run_render_stage(job_id, override_settings=override_settings, work_root=work_root)
+        except Exception:
+            pass
 
-    threading.Thread(target=_worker, name=f"ReupRender_{job_id}", daemon=True).start()
+    _get_executor().submit(_worker)

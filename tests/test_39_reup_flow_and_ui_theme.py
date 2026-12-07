@@ -182,11 +182,11 @@ def test_reup_studio_two_stage_e2e_prepare_edit_render_and_lifecycle(tmp_path, m
     done_job = reup_studio.run_render_stage(jid, work_root=work_root)
     assert done_job["status"] == "done"
     assert done_job["progress"] == 100
-    assert (final_dir / jid / "video.mp4").is_file()
+    assert (final_dir / "reup" / "default" / jid / "video.mp4").is_file()
 
     # Lifecycle registry updated automatically
     reg = vls.load_lifecycle_registry(reg_path, sync_db=False)
-    matched = [r for r in reg["items"].values() if r.get("file_name") == f"{jid}/video.mp4"]
+    matched = [r for r in reg["items"].values() if r.get("file_name") == f"reup/default/{jid}/video.mp4"]
     assert len(matched) == 1
     assert matched[0]["status"] == "rendered"
     assert matched[0]["video_type"] == "reup_douyin"
@@ -214,7 +214,7 @@ def test_creator_run_selected_async_creates_reup_studio_job(tmp_path, monkeypatc
     vkey = "douyin:7713142637636668682"
     app_ui.get_creator_reup_runtime()["store"].update_video_rights([vkey], rights_status="approved_for_reup")
 
-    with mock.patch("threading.Thread"):
+    with mock.patch.object(app_ui, "_get_creator_reup_executor", return_value=mock.MagicMock()):
         resp = client.post("/api/creator_reup/run_selected", json={"video_keys": [vkey]})
     assert resp.status_code == 200
     data = resp.get_json()

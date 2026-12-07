@@ -1645,13 +1645,23 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         safe_slug = re.sub(r"[^a-zA-Z0-9]+", "_", raw_title)[:32].strip("_").lower() or "threads"
         folder_name = f"{timestamp}_{safe_slug}"
-        video_folder = os.path.join(FINAL_DIR, folder_name)
-        os.makedirs(video_folder, exist_ok=True)
+        profile_slug = str(getattr(post, "profile_slug", "") or "default").strip() or "default"
+        profile_name = str(getattr(post, "profile_name", "") or "").strip()
+        try:
+            import vault_manager
+            rel_folder, vf_path = vault_manager.resolve_vault_output_dir(
+                FINAL_DIR, "threads", profile_slug, folder_name
+            )
+            video_folder = str(vf_path)
+        except Exception:
+            rel_folder = f"threads/{profile_slug}/{folder_name}"
+            video_folder = os.path.join(FINAL_DIR, "threads", profile_slug, folder_name)
+            os.makedirs(video_folder, exist_ok=True)
         final_video = os.path.join(video_folder, "video.mp4")
 
         ass_sub_path = None
         if layout.get("enable_kinetic_subtitles", False):
-            ass_sub_path = os.path.join(OUT_DIR, "subtitles.ass")
+            ass_sub_path = os.path.join(work_dir or OUT_DIR, "subtitles.ass")
             generate_kinetic_subtitles_ass(post, timing, timeline, ass_sub_path)
             tracker.log(f"  ✨ Đã tạo phụ đề động Kinetic Subtitles: {ass_sub_path}")
 
@@ -1711,8 +1721,11 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
         meta_path = os.path.join(video_folder, "meta.json")
         with open(meta_path, "w", encoding="utf-8") as mf:
             json.dump({
-                "folder": folder_name,
+                "folder": rel_folder,
                 "source": "threads",
+                "vault": "threads",
+                "profile_slug": profile_slug,
+                "profile_name": profile_name or ("Threads Chung" if profile_slug == "default" else profile_slug),
                 "title": title_text,
                 "author": getattr(post, "username", ""),
                 "post_text": getattr(post, "content", ""),
@@ -1734,7 +1747,7 @@ def run_pipeline(post=None, bg_mode: str = None, card_theme: str = None,
                 pass
 
         tracker.finish_step("export")
-        rel_video_path = f"{folder_name}/video.mp4"
+        rel_video_path = f"{rel_folder}/video.mp4"
         tracker.finish_pipeline(rel_video_path, caption_full, total_duration)
 
         return final_video

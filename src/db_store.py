@@ -27,6 +27,7 @@ STUDIO_SETTING_DEFAULTS = {
     "BGM_CHOICE": "gentle_piano_satie.mp3",
     "BGM_VOLUME": "25",
     "video_lifecycle_registry": "{}",
+    "vault_profiles": "{}",
 }
 
 

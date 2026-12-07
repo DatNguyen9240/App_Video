@@ -2186,6 +2186,7 @@ def run_reup_pipeline(
     work_dir: str = "",
     stage_cb: Optional[Callable[[str, Optional[str]], None]] = None,
     reup_settings: Optional[Dict] = None,
+    profile_slug: str = "default",
 ) -> Dict:
     """Chạy trọn vẹn quy trình Reup 1 video từ URL theo Reup Settings độc lập."""
     import reup_settings as rs_mod
@@ -2334,8 +2335,10 @@ def run_reup_pipeline(
         except Exception as det_exc:
             default_tracker.log(f"⚠️ AI nhận diện sub cũ bỏ qua ({det_exc}), dùng tọa độ cài đặt.")
     if not output_filename:
-        output_filename = f"{job_slug}.mp4"
+        p_slug = str(profile_slug or "default").strip() or "default"
+        output_filename = f"reup/{p_slug}/{job_slug}/video.mp4"
     out_mp4 = os.path.join(FINAL_DIR, output_filename)
+    os.makedirs(os.path.dirname(out_mp4), exist_ok=True)
     render_reup_video(
         source_video=source_video,
         mixed_audio_wav=mixed_wav,

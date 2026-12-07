@@ -9,17 +9,23 @@ from .job_store import (
     update_segments,
 )
 from .service import (
+    cancel_job,
+    get_max_workers,
     run_prepare_stage,
     run_render_stage,
+    set_max_workers,
     start_job_async,
     start_render_async,
 )
 
 __all__ = [
+    "cancel_job",
     "create_job",
     "delete_job",
     "get_job",
+    "get_max_workers",
     "list_jobs",
+    "set_max_workers",
     "update_job",
     "update_segments",
     "run_prepare_stage",

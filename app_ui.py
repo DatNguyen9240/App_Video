@@ -534,12 +534,22 @@ def _attach_studio_cors_headers(resp):
     return resp
 
 
-def _auto_push_rendered_to_drive(output_path_or_name, post_obj=None, video_type="", title=""):
+def _auto_push_rendered_to_drive(
+    output_path_or_name,
+    post_obj=None,
+    video_type="",
+    title="",
+    vault="",
+    profile_slug="",
+    profile_name="",
+    creator_name="",
+):
     if not output_path_or_name:
         return
     try:
         from pathlib import Path as _Path
         from gdrive_uploader import maybe_auto_upload_rendered_video
+        import vault_manager
 
         p = _Path(str(output_path_or_name))
         final_root = _Path(FINAL_DIR).resolve()
@@ -548,7 +558,12 @@ def _auto_push_rendered_to_drive(output_path_or_name, post_obj=None, video_type=
         else:
             rel = str(output_path_or_name).replace("\\", "/")
 
-        vtype = video_type or ("reup_douyin" if rel.startswith("reup_") else "threads_meme")
+        inferred_vault, inferred_slug = vault_manager.infer_vault_and_profile(rel)
+        use_vault = str(vault or ("reup" if str(video_type).startswith("reup") else inferred_vault)).strip().lower()
+        use_slug = str(profile_slug or (getattr(post_obj, "profile_slug", "") if post_obj else "") or inferred_slug or "default").strip()
+        prof_obj = vault_manager.get_profile(use_vault, use_slug)
+        use_pname = str(profile_name or (getattr(post_obj, "profile_name", "") if post_obj else "") or (prof_obj or {}).get("name") or use_slug).strip()
+        vtype = video_type or ("reup_douyin" if use_vault == "reup" or rel.startswith(("reup_", "reup/")) else "threads_meme")
         try:
             import video_lifecycle_store
 
@@ -557,6 +572,10 @@ def _auto_push_rendered_to_drive(output_path_or_name, post_obj=None, video_type=
                     "file_name": rel,
                     "status": "rendered",
                     "video_type": vtype,
+                    "vault": use_vault,
+                    "profile_slug": use_slug,
+                    "profile_name": use_pname,
+                    "creator_name": creator_name or "",
                     "source_post_id": getattr(post_obj, "source_post_id", "") if post_obj else "",
                     "post_url": getattr(post_obj, "post_url", "") if post_obj else "",
                     "title": title or (getattr(post_obj, "video_title", "") or getattr(post_obj, "content", "")[:90] if post_obj else "") or rel,
@@ -862,7 +881,17 @@ HTML_TEMPLATE = """
         <!-- Right: Output Folders Gallery (7 cols) -->
         <div class="lg:col-span-7 datta-card p-5 space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-500/20 pb-2.5">
-            <h3 class="text-sm font-bold"><i class="fa-solid fa-folder-tree text-emerald-500 mr-1.5"></i>Kho Thành Phẩm ({{ filteredDashboardOutputs.length }})</h3>
+            <div class="flex flex-wrap items-center gap-2">
+              <h3 class="text-sm font-bold"><i class="fa-solid fa-folder-tree text-emerald-500 mr-1.5"></i>Kho Thành Phẩm ({{ filteredDashboardOutputs.length }})</h3>
+              <div class="inline-flex rounded-lg border border-slate-500/25 p-0.5 text-[11px]">
+                <button type="button" @click="dashboardVaultTab = 'all'"
+                  :class="['px-2.5 py-0.5 rounded-md font-semibold cursor-pointer transition', dashboardVaultTab === 'all' ? 'datta-btn-teal' : 'opacity-75 hover:opacity-100']">Tất cả</button>
+                <button type="button" @click="dashboardVaultTab = 'threads'"
+                  :class="['px-2.5 py-0.5 rounded-md font-semibold cursor-pointer transition', dashboardVaultTab === 'threads' ? 'datta-btn-teal' : 'opacity-75 hover:opacity-100']">🧵 Kho Threads</button>
+                <button type="button" @click="dashboardVaultTab = 'reup'"
+                  :class="['px-2.5 py-0.5 rounded-md font-semibold cursor-pointer transition', dashboardVaultTab === 'reup' ? 'datta-btn-teal' : 'opacity-75 hover:opacity-100']">🎬 Kho Reup</button>
+              </div>
+            </div>
             <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
               <select v-model="dashboardOutputFilter.status" class="glass-input rounded-lg px-2 py-1 bg-slate-900 text-slate-200 border border-slate-700">
                 <option value="all">Mọi trạng thái</option>
@@ -905,6 +934,7 @@ HTML_TEMPLATE = """
                   <div class="font-bold truncate" :title="item.title || item.folder || item.rel_video">{{ item.title || item.folder || item.rel_video }}</div>
                   <div class="flex flex-wrap items-center gap-1.5 text-[10px]">
                     <span class="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400 font-semibold uppercase">{{ item.video_type || item.source || 'video' }}</span>
+                    <span v-if="item.profile_name || item.profile_slug" class="px-1.5 py-0.5 rounded sage-badge font-semibold">👤 {{ item.profile_name || item.profile_slug }}</span>
                     <span v-if="item.lifecycle_label"
                       :class="['px-1.5 py-0.5 rounded font-semibold border',
                         item.lifecycle_status === 'published' ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' :
@@ -955,10 +985,18 @@ HTML_TEMPLATE = """
       <div class="grid grid-cols-1 xl:grid-cols-12 gap-5">
         <!-- Cột trái: Danh sách Job Reup -->
         <div class="xl:col-span-4 datta-card p-4 space-y-3">
-          <div class="flex items-center justify-between border-b border-slate-200/70 pb-2.5">
-            <h2 class="text-sm font-bold"><i class="fa-solid fa-list-check mr-1.5 text-emerald-500"></i>Hàng đợi Job Reup ({{ filteredReupJobs.length }})</h2>
-            <div class="flex items-center gap-2">
-              <button type="button" @click="loadReupJobs()" class="px-2.5 py-1 rounded border text-xs cursor-pointer" title="Làm mới hàng đợi"><i class="fa-solid fa-rotate"></i></button>
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
+            <div>
+              <h2 class="text-sm font-bold"><i class="fa-solid fa-list-check mr-1.5 text-emerald-500"></i>Hàng đợi Job Reup ({{ filteredReupJobs.length }})</h2>
+              <div class="text-[11px] opacity-75 mt-0.5">Luôn cho phép thêm video • {{ reupActiveQueuedCount }} đang chạy/chờ</div>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <select v-model.number="reupSettings.max_workers" @change="saveReupQueueConfig()" class="glass-input rounded px-2 py-1 text-[11px] font-semibold" title="Số luồng render Reup song song">
+                <option :value="1">1 luồng</option>
+                <option :value="2">2 luồng</option>
+                <option :value="3">3 luồng</option>
+              </select>
+              <button type="button" @click="loadReupJobs(); loadVaultVideos();" class="px-2.5 py-1 rounded border text-xs cursor-pointer" title="Làm mới hàng đợi"><i class="fa-solid fa-rotate"></i></button>
               <button type="button" @click="currentTab = 'reup'" class="px-2.5 py-1 rounded text-xs datta-btn-teal cursor-pointer">+ Tạo Job</button>
             </div>
           </div>
@@ -974,12 +1012,19 @@ HTML_TEMPLATE = """
             <div v-for="j in filteredReupJobs" :key="j.job_id" @click="selectReupJob(j.job_id)"
               :class="['p-3 rounded-xl border cursor-pointer transition sage-card-interactive', selectedReupJob && selectedReupJob.job_id === j.job_id ? 'border-[#789575] bg-[#789575]/15' : 'border-slate-500/25 hover:border-[#789575]/60']">
               <div class="flex items-center justify-between gap-2">
-                <span class="text-[11px] font-bold px-2 py-0.5 rounded sage-badge">{{ j.platform }}</span>
-                <span :class="['text-[11px] font-semibold inline-flex items-center gap-1',
-                  j.status === 'done' ? 'text-emerald-400' : (j.status === 'failed' ? 'text-rose-400' : (j.status === 'ready_for_edit' ? 'text-amber-400' : 'text-sky-400'))]">
-                  <i v-if="['queued','preparing','rendering'].includes(j.status)" class="fa-solid fa-spinner fa-spin text-[10px]"></i>
-                  {{ j.status === 'done' ? 'Hoàn thành' : (j.status === 'ready_for_edit' ? 'Chờ biên tập' : (j.status === 'failed' ? 'Lỗi' : (j.status + ' (' + (j.progress || 0) + '%)'))) }}
-                </span>
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <span class="text-[11px] font-bold px-2 py-0.5 rounded sage-badge">{{ j.platform }}</span>
+                  <span v-if="j.profile_name || j.profile_slug" class="text-[10px] px-1.5 py-0.5 rounded border border-[#789575]/40 truncate max-w-[110px]">👤 {{ j.profile_name || j.profile_slug }}</span>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <span :class="['text-[11px] font-semibold inline-flex items-center gap-1',
+                    j.status === 'done' ? 'text-emerald-400' : (j.status === 'failed' || j.status === 'cancelled' ? 'text-rose-400' : (j.status === 'ready_for_edit' ? 'text-amber-400' : 'text-sky-400'))]">
+                    <i v-if="['queued','preparing','rendering'].includes(j.status)" class="fa-solid fa-spinner fa-spin text-[10px]"></i>
+                    {{ j.status === 'done' ? 'Hoàn thành' : (j.status === 'ready_for_edit' ? 'Chờ biên tập' : (j.status === 'failed' ? 'Lỗi' : (j.status === 'cancelled' ? 'Đã hủy' : (j.status + ' (' + (j.progress || 0) + '%)')))) }}
+                  </span>
+                  <button v-if="j.status === 'queued'" type="button" @click.stop="cancelReupJob(j.job_id)"
+                    class="px-1.5 py-0.5 rounded bg-rose-600/80 hover:bg-rose-600 text-white text-[10px] font-bold cursor-pointer">Hủy chờ</button>
+                </div>
               </div>
               <div class="text-xs font-bold mt-1.5 truncate">{{ j.title || j.source_url }}</div>
               <div class="text-[11px] opacity-75 mt-0.5 truncate">{{ j.message }}</div>
@@ -1074,7 +1119,7 @@ HTML_TEMPLATE = """
                   <div class="flex flex-wrap items-center gap-2">
                     <a :href="'/api/video/' + encodeURIComponent(selectedReupJob.output_filename)" target="_blank" class="px-3 py-1 rounded datta-btn-teal">Mở / Tải MP4</a>
                     <a v-if="selectedReupJob.drive_url" :href="selectedReupJob.drive_url" target="_blank" rel="noreferrer" class="px-3 py-1 rounded border border-emerald-500/40 text-emerald-400 font-semibold hover:underline">☁️ Drive ↗</a>
-                    <button type="button" @click="openAutopub('create', { rel_video: selectedReupJob.output_filename, title: selectedReupJob.title || selectedReupJob.output_filename, caption: selectedReupJob.caption || '' })" class="px-3 py-1 rounded datta-btn-purple cursor-pointer">🚀 Đăng AutoPub</button>
+                    <button type="button" @click="openAutopub('create', { rel_video: selectedReupJob.output_filename, title: selectedReupJob.title || selectedReupJob.output_filename, caption: selectedReupJob.caption || '', vault: 'reup', profileSlug: selectedReupJob.profile_slug || 'default', profileName: selectedReupJob.profile_name || '', creatorName: selectedReupJob.creator_name || '' })" class="px-3 py-1 rounded datta-btn-purple cursor-pointer">🚀 Đăng 1-Click</button>
                   </div>
                 </div>
               </div>
@@ -1082,6 +1127,81 @@ HTML_TEMPLATE = """
           </template>
         </div>
       </div>
+
+      <!-- KHO THÀNH PHẨM REUP — CHIA THEO PROFILE / CREATOR -->
+      <section class="datta-card p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-500/20 pb-3">
+          <div>
+            <h3 class="text-sm font-bold flex items-center gap-2">
+              <i class="fa-solid fa-boxes-stacked text-emerald-500"></i>
+              <span>🎬 Kho Thành Phẩm Reup theo Profile ({{ reupVaultOutputs.length }})</span>
+            </h3>
+            <p class="text-[11px] opacity-70 mt-0.5">Tách biệt hoàn toàn khỏi Kho Threads · Chọn Profile để gán kênh AutoPub mặc định, xem Stock Runway &amp; đăng ngay 1-Click.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <button type="button" @click="openProfileModal('reup')" class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">+ Tạo Profile Reup</button>
+            <button type="button" @click="openDripModal('reup')" class="px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-400 font-semibold cursor-pointer">
+              📅 Lên lịch nhỏ giọt ({{ reupDripSelectedFiles.length || reupVaultOutputs.filter(v => !v.local_deleted && v.lifecycle_status !== 'published').length }})
+            </button>
+            <button type="button" @click="openOutputFolder('reup' + (reupVaultSelectedProfile !== 'all' ? '/' + reupVaultSelectedProfile : ''))" class="px-3 py-1.5 rounded-lg datta-btn-teal cursor-pointer">📂 Mở Kho Reup</button>
+          </div>
+        </div>
+
+        <!-- Profile Filter Bar + Stock Runway -->
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <button type="button" @click="reupVaultSelectedProfile = 'all'"
+            :class="['px-3 py-1.5 rounded-full font-semibold cursor-pointer border transition', reupVaultSelectedProfile === 'all' ? 'datta-btn-teal border-transparent' : 'border-slate-500/30 opacity-85 hover:opacity-100']">
+            Tất cả Profile Reup ({{ (vaultVideos || []).filter(v => v.vault === 'reup').length }})
+          </button>
+          <div v-for="pr in (vaultProfiles.reup || [])" :key="'rp-' + pr.slug" class="inline-flex items-center gap-1 rounded-full border border-slate-500/30 pr-1.5 overflow-hidden">
+            <button type="button" @click="reupVaultSelectedProfile = pr.slug"
+              :class="['px-3 py-1.5 font-semibold cursor-pointer transition inline-flex items-center gap-1.5', reupVaultSelectedProfile === pr.slug ? 'datta-btn-teal' : 'hover:bg-slate-500/10']">
+              <span>👤 {{ pr.name }}</span>
+              <span class="text-[10px] opacity-85">({{ getProfileRunway('reup', pr.slug).stock_count }} kho • {{ getProfileRunway('reup', pr.slug).status_emoji }} {{ getProfileRunway('reup', pr.slug).runway_days }}d)</span>
+            </button>
+            <button type="button" @click="openProfileModal('reup', pr)" class="px-1.5 py-0.5 rounded hover:bg-slate-500/20 text-[10px] cursor-pointer" title="Gắn kênh AutoPub &amp; Khung giờ Profile">⚙️</button>
+          </div>
+        </div>
+
+        <div v-if="!reupVaultOutputs.length" class="text-xs opacity-70 py-8 text-center">
+          Chưa có video thành phẩm nào trong Kho Reup cho Profile này. Hãy chọn video từ <strong>Tạo Job &amp; Crawl Nguồn</strong> hoặc render một Job Reup ở trên.
+        </div>
+        <div v-else class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 text-xs">
+          <div v-for="item in reupVaultOutputs" :key="'rv-' + (item.rel_video || item.folder)"
+            class="p-3.5 rounded-xl border border-slate-500/25 space-y-2.5 sage-card-interactive">
+            <div class="flex items-start gap-2.5">
+              <input v-if="!item.local_deleted" type="checkbox" :value="item.rel_video" v-model="reupDripSelectedFiles" class="mt-1 accent-[#789575]">
+              <div class="w-14 aspect-[9/16] rounded-lg overflow-hidden bg-slate-900 shrink-0 border border-slate-500/30">
+                <img v-if="item.rel_thumbnail && !item.local_deleted" :src="'/api/video/' + encodeURI(item.rel_thumbnail) + '?t=' + (item.mtime || 1)" class="w-full h-full object-cover" alt="Thumb">
+                <div v-else class="w-full h-full flex items-center justify-center text-[10px] text-slate-400">{{ item.drive_url ? '☁️' : '9:16' }}</div>
+              </div>
+              <div class="min-w-0 flex-1 space-y-1">
+                <div class="font-bold line-clamp-2">{{ item.title || item.folder || item.rel_video }}</div>
+                <div class="flex flex-wrap items-center gap-1 text-[10px]">
+                  <span class="px-1.5 py-0.5 rounded sage-badge font-semibold">👤 {{ item.profile_name || item.profile_slug || 'default' }}</span>
+                  <span v-if="item.lifecycle_label" class="px-1.5 py-0.5 rounded border border-slate-500/30 font-semibold">{{ item.lifecycle_label }}</span>
+                  <span v-if="item.duration_sec">{{ item.duration_sec }}s</span>
+                </div>
+                <div class="flex flex-wrap gap-1 pt-0.5 text-[10px]">
+                  <template v-for="plKey in ['facebook', 'youtube', 'tiktok', 'threads']" :key="'rvp-' + plKey">
+                    <a v-if="item.platforms && item.platforms[plKey] && item.platforms[plKey].url" :href="item.platforms[plKey].url" target="_blank" rel="noreferrer"
+                      class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold hover:underline">{{ apPlatformMeta(plKey).short }} ✓</a>
+                    <span v-else :class="['px-1.5 py-0.5 rounded border font-semibold',
+                      item.platforms && item.platforms[plKey] && item.platforms[plKey].status === 'scheduled' ? 'bg-amber-500/15 text-amber-300 border-amber-500/30' : 'opacity-60 border-slate-500/30']">
+                      {{ apPlatformMeta(plKey).short }}
+                    </span>
+                  </template>
+                </div>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center justify-end gap-1.5 pt-1 border-t border-slate-500/15">
+              <a v-if="!item.local_deleted && item.rel_video" :href="'/api/video/' + encodeURI(item.rel_video)" target="_blank" class="px-2 py-1 rounded border text-[11px] font-semibold">Xem MP4</a>
+              <a v-if="item.drive_url" :href="item.drive_url" target="_blank" rel="noreferrer" class="px-2 py-1 rounded border border-sky-500/40 text-sky-400 text-[11px] font-semibold hover:underline">☁️ Drive</a>
+              <button v-if="!item.local_deleted" type="button" @click="sendOutputToAutopub(item)" class="px-2.5 py-1 rounded datta-btn-purple text-[11px] font-semibold cursor-pointer">🚀 Đăng 1-Click</button>
+            </div>
+          </div>
+        </div>
+      </section>
     </main>
 
     <!-- VIEW: LUỒNG 2 — CÀI ĐẶT REUP STUDIO ĐỘC LẬP -->
@@ -3751,6 +3871,17 @@ HTML_TEMPLATE = """
           </div>
         </div>
 
+        <!-- Chọn Profile Kho Threads (Lưu phân vùng riêng output/final/threads/<profile>/) -->
+        <div class="glass-panel rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex items-center gap-2">
+            <span class="font-bold">📁 Profile Kho Threads:</span>
+            <select v-model="selectedThreadsProfileSlug" class="glass-input rounded-lg px-2.5 py-1 text-xs font-semibold">
+              <option v-for="tp in (vaultProfiles.threads || [])" :key="'tps-' + tp.slug" :value="tp.slug">🧵 {{ tp.name }} ({{ tp.slug }})</option>
+            </select>
+          </div>
+          <button type="button" @click="openProfileModal('threads')" class="px-2.5 py-1 rounded-lg border font-semibold cursor-pointer">+ Tạo Profile Threads</button>
+        </div>
+
         <!-- Big Render Action Button: Duyệt Kịch Bản & Render Ngay + Hàng đợi Đa Luồng -->
         <div class="space-y-2.5">
           <div class="grid grid-cols-1 md:grid-cols-12 gap-3">
@@ -3811,7 +3942,7 @@ HTML_TEMPLATE = """
                   <i class="fa-solid fa-folder-open text-indigo-400"></i>
                 </button>
               </div>
-              <button type="button" @click="openAutopub('create')"
+              <button type="button" @click="openAutopub('create', latestVideoRel ? { rel_video: latestVideoRel, caption: latestCaption, vault: 'threads', profileSlug: selectedThreadsProfileSlug || 'default' } : null)"
                 class="w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 hover:opacity-95 text-xs font-bold text-center text-white transition shadow-md shadow-amber-600/25 flex items-center justify-center gap-2 cursor-pointer">
                 <i class="fa-solid fa-paper-plane"></i>
                 <span>🚀 Đăng Lên YouTube / Facebook (AutoPub)</span>
@@ -4061,6 +4192,79 @@ HTML_TEMPLATE = """
         </div>
       </div>
       
+      <!-- KHO THÀNH PHẨM THREADS — CHIA THEO PROFILE -->
+      <section class="datta-card p-5 space-y-4 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-500/20 pb-3">
+          <div>
+            <h3 class="text-sm font-bold flex items-center gap-2">
+              <i class="fa-solid fa-boxes-stacked text-indigo-400"></i>
+              <span>🧵 Kho Thành Phẩm Threads theo Profile ({{ threadsVaultOutputs.length }})</span>
+            </h3>
+            <p class="opacity-70 mt-0.5">Tách biệt hoàn toàn khỏi Kho Reup · Mỗi Profile giữ Stock Runway, tài khoản AutoPub &amp; giờ đăng riêng.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" @click="openProfileModal('threads')" class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">+ Tạo Profile Threads</button>
+            <button type="button" @click="openDripModal('threads')" class="px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-400 font-semibold cursor-pointer">
+              📅 Lên lịch nhỏ giọt ({{ threadsDripSelectedFiles.length || threadsVaultOutputs.filter(v => !v.local_deleted && v.lifecycle_status !== 'published').length }})
+            </button>
+            <button type="button" @click="openOutputFolder('threads' + (threadsVaultSelectedProfile !== 'all' ? '/' + threadsVaultSelectedProfile : ''))" class="px-3 py-1.5 rounded-lg datta-btn-teal cursor-pointer">📂 Mở Kho Threads</button>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" @click="threadsVaultSelectedProfile = 'all'"
+            :class="['px-3 py-1.5 rounded-full font-semibold cursor-pointer border transition', threadsVaultSelectedProfile === 'all' ? 'datta-btn-teal border-transparent' : 'border-slate-500/30 opacity-85 hover:opacity-100']">
+            Tất cả Profile Threads ({{ (vaultVideos || []).filter(v => v.vault === 'threads').length }})
+          </button>
+          <div v-for="pr in (vaultProfiles.threads || [])" :key="'tpv-' + pr.slug" class="inline-flex items-center gap-1 rounded-full border border-slate-500/30 pr-1.5 overflow-hidden">
+            <button type="button" @click="threadsVaultSelectedProfile = pr.slug"
+              :class="['px-3 py-1.5 font-semibold cursor-pointer transition inline-flex items-center gap-1.5', threadsVaultSelectedProfile === pr.slug ? 'datta-btn-teal' : 'hover:bg-slate-500/10']">
+              <span>🧵 {{ pr.name }}</span>
+              <span class="text-[10px] opacity-85">({{ getProfileRunway('threads', pr.slug).stock_count }} kho • {{ getProfileRunway('threads', pr.slug).status_emoji }} {{ getProfileRunway('threads', pr.slug).runway_days }}d)</span>
+            </button>
+            <button type="button" @click="openProfileModal('threads', pr)" class="px-1.5 py-0.5 rounded hover:bg-slate-500/20 text-[10px] cursor-pointer" title="Gắn kênh AutoPub &amp; Khung giờ Profile">⚙️</button>
+          </div>
+        </div>
+
+        <div v-if="!threadsVaultOutputs.length" class="py-6 text-center opacity-70">
+          Chưa có video nào trong Kho Threads cho Profile này. Hãy sản xuất ở tab <strong>Sản xuất Threads</strong> hoặc bấm Di chuyển kho cũ.
+        </div>
+        <div v-else class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+          <div v-for="item in threadsVaultOutputs" :key="'tv-' + (item.rel_video || item.folder)"
+            class="p-3.5 rounded-xl border border-slate-500/25 space-y-2.5 sage-card-interactive">
+            <div class="flex items-start gap-2.5">
+              <input v-if="!item.local_deleted" type="checkbox" :value="item.rel_video" v-model="threadsDripSelectedFiles" class="mt-1 accent-[#789575]">
+              <div class="w-14 aspect-[9/16] rounded-lg overflow-hidden bg-slate-900 shrink-0 border border-slate-500/30">
+                <img v-if="item.rel_thumbnail && !item.local_deleted" :src="'/api/video/' + encodeURI(item.rel_thumbnail) + '?t=' + (item.mtime || 1)" class="w-full h-full object-cover" alt="Thumb">
+                <div v-else class="w-full h-full flex items-center justify-center text-[10px] text-slate-400">{{ item.drive_url ? '☁️' : '9:16' }}</div>
+              </div>
+              <div class="min-w-0 flex-1 space-y-1">
+                <div class="font-bold line-clamp-2">{{ item.title || item.folder || item.rel_video }}</div>
+                <div class="flex flex-wrap items-center gap-1 text-[10px]">
+                  <span class="px-1.5 py-0.5 rounded sage-badge font-semibold">🧵 {{ item.profile_name || item.profile_slug || 'default' }}</span>
+                  <span v-if="item.lifecycle_label" class="px-1.5 py-0.5 rounded border border-slate-500/30 font-semibold">{{ item.lifecycle_label }}</span>
+                </div>
+                <div class="flex flex-wrap gap-1 pt-0.5 text-[10px]">
+                  <template v-for="plKey in ['facebook', 'youtube', 'tiktok', 'threads']" :key="'tvp-' + plKey">
+                    <a v-if="item.platforms && item.platforms[plKey] && item.platforms[plKey].url" :href="item.platforms[plKey].url" target="_blank" rel="noreferrer"
+                      class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold hover:underline">{{ apPlatformMeta(plKey).short }} ✓</a>
+                    <span v-else :class="['px-1.5 py-0.5 rounded border font-semibold',
+                      item.platforms && item.platforms[plKey] && item.platforms[plKey].status === 'scheduled' ? 'bg-amber-500/15 text-amber-300 border-amber-500/30' : 'opacity-60 border-slate-500/30']">
+                      {{ apPlatformMeta(plKey).short }}
+                    </span>
+                  </template>
+                </div>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center justify-end gap-1.5 pt-1 border-t border-slate-500/15">
+              <a v-if="!item.local_deleted && item.rel_video" :href="'/api/video/' + encodeURI(item.rel_video)" target="_blank" class="px-2 py-1 rounded border text-[11px] font-semibold">Xem MP4</a>
+              <a v-if="item.drive_url" :href="item.drive_url" target="_blank" rel="noreferrer" class="px-2 py-1 rounded border border-sky-500/40 text-sky-400 text-[11px] font-semibold hover:underline">☁️ Drive</a>
+              <button v-if="!item.local_deleted" type="button" @click="sendOutputToAutopub(item)" class="px-2.5 py-1 rounded datta-btn-purple text-[11px] font-semibold cursor-pointer">🚀 Đăng 1-Click</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- Top Hero Progress Bar -->
       <div class="glass-panel rounded-2xl p-6 shadow-xl space-y-4">
         <div class="flex items-center justify-between">
@@ -6978,10 +7182,22 @@ HTML_TEMPLATE = """
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-2 text-xs">
+            <span v-if="reupActiveQueuedCount > 0" class="px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 font-semibold">
+              ⏳ {{ reupActiveQueuedCount }} Reup đang chạy/chờ (chọn thêm thoải mái)
+            </span>
+            <select v-model="selectedReupProfileSlug" class="glass-input rounded-lg px-2.5 py-1.5 text-xs font-semibold" title="Chọn Profile Kho Reup lưu thành phẩm">
+              <option value="auto">✨ Tự chia Profile theo Creator</option>
+              <option v-for="rp in (vaultProfiles.reup || [])" :key="'crp-' + rp.slug" :value="rp.slug">👤 Profile: {{ rp.name }}</option>
+            </select>
+            <select v-model.number="reupSettings.max_workers" @change="saveReupQueueConfig()" class="glass-input rounded-lg px-2 py-1.5 text-xs font-semibold" title="Số luồng Reup chạy song song">
+              <option :value="1">1 luồng</option>
+              <option :value="2">2 luồng (Khuyên dùng)</option>
+              <option :value="3">3 luồng</option>
+            </select>
             <button type="button" @click="toggleSelectAllPassedCreatorVideos()" class="px-2.5 py-1.5 rounded-lg border font-semibold cursor-pointer">Chọn trang này</button>
             <button type="button" @click="bulkUpdateCreatorRights('approved_for_reup')" class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer">Duyệt đã chọn</button>
             <button type="button" @click="runSelectedCreatorVideos()" class="px-3 py-1.5 rounded-lg datta-btn-teal cursor-pointer">
-              Reup Đã Chọn ({{ (creatorCrawler.selectedKeys || []).length }})
+              ➕ Reup Đã Chọn ({{ (creatorCrawler.selectedKeys || []).length }})
             </button>
           </div>
         </div>
@@ -7200,6 +7416,103 @@ HTML_TEMPLATE = """
       </div>
     </div>
 
+    <!-- Modal Tạo / Cấu hình Profile Kho & Gắn Kênh AutoPub (Idea 1) -->
+    <div v-if="profileModal.open" class="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+      <div class="datta-card max-w-lg w-full p-5 space-y-4 text-xs shadow-2xl max-h-[90vh] overflow-y-auto">
+        <div class="flex items-center justify-between border-b border-slate-500/20 pb-3">
+          <div>
+            <h3 class="text-sm font-bold">{{ profileModal.isNew ? '+ Tạo Profile Mới' : '⚙️ Cấu hình Profile Kho' }} ({{ profileModal.vault === 'reup' ? 'Kho Reup' : 'Kho Threads' }})</h3>
+            <p class="text-[11px] opacity-70 mt-0.5">Gắn tài khoản AutoPub &amp; khung giờ đăng cố định cho Profile này.</p>
+          </div>
+          <button type="button" @click="profileModal.open = false" class="px-2 py-1 rounded border cursor-pointer">✕</button>
+        </div>
+        <div class="space-y-3">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="font-semibold block mb-1">Tên hiển thị Profile:</label>
+              <input v-model="profileModal.name" type="text" placeholder="VD: Review Động Vật" class="w-full glass-input rounded-lg px-3 py-2 text-xs">
+            </div>
+            <div>
+              <label class="font-semibold block mb-1">Slug thư mục (không dấu):</label>
+              <input v-model="profileModal.slug" :disabled="!profileModal.isNew" type="text" placeholder="tự tạo theo tên nếu để trống" class="w-full glass-input rounded-lg px-3 py-2 font-mono text-xs disabled:opacity-60">
+            </div>
+          </div>
+          <div>
+            <label class="font-semibold block mb-1">Hashtags mặc định (khi thiếu hoặc tạo mới):</label>
+            <input v-model="profileModal.default_hashtags" type="text" placeholder="#reviewphim #thegioidongvat #shorts" class="w-full glass-input rounded-lg px-3 py-2 text-xs">
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="font-semibold block mb-1">Số bài/ngày (Stock Runway):</label>
+              <input v-model.number="profileModal.posts_per_day" type="number" min="1" max="12" class="w-full glass-input rounded-lg px-3 py-2 text-xs">
+            </div>
+            <div>
+              <label class="font-semibold block mb-1">Khung giờ Auto-Drip (HH:MM):</label>
+              <input v-model="profileModal.post_times_text" type="text" placeholder="09:00, 18:00" class="w-full glass-input rounded-lg px-3 py-2 text-xs">
+            </div>
+          </div>
+          <div>
+            <label class="font-semibold block mb-1.5">Tài khoản AutoPub liên kết tự động ({{ (autopub.accounts || []).length }} kênh):</label>
+            <div v-if="!(autopub.accounts || []).length" class="p-2.5 rounded-lg border border-slate-500/30 opacity-75">
+              Chưa tải danh sách tài khoản AutoPub (vào tab Account Pool để kết nối kênh nếu cần).
+            </div>
+            <div v-else class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto pr-1">
+              <label v-for="acc in autopub.accounts" :key="'pma-' + acc.id"
+                class="flex items-center gap-2 p-2 rounded-lg border border-slate-500/25 cursor-pointer hover:bg-slate-500/10">
+                <input type="checkbox" :value="acc.id" v-model="profileModal.account_ids" class="accent-[#789575]">
+                <span class="font-bold uppercase text-[10px]">{{ acc.platform }}</span>
+                <span class="truncate">{{ acc.displayName || acc.username || acc.id }}</span>
+              </label>
+            </div>
+          </div>
+        </div>
+        <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-500/20">
+          <button v-if="!profileModal.isNew && profileModal.slug !== 'default'" type="button" @click="deleteVaultProfile(profileModal.vault, profileModal.slug)"
+            class="px-3 py-1.5 rounded-lg bg-rose-600/85 hover:bg-rose-600 text-white font-semibold cursor-pointer">🗑️ Xóa Profile</button>
+          <span v-else></span>
+          <div class="flex items-center gap-2">
+            <button type="button" @click="profileModal.open = false" class="px-3 py-1.5 rounded-lg border cursor-pointer">Hủy</button>
+            <button type="button" @click="saveProfileModal()" class="px-4 py-1.5 rounded-lg datta-btn-teal cursor-pointer">💾 Lưu Profile</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal Auto-Drip: Lên lịch nhỏ giọt hàng loạt theo Profile (Idea 2) -->
+    <div v-if="autopub.dripForm && autopub.dripForm.open" class="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+      <div class="datta-card max-w-md w-full p-5 space-y-4 text-xs shadow-2xl">
+        <div class="flex items-center justify-between border-b border-slate-500/20 pb-3">
+          <div>
+            <h3 class="text-sm font-bold">📅 Auto-Drip — Lên lịch nhỏ giọt hàng loạt</h3>
+            <p class="text-[11px] opacity-70 mt-0.5">Tự đẩy Drive &amp; rải đều video qua các khung giờ trong nhiều ngày.</p>
+          </div>
+          <button type="button" :disabled="autopub.dripForm.busy" @click="autopub.dripForm.open = false" class="px-2 py-1 rounded border cursor-pointer">✕</button>
+        </div>
+        <div class="space-y-3">
+          <div class="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 font-semibold">
+            Số video chuẩn bị xếp lịch: <strong>{{ (autopub.dripForm.selectedFiles || []).length }}</strong> • Kho: <strong>{{ autopub.dripForm.vault === 'reup' ? 'Reup' : 'Threads' }}</strong>
+          </div>
+          <div>
+            <label class="font-semibold block mb-1">Ngày bắt đầu:</label>
+            <input v-model="autopub.dripForm.startDate" type="date" class="w-full glass-input rounded-lg px-3 py-2 text-xs">
+          </div>
+          <div>
+            <label class="font-semibold block mb-1">Khung giờ mỗi ngày (cách nhau dấu phẩy):</label>
+            <input v-model="autopub.dripForm.timesText" type="text" placeholder="09:00, 18:00" class="w-full glass-input rounded-lg px-3 py-2 text-xs">
+          </div>
+          <div v-if="autopub.dripForm.progressText" class="p-2 rounded bg-sky-500/10 border border-sky-500/30 text-sky-400 font-semibold">
+            ⏳ {{ autopub.dripForm.progressText }}
+          </div>
+        </div>
+        <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-500/20">
+          <button type="button" :disabled="autopub.dripForm.busy" @click="autopub.dripForm.open = false" class="px-3 py-1.5 rounded-lg border cursor-pointer">Đóng</button>
+          <button type="button" :disabled="autopub.dripForm.busy" @click="confirmDripSchedule()" class="px-4 py-1.5 rounded-lg datta-btn-teal cursor-pointer disabled:opacity-50">
+            {{ autopub.dripForm.busy ? '⏳ Đang lên lịch...' : '🚀 Bắt đầu Auto-Drip' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- Toast Notification (Floating, Non-intrusive) -->
     <div v-if="toast.show" 
          class="fixed bottom-6 right-6 z-50 px-4 py-3 rounded-xl shadow-2xl backdrop-blur-md border flex items-center gap-3 transition-all transform animate-pulse"
@@ -7251,6 +7564,31 @@ HTML_TEMPLATE = """
             lifecycle_stats: {}
           },
           dashboardOutputFilter: { status: 'all', videoType: 'all', missingPlatform: 'all' },
+          dashboardVaultTab: 'all',
+          vaultProfiles: {
+            threads: [{ slug: 'default', name: 'Threads Chung', account_ids: [], default_hashtags: '#threads #drama #shorts', posts_per_day: 2, post_times: ['09:00', '20:00'] }],
+            reup: [{ slug: 'default', name: 'Reup Chung', account_ids: [], default_hashtags: '#reviewphim #shorts', posts_per_day: 2, post_times: ['09:00', '18:00'] }]
+          },
+          vaultVideos: [],
+          vaultRunway: [],
+          selectedThreadsProfileSlug: 'default',
+          selectedReupProfileSlug: 'auto',
+          threadsVaultSelectedProfile: 'all',
+          reupVaultSelectedProfile: 'all',
+          reupDripSelectedFiles: [],
+          threadsDripSelectedFiles: [],
+          profileModal: {
+            open: false,
+            vault: 'reup',
+            isNew: true,
+            slug: '',
+            name: '',
+            description: '',
+            account_ids: [],
+            default_hashtags: '#video #shorts',
+            posts_per_day: 2,
+            post_times_text: '09:00, 18:00'
+          },
           regeneratingThumbFolder: '',
           reupJobs: [],
           selectedReupJob: null,
@@ -7328,7 +7666,10 @@ HTML_TEMPLATE = """
             meme_position: 'bottom_center',
             manual_memes: [],
             zoom_percent: 102,
-            enable_voice_cta: false
+            enable_voice_cta: false,
+            max_workers: 2,
+            default_profile_slug: 'default',
+            auto_profile_by_creator: true
           },
           creatorCrawler: {
             summary: {
@@ -7547,6 +7888,7 @@ HTML_TEMPLATE = """
             }
           },
           latestVideoUrl: '',
+          latestVideoRel: '',
           latestCaption: '',
           geminiKeys: [],
           newGeminiKey: '',
@@ -7664,10 +8006,26 @@ HTML_TEMPLATE = """
           }
           return jobs.filter(j => String(j.status || '').toLowerCase() === f);
         },
+        reupActiveQueuedCount() {
+          return (this.reupJobs || []).filter(j => ['queued', 'preparing', 'rendering'].includes(String(j.status || '').toLowerCase())).length;
+        },
+        threadsVaultOutputs() {
+          const list = (this.vaultVideos || []).filter(v => (v.vault || (String(v.rel_video || '').startsWith('reup') ? 'reup' : 'threads')) === 'threads');
+          const pf = String(this.threadsVaultSelectedProfile || 'all');
+          return pf === 'all' ? list : list.filter(v => String(v.profile_slug || 'default') === pf);
+        },
+        reupVaultOutputs() {
+          const list = (this.vaultVideos || []).filter(v => (v.vault || (String(v.rel_video || '').startsWith('reup') ? 'reup' : 'threads')) === 'reup');
+          const pf = String(this.reupVaultSelectedProfile || 'all');
+          return pf === 'all' ? list : list.filter(v => String(v.profile_slug || 'default') === pf);
+        },
         filteredDashboardOutputs() {
           const rows = Array.isArray(this.dashboardOverview?.recent_outputs) ? this.dashboardOverview.recent_outputs : [];
           const f = this.dashboardOutputFilter || { status: 'all', videoType: 'all', missingPlatform: 'all' };
+          const vTab = String(this.dashboardVaultTab || 'all').toLowerCase();
           return rows.filter(it => {
+            const itemVault = String(it.vault || (String(it.video_type || it.source || '').toLowerCase().startsWith('reup') ? 'reup' : 'threads')).toLowerCase();
+            if (vTab !== 'all' && itemVault !== vTab) return false;
             const st = String(it.lifecycle_status || 'rendered').toLowerCase();
             if (f.status && f.status !== 'all' && st !== f.status) return false;
             const vt = String(it.video_type || it.source || 'threads_meme').toLowerCase();
@@ -7997,7 +8355,10 @@ HTML_TEMPLATE = """
             this.loadMarketDashboard();
             this.loadReupCookieStatus();
             this.loadReupSettings();
+            this.loadReupQueueConfig();
             this.loadReupJobs();
+            this.loadVaultProfiles();
+            this.loadVaultVideos();
             this.loadCreatorCrawlerState();
           }, 900);
         },
@@ -8205,11 +8566,16 @@ HTML_TEMPLATE = """
                 if (res.ok && data && Array.isArray(data.steps)) {
                   this.pipelineState = data;
 
-                  // Tự động load video khi vừa render xong
-                  if (data.current_step_id === 'done' && data.video_filename && !this.latestVideoUrl.includes(data.video_filename)) {
-                    this.latestVideoUrl = '/api/video/' + data.video_filename;
-                    this.latestCaption = data.caption;
-                    this.previewMode = 'video';
+                  // Tự động load video khi vừa render xong (CHỈ nhận video Threads, tuyệt đối không nhận video Reup)
+                  if (data.current_step_id === 'done' && data.video_filename) {
+                    const cleanFn = String(data.video_filename).split(String.fromCharCode(92)).join('/');
+                    if (!cleanFn.startsWith('reup') && !this.latestVideoUrl.includes(cleanFn)) {
+                      this.latestVideoUrl = '/api/video/' + cleanFn;
+                      this.latestVideoRel = cleanFn;
+                      this.latestCaption = data.caption;
+                      this.previewMode = 'video';
+                      this.loadVaultVideos();
+                    }
                   }
                 }
               } catch(e) {}
@@ -9155,6 +9521,7 @@ HTML_TEMPLATE = """
           try {
             const currentSettings = {
               ...this.settings,
+              profile_slug: this.selectedThreadsProfileSlug || 'default',
               center_satisfying_category: this.directorConfig?.visual_layout?.center_satisfying_category || 'random',
               enable_center_satisfying_video: this.directorConfig?.visual_layout?.enable_center_satisfying_video || false
             };
@@ -9215,11 +9582,12 @@ HTML_TEMPLATE = """
         },
         async loadLatestVideo() {
           try {
-            const res = await fetch('/api/latest_video');
+            const res = await fetch('/api/latest_video?vault=threads');
             const data = await res.json();
-            if (data.exists) {
+            if (data.exists && data.filename) {
               this.latestVideoUrl = '/api/video/' + data.filename;
-              this.latestCaption = data.caption;
+              this.latestVideoRel = data.filename;
+              this.latestCaption = data.caption || '';
             }
           } catch(e) {}
         },
@@ -11012,6 +11380,7 @@ HTML_TEMPLATE = """
               browser_cookies: (this.reup?.customCookiesText || '').trim() ? 'manual' : (this.reup?.browserCookies || ''),
               custom_cookies: (this.reup?.customCookiesText || '').trim(),
               bgm_choice: this.reup?.bgmChoice || 'random',
+              profile_slug: this.selectedReupProfileSlug || 'auto',
               reup_settings: this.reupSettings || {}
             };
             const res = await fetch('/api/creator_reup/run_selected', {
@@ -11029,12 +11398,14 @@ HTML_TEMPLATE = """
             if (res.ok && data.ok) {
               this.creatorCrawler.selectedKeys = [];
               this.currentTab = 'reup_editor';
-              await Promise.all([this.loadCreatorCrawlerAll(), this.loadReupJobs()]);
+              await Promise.all([this.loadCreatorCrawlerAll(), this.loadReupJobs(), this.loadVaultProfiles(), this.loadVaultVideos()]);
               if (Array.isArray(data.reup_studio_job_ids) && data.reup_studio_job_ids.length) {
                 await this.selectReupJob(data.reup_studio_job_ids[0]);
               }
               this.startReupPolling();
-              this.notify(`🚀 Đã đẩy ${data.queued} video vào Hàng đợi Reup Studio!`, 'success');
+              const skipLen = Array.isArray(data.skipped_duplicates) ? data.skipped_duplicates.length : 0;
+              const skipNote = skipLen > 0 ? ` (đã bỏ qua ${skipLen} video trùng/đang chờ)` : '';
+              this.notify(`🚀 Đã thêm ${data.queued} video vào Hàng đợi Reup Studio${skipNote}!`, 'success');
             } else {
               this.notify(data.error || `Không chạy được Reup (HTTP ${res.status}).`, 'error');
             }
@@ -11281,8 +11652,198 @@ HTML_TEMPLATE = """
             const data = await res.json();
             if (data.success && data.overview) {
               this.dashboardOverview = data.overview;
+              if (data.overview.profiles) this.vaultProfiles = data.overview.profiles;
+              if (Array.isArray(data.overview.runway)) this.vaultRunway = data.overview.runway;
             }
           } catch (e) {}
+        },
+        async loadVaultProfiles() {
+          try {
+            const res = await fetch('/api/vault/profiles');
+            const data = await res.json();
+            if (data.success && data.profiles) {
+              this.vaultProfiles = data.profiles;
+            }
+          } catch (e) {}
+        },
+        async loadVaultVideos() {
+          try {
+            const res = await fetch('/api/vault/videos');
+            const data = await res.json();
+            if (data.success) {
+              this.vaultVideos = Array.isArray(data.videos) ? data.videos : [];
+              if (Array.isArray(data.runway)) this.vaultRunway = data.runway;
+              if (data.profiles) this.vaultProfiles = data.profiles;
+            }
+          } catch (e) {}
+        },
+        getProfileRunway(vault, slug) {
+          const found = (this.vaultRunway || []).find(r => r.vault === vault && r.slug === slug);
+          if (found) return found;
+          const cnt = (this.vaultVideos || []).filter(v => (v.vault || 'threads') === vault && (v.profile_slug || 'default') === slug && v.lifecycle_status !== 'published').length;
+          return { vault, slug, stock_count: cnt, runway_days: Math.round((cnt / 2) * 10) / 10, status_emoji: cnt <= 0 ? '🔴' : (cnt < 4 ? '🟠' : '🟢') };
+        },
+        async loadReupQueueConfig() {
+          try {
+            const res = await fetch('/api/reup/queue/config');
+            const data = await res.json();
+            if (data.success && data.max_workers) {
+              this.reupSettings.max_workers = Number(data.max_workers);
+            }
+          } catch (e) {}
+        },
+        async saveReupQueueConfig() {
+          try {
+            const workers = Math.max(1, Math.min(3, Number(this.reupSettings.max_workers || 2)));
+            this.reupSettings.max_workers = workers;
+            const res = await fetch('/api/reup/queue/config', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ max_workers: workers })
+            });
+            const data = await res.json();
+            if (data.success) {
+              this.notify(`⚡ Đã cập nhật số luồng Reup: ${data.max_workers} luồng song song`, 'success');
+            }
+          } catch (e) {}
+        },
+        async cancelReupJob(jobId) {
+          try {
+            const res = await fetch('/api/reup/jobs/' + encodeURIComponent(jobId) + '/cancel', { method: 'POST' });
+            const data = await res.json();
+            if (data.success) {
+              this.notify('🛑 Đã hủy job đang chờ.', 'info');
+              await Promise.all([this.loadReupJobs(), this.loadCreatorCrawlerAll()]);
+            }
+          } catch (e) {}
+        },
+        openProfileModal(vault = 'reup', prof = null) {
+          if (prof) {
+            this.profileModal = {
+              open: true,
+              vault,
+              isNew: false,
+              slug: prof.slug || 'default',
+              name: prof.name || prof.slug || '',
+              description: prof.description || '',
+              account_ids: Array.isArray(prof.account_ids) ? prof.account_ids.slice() : [],
+              default_hashtags: prof.default_hashtags || '',
+              posts_per_day: Number(prof.posts_per_day || 2),
+              post_times_text: Array.isArray(prof.post_times) ? prof.post_times.join(', ') : '09:00, 18:00'
+            };
+          } else {
+            this.profileModal = {
+              open: true,
+              vault,
+              isNew: true,
+              slug: '',
+              name: '',
+              description: '',
+              account_ids: [],
+              default_hashtags: vault === 'reup' ? '#reviewphim #shorts' : '#threads #drama #shorts',
+              posts_per_day: 2,
+              post_times_text: '09:00, 18:00'
+            };
+          }
+          if (this.autopub.online && !(this.autopub.accounts || []).length && typeof this.loadAutopubAccounts === 'function') {
+            this.loadAutopubAccounts().catch(() => {});
+          }
+        },
+        async saveProfileModal() {
+          try {
+            const times = String(this.profileModal.post_times_text || '09:00, 18:00')
+              .split(',').map(s => s.trim()).filter(Boolean);
+            const res = await fetch('/api/vault/profiles', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                vault: this.profileModal.vault,
+                slug: this.profileModal.slug,
+                name: this.profileModal.name,
+                description: this.profileModal.description,
+                account_ids: this.profileModal.account_ids || [],
+                default_hashtags: this.profileModal.default_hashtags || '',
+                posts_per_day: Number(this.profileModal.posts_per_day || 2),
+                post_times: times
+              })
+            });
+            const data = await res.json();
+            if (data.success) {
+              this.vaultProfiles = data.profiles || this.vaultProfiles;
+              this.profileModal.open = false;
+              await this.loadVaultVideos();
+              this.notify('✅ Đã lưu Profile Kho & liên kết AutoPub!', 'success');
+            } else {
+              this.notify(data.error || 'Lỗi lưu Profile', 'error');
+            }
+          } catch (e) {
+            this.notify('Lỗi lưu Profile: ' + e, 'error');
+          }
+        },
+        async deleteVaultProfile(vault, slug) {
+          if (!confirm(`Xóa Profile "${slug}"? (Video cũ trong thư mục vẫn được giữ an toàn)`)) return;
+          try {
+            const res = await fetch(`/api/vault/profiles?vault=${encodeURIComponent(vault)}&slug=${encodeURIComponent(slug)}`, { method: 'DELETE' });
+            const data = await res.json();
+            if (data.success) {
+              this.vaultProfiles = data.profiles || this.vaultProfiles;
+              this.profileModal.open = false;
+              await this.loadVaultVideos();
+              this.notify('🗑️ Đã xóa Profile.', 'success');
+            }
+          } catch (e) {}
+        },
+        openDripModal(vault = 'reup') {
+          const allOutputs = vault === 'reup' ? this.reupVaultOutputs : this.threadsVaultOutputs;
+          const pickedFiles = vault === 'reup' ? this.reupDripSelectedFiles : this.threadsDripSelectedFiles;
+          const pool = pickedFiles.length
+            ? allOutputs.filter(v => pickedFiles.includes(v.rel_video))
+            : allOutputs.filter(v => !v.local_deleted && v.lifecycle_status !== 'published');
+          if (!pool.length) {
+            this.notify('Chưa có video khả dụng chưa đăng để lên lịch nhỏ giọt.', 'error');
+            return;
+          }
+          const profSlug = vault === 'reup' ? this.reupVaultSelectedProfile : this.threadsVaultSelectedProfile;
+          const prof = (this.vaultProfiles?.[vault] || []).find(p => p.slug === profSlug) || (this.vaultProfiles?.[vault] || [])[0];
+          const todayIso = new Date().toISOString().slice(0, 10);
+          this.autopub.dripForm = {
+            open: true,
+            busy: false,
+            vault,
+            profileSlug: (prof && prof.slug) || 'default',
+            timesText: Array.isArray(prof?.post_times) ? prof.post_times.join(', ') : '09:00, 18:00',
+            startDate: todayIso,
+            selectedFiles: pool.map(v => v.rel_video),
+            progressText: ''
+          };
+        },
+        async confirmDripSchedule() {
+          const df = this.autopub.dripForm;
+          if (!df || !df.selectedFiles?.length) return;
+          const allOutputs = df.vault === 'reup' ? this.reupVaultOutputs : this.threadsVaultOutputs;
+          const items = allOutputs
+            .filter(v => df.selectedFiles.includes(v.rel_video))
+            .map(v => ({
+              fileName: v.rel_video,
+              fileSize: v.file_size || 0,
+              title: v.title || '',
+              caption: v.caption || '',
+              videoUrl: v.rel_video ? `/output-final/${v.rel_video}` : '',
+              thumbnailUrl: v.rel_thumbnail ? `/output-final/${v.rel_thumbnail}` : null,
+              vault: v.vault || df.vault,
+              profileSlug: v.profile_slug || df.profileSlug || 'default',
+              profileName: v.profile_name || '',
+              creatorName: v.creator_name || ''
+            }));
+          await this.apScheduleDripBatch(items, {
+            vault: df.vault,
+            profileSlug: df.profileSlug,
+            timesText: df.timesText,
+            startDate: df.startDate
+          });
+          if (df.vault === 'reup') this.reupDripSelectedFiles = [];
+          else this.threadsDripSelectedFiles = [];
+          await this.loadVaultVideos();
         },
         async openOutputFolder(folder = '') {
           try {
@@ -11369,8 +11930,8 @@ HTML_TEMPLATE = """
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                posts: [this.post],
-                settings: this.settings,
+                posts: [{ ...this.post, profile_slug: this.selectedThreadsProfileSlug || 'default' }],
+                settings: { ...this.settings, profile_slug: this.selectedThreadsProfileSlug || 'default' },
                 max_workers: this.threadsMaxWorkers || 2
               })
             });
@@ -12624,9 +13185,18 @@ def api_threads_queue_enqueue():
         posts = body.get("posts") or []
         if not isinstance(posts, list) or not posts:
             return jsonify({"success": False, "error": "Danh sách bài Threads trống."}), 400
+        sets = body.get("settings") or {}
+        default_pslug = str(sets.get("profile_slug") or "default").strip() or "default"
+        enriched_posts = []
+        for p in posts:
+            if isinstance(p, dict):
+                cp = dict(p)
+                if not cp.get("profile_slug"):
+                    cp["profile_slug"] = default_pslug
+                enriched_posts.append(cp)
         jobs = q_mod.enqueue_jobs(
-            posts,
-            settings=body.get("settings") or {},
+            enriched_posts or posts,
+            settings=sets,
             max_workers=int(body.get("max_workers") or 2),
         )
         return jsonify({"success": True, "jobs": jobs})
@@ -12797,7 +13367,11 @@ def _async_render_worker(post_obj, bg_mode, card_theme, layout_preset="split_scr
                 if not sc.get("voice"):
                     sc["voice"] = p_voice
 
-            out_name = f"final_doc_{datetime.now().strftime('%Y%m%d_%H%M%S')}.mp4"
+            pslug = str(getattr(post_obj, "profile_slug", "") or "default").strip() or "default"
+            pname = str(getattr(post_obj, "profile_name", "") or pslug)
+            doc_folder = f"threads/{pslug}/final_doc_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+            os.makedirs(os.path.join(FINAL_DIR, doc_folder), exist_ok=True)
+            out_name = f"{doc_folder}/video.mp4"
             visual_builder_mod.render_visual_documentary_video(
                 story_title=story_title,
                 story_badge=story_badge,
@@ -12806,9 +13380,19 @@ def _async_render_worker(post_obj, bg_mode, card_theme, layout_preset="split_scr
                 tracker=tracker,
                 motion_style=motion_style,
             )
-            _auto_push_rendered_to_drive(out_name, post_obj=post_obj, video_type="threads_meme", title=story_title)
+            _auto_push_rendered_to_drive(
+                out_name,
+                post_obj=post_obj,
+                video_type="threads_meme",
+                title=story_title,
+                vault="threads",
+                profile_slug=pslug,
+                profile_name=pname,
+            )
             return
 
+        pslug = str(getattr(post_obj, "profile_slug", "") or "default").strip() or "default"
+        pname = str(getattr(post_obj, "profile_name", "") or pslug)
         out_path = pipeline_mod.run_pipeline(
             post_obj,
             bg_mode=bg_mode,
@@ -12819,7 +13403,14 @@ def _async_render_worker(post_obj, bg_mode, card_theme, layout_preset="split_scr
             meme_volume=meme_volume,
             platform=platform
         )
-        _auto_push_rendered_to_drive(out_path, post_obj=post_obj, video_type="threads_meme")
+        _auto_push_rendered_to_drive(
+            out_path,
+            post_obj=post_obj,
+            video_type="threads_meme",
+            vault="threads",
+            profile_slug=pslug,
+            profile_name=pname,
+        )
     except tracker.PipelineCancelledError:
         tracker.log("🛑 Worker Render đã dừng theo yêu cầu ngắt.", level="WARN")
     except Exception as e:
@@ -12916,6 +13507,11 @@ def api_render_video():
         post_obj.story_badge = p_data.get("story_badge", "")
         post_obj.video_title = p_data.get("video_title", "")
         post_obj.center_video_custom_path = p_data.get("center_video_custom_path", "")
+        import vault_manager as _vm
+        _t_slug = str(sets.get("profile_slug") or p_data.get("profile_slug") or "default").strip() or "default"
+        _t_prof = _vm.get_profile("threads", _t_slug) or {}
+        post_obj.profile_slug = _t_prof.get("slug") or _t_slug
+        post_obj.profile_name = _t_prof.get("name") or _t_slug
         if sets.get("center_satisfying_category") and sets.get("center_satisfying_category") != "random":
             post_obj.satisfying_category = sets.get("center_satisfying_category")
 
@@ -12985,76 +13581,29 @@ def api_documentary_media():
     return send_from_directory(os.path.dirname(full_path), os.path.basename(full_path))
 
 
-def _scan_output_videos(limit: int = 24):
-    items = []
-    if not os.path.isdir(FINAL_DIR):
-        return items
-    for entry in os.scandir(FINAL_DIR):
-        if entry.is_dir():
-            vid_p = os.path.join(entry.path, "video.mp4")
-            if not os.path.exists(vid_p):
-                continue
-            meta = {}
-            meta_p = os.path.join(entry.path, "meta.json")
-            if os.path.exists(meta_p):
-                try:
-                    with open(meta_p, "r", encoding="utf-8") as mf:
-                        meta = json.load(mf)
-                except Exception:
-                    meta = {}
-            cap_txt = ""
-            cap_p = os.path.join(entry.path, "caption.txt")
-            if os.path.exists(cap_p):
-                try:
-                    with open(cap_p, "r", encoding="utf-8") as cf:
-                        cap_txt = cf.read()
-                except Exception:
-                    pass
-            thumb_p = os.path.join(entry.path, "thumbnail.jpg")
-            items.append({
-                "folder": entry.name,
-                "rel_video": f"{entry.name}/video.mp4",
-                "rel_thumbnail": f"{entry.name}/thumbnail.jpg" if os.path.exists(thumb_p) else "",
-                "title": meta.get("title") or entry.name,
-                "source": meta.get("source") or ("reup" if entry.name.startswith("reup_") else "threads"),
-                "duration_sec": meta.get("duration_sec") or 0,
-                "thumbnail_source": meta.get("thumbnail_source") or "",
-                "caption": cap_txt,
-                "mtime": os.path.getmtime(vid_p),
-            })
-        elif entry.is_file() and entry.name.lower().endswith(".mp4") and not entry.name.startswith("_"):
-            cap_txt = ""
-            cap_p = entry.path.replace(".mp4", "_caption.txt")
-            if os.path.exists(cap_p):
-                try:
-                    with open(cap_p, "r", encoding="utf-8") as cf:
-                        cap_txt = cf.read()
-                except Exception:
-                    pass
-            thumb_p = entry.path.replace(".mp4", "_thumbnail.jpg")
-            items.append({
-                "folder": "",
-                "rel_video": entry.name,
-                "rel_thumbnail": os.path.basename(thumb_p) if os.path.exists(thumb_p) else "",
-                "title": entry.name,
-                "source": "reup" if entry.name.startswith("reup_") else "threads",
-                "duration_sec": 0,
-                "thumbnail_source": "",
-                "caption": cap_txt,
-                "mtime": os.path.getmtime(entry.path),
-            })
-    items.sort(key=lambda x: x["mtime"], reverse=True)
-    return items[:limit]
+def _scan_output_videos(limit: int = 24, vault: str = "all", profile_slug: str = "all"):
+    import vault_manager
+    return vault_manager.scan_vault_videos(
+        FINAL_DIR,
+        vault=vault,
+        profile_slug=profile_slug,
+        limit=limit,
+        include_lifecycle=False,
+    )
 
 
 @app.route("/api/latest_video")
 def api_latest_video():
-    items = _scan_output_videos(limit=1)
+    vault = str(request.args.get("vault") or "threads").strip().lower() or "threads"
+    profile_slug = str(request.args.get("profile") or "all").strip() or "all"
+    items = _scan_output_videos(limit=1, vault=vault, profile_slug=profile_slug)
     if not items:
-        return jsonify({"exists": False})
+        return jsonify({"exists": False, "vault": vault})
     top = items[0]
     return jsonify({
         "exists": True,
+        "vault": top.get("vault", vault),
+        "profile_slug": top.get("profile_slug", "default"),
         "filename": top["rel_video"],
         "caption": top.get("caption", ""),
         "thumbnail": top.get("rel_thumbnail", ""),
@@ -13072,12 +13621,17 @@ def get_video_file(filename):
 def api_open_output_folder():
     body = request.get_json(silent=True) or {}
     sub = str(body.get("folder") or "").strip()
+    if not sub and body.get("vault"):
+        v = str(body.get("vault")).strip().lower()
+        p = str(body.get("profile_slug") or "").strip()
+        sub = f"{v}/{p}" if p and p != "all" else v
     os.makedirs(FINAL_DIR, exist_ok=True)
     target = FINAL_DIR
     if sub:
         cand = os.path.abspath(os.path.join(FINAL_DIR, sub))
         if os.path.commonpath([os.path.abspath(FINAL_DIR), cand]) != os.path.abspath(FINAL_DIR):
             return jsonify({"success": False, "error": "Đường dẫn không hợp lệ."}), 400
+        os.makedirs(cand, exist_ok=True)
         if os.path.isdir(cand):
             target = cand
     try:
@@ -14037,8 +14591,10 @@ def api_reup_crawl():
 @app.route("/api/dashboard/overview", methods=["GET"])
 def api_dashboard_overview():
     """Tổng hợp số liệu Operations Center cho Dashboard."""
-    outputs = _scan_output_videos(limit=24)
-    threads_videos = len([o for o in outputs if o.get("source") == "threads"])
+    import vault_manager
+    outputs = _scan_output_videos(limit=60, vault="all")
+    threads_videos = len([o for o in outputs if o.get("vault") == "threads" or o.get("source") == "threads"])
+    vault_profiles = vault_manager.load_profiles()
 
     reup_jobs = []
     try:
@@ -14134,6 +14690,14 @@ def api_dashboard_overview():
                 o["drive_url"] = rec.get("drive_url", "")
                 o["platforms"] = rec.get("platforms", {})
                 o["post_url"] = rec.get("post_url", "")
+                if rec.get("vault"):
+                    o["vault"] = rec["vault"]
+                if rec.get("profile_slug"):
+                    o["profile_slug"] = rec["profile_slug"]
+                if rec.get("profile_name"):
+                    o["profile_name"] = rec["profile_name"]
+                if rec.get("creator_name"):
+                    o["creator_name"] = rec["creator_name"]
             else:
                 o["lifecycle_status"] = "rendered"
                 o["lifecycle_label"] = "Đã render local"
@@ -14143,13 +14707,19 @@ def api_dashboard_overview():
         for fn, rec in by_fname.items():
             if fn in seen_files:
                 continue
+            inf_v, inf_slug = vault_manager.infer_vault_and_profile(fn)
+            rec_v = rec.get("vault") or ("reup" if str(rec.get("video_type") or "").startswith("reup") else inf_v)
             outputs.append({
                 "folder": "",
                 "rel_video": fn,
                 "rel_thumbnail": "",
                 "title": rec.get("title") or fn,
-                "source": "reup" if str(rec.get("video_type") or "").startswith("reup") else "threads",
-                "video_type": rec.get("video_type") or "threads_meme",
+                "vault": rec_v,
+                "profile_slug": rec.get("profile_slug") or inf_slug,
+                "profile_name": rec.get("profile_name") or rec.get("profile_slug") or inf_slug,
+                "creator_name": rec.get("creator_name") or "",
+                "source": "reup" if rec_v == "reup" else "threads",
+                "video_type": rec.get("video_type") or ("reup_douyin" if rec_v == "reup" else "threads_meme"),
                 "duration_sec": 0,
                 "caption": "",
                 "mtime": 0,
@@ -14179,6 +14749,8 @@ def api_dashboard_overview():
             "active_tasks": active_tasks,
             "recent_outputs": outputs[:36],
             "lifecycle_stats": lifecycle_stats,
+            "profiles": vault_profiles,
+            "runway": vault_manager.compute_profile_runway(outputs, vault_profiles),
         },
     })
 
@@ -14252,6 +14824,13 @@ def api_reup_jobs():
     snap = rs_mod.load_reup_settings()
 
     created = []
+    import vault_manager as _vm
+    raw_pslug = str(body.get("profile_slug") or snap.get("default_profile_slug") or "default").strip() or "default"
+    if raw_pslug == "auto":
+        raw_pslug = "default"
+    prof_obj = _vm.get_profile("reup", raw_pslug) or {"slug": raw_pslug, "name": raw_pslug}
+    cname = str(body.get("creator_name") or "").strip()
+
     for u in urls:
         job = reup_studio.create_job(
             u,
@@ -14262,6 +14841,9 @@ def api_reup_jobs():
             settings_snapshot=snap,
             title=title_hint,
             creator_video_key=creator_vkey,
+            profile_slug=prof_obj.get("slug") or raw_pslug,
+            profile_name=prof_obj.get("name") or raw_pslug,
+            creator_name=cname,
         )
         reup_studio.start_job_async(job["job_id"], custom_cookies=custom_cookies, auto_render=auto_render)
         created.append(job)
@@ -14295,6 +14877,100 @@ def api_reup_job_segments(job_id: str):
     if not updated:
         return jsonify({"success": False, "error": "Không tìm thấy Job Reup."}), 404
     return jsonify({"success": True, "job": updated})
+
+
+@app.route("/api/vault/profiles", methods=["GET", "POST", "DELETE"])
+def api_vault_profiles():
+    import vault_manager
+
+    if request.method == "GET":
+        vault = str(request.args.get("vault") or "").strip().lower()
+        data = vault_manager.load_profiles()
+        if vault in ("threads", "reup"):
+            return jsonify({"success": True, "vault": vault, "profiles": data.get(vault, [])})
+        return jsonify({"success": True, "profiles": data})
+
+    if request.method == "DELETE":
+        vault = str(request.args.get("vault") or (request.get_json(silent=True) or {}).get("vault") or "").strip().lower()
+        slug = str(request.args.get("slug") or (request.get_json(silent=True) or {}).get("slug") or "").strip()
+        if vault not in ("threads", "reup") or not slug:
+            return jsonify({"success": False, "error": "Thiếu vault hoặc slug."}), 400
+        ok = vault_manager.delete_profile(vault, slug)
+        return jsonify({"success": ok, "profiles": vault_manager.load_profiles()})
+
+    body = request.get_json(silent=True) or {}
+    vault = str(body.get("vault") or "reup").strip().lower()
+    if vault not in ("threads", "reup"):
+        return jsonify({"success": False, "error": "Vault chỉ nhận threads hoặc reup."}), 400
+    prof = vault_manager.upsert_profile(vault, body)
+    return jsonify({"success": True, "profile": prof, "profiles": vault_manager.load_profiles()})
+
+
+@app.route("/api/vault/videos", methods=["GET"])
+def api_vault_videos():
+    import vault_manager
+
+    vault = str(request.args.get("vault") or "all").strip().lower() or "all"
+    profile_slug = str(request.args.get("profile") or "all").strip() or "all"
+    limit = int(request.args.get("limit") or 120)
+    profiles = vault_manager.load_profiles()
+    videos = vault_manager.scan_vault_videos(
+        FINAL_DIR,
+        vault=vault,
+        profile_slug=profile_slug,
+        limit=limit,
+        include_lifecycle=True,
+    )
+    runway = vault_manager.compute_profile_runway(videos, profiles)
+    return jsonify({
+        "success": True,
+        "vault": vault,
+        "profile": profile_slug,
+        "videos": videos,
+        "profiles": profiles,
+        "runway": runway,
+    })
+
+
+@app.route("/api/vault/migrate_legacy", methods=["POST"])
+def api_vault_migrate_legacy():
+    import vault_manager
+    res = vault_manager.migrate_legacy_videos_to_vaults(FINAL_DIR)
+    return jsonify({"success": True, **res})
+
+
+@app.route("/api/reup/queue/config", methods=["GET", "POST"])
+def api_reup_queue_config():
+    import reup_studio
+    rs_mod = load_mod("reup_settings", "reup_settings.py")
+    if request.method == "GET":
+        cur = _get_reup_queue_max_workers()
+        return jsonify({"success": True, "max_workers": cur})
+    body = request.get_json(silent=True) or {}
+    workers = max(1, min(3, int(body.get("max_workers") or 2)))
+    rs_mod.save_reup_settings({"max_workers": workers})
+    reup_studio.set_max_workers(workers)
+    _set_creator_reup_max_workers(workers)
+    return jsonify({"success": True, "max_workers": workers})
+
+
+@app.route("/api/reup/jobs/<job_id>/cancel", methods=["POST"])
+def api_reup_job_cancel(job_id: str):
+    import reup_studio
+    job = reup_studio.cancel_job(job_id)
+    if not job:
+        return jsonify({"success": False, "error": "Không tìm thấy Job Reup."}), 404
+    _creator_reup_cancelled_jobs.add(job_id)
+    c_vk = str(job.get("creator_video_key") or "").strip()
+    if c_vk:
+        try:
+            st = get_creator_reup_runtime()["store"]
+            active = [r["job_id"] for r in st.list_reup_jobs(limit=100) if r.get("video_key") == c_vk and r.get("status") in ("queued", "running")]
+            if active:
+                st.cancel_unfinished_jobs(active, status="cancelled", reason="Đã hủy từ Hàng đợi Reup.")
+        except Exception:
+            pass
+    return jsonify({"success": True, "job": job})
 
 
 @app.route("/api/reup/jobs/<job_id>/render", methods=["POST"])
@@ -14634,16 +15310,69 @@ def api_creator_reup_video_rights():
         return jsonify({"ok": False, "error": str(exc)}), 400
 
 
+from concurrent.futures import ThreadPoolExecutor as _ReupExecutor
+
 _creator_reup_run_lock = threading.Lock()
+_creator_reup_executor_lock = threading.Lock()
+_creator_reup_executor = None
+_creator_reup_executor_workers = 2
+_creator_reup_cancelled_jobs = set()
+
+
+def _get_reup_queue_max_workers() -> int:
+    try:
+        rs_mod = load_mod("reup_settings", "reup_settings.py")
+        val = int((rs_mod.load_reup_settings() or {}).get("max_workers", 2) or 2)
+        return max(1, min(3, val))
+    except Exception:
+        return 2
+
+
+def _get_creator_reup_executor(max_workers: int = None):
+    global _creator_reup_executor, _creator_reup_executor_workers
+    target = max(1, min(3, int(max_workers or _get_reup_queue_max_workers())))
+    with _creator_reup_executor_lock:
+        if _creator_reup_executor is None:
+            _creator_reup_executor_workers = target
+            _creator_reup_executor = _ReupExecutor(max_workers=target, thread_name_prefix="ReupWorker")
+        elif _creator_reup_executor_workers != target:
+            old_ex = _creator_reup_executor
+            _creator_reup_executor_workers = target
+            _creator_reup_executor = _ReupExecutor(max_workers=target, thread_name_prefix="ReupWorker")
+            try:
+                old_ex.shutdown(wait=False)
+            except Exception:
+                pass
+        return _creator_reup_executor
+
+
+def _set_creator_reup_max_workers(workers: int):
+    _get_creator_reup_executor(workers)
+
+
+def _lookup_creator_video_meta(store, video_key: str):
+    try:
+        with store._connect() as conn:
+            row = conn.execute(
+                "SELECT title, creator_name, creator_id FROM creator_videos WHERE video_key = ?",
+                (video_key,),
+            ).fetchone()
+            if row:
+                return dict(row)
+    except Exception:
+        pass
+    return {"title": "", "creator_name": "", "creator_id": ""}
 
 
 @app.route("/api/creator_reup/run_selected", methods=["POST"])
 def api_creator_reup_run_selected():
-    """Kiểm tra bộ lọc + xác minh + quyền sử dụng + chống trùng atomically rồi chạy tuần tự qua Reup Pipeline."""
+    """Đẩy video Creator Reup vào hàng đợi đa luồng cô lập (hỗ trợ xếp hàng thêm bất kể Threads hay Reup khác đang chạy)."""
     body = request.get_json(silent=True) or {}
     video_keys = [str(k).strip() for k in (body.get("video_keys") or []) if str(k).strip()]
     if not video_keys:
         return jsonify({"ok": False, "error": "Chưa chọn video nào để sản xuất Reup."}), 400
+
+    sync_execution = bool(body.get("sync_execution"))
 
     # Keep raw cookie credentials strictly in RAM; never write secrets to SQLite, logs, or API responses.
     runtime_auth = {
@@ -14666,12 +15395,26 @@ def api_creator_reup_run_selected():
 
     rt = get_creator_reup_runtime()
     store = rt["store"]
+    skipped_duplicates = []
 
     with _creator_reup_run_lock:
-        if tracker.get_state().get("is_running"):
+        if sync_execution and tracker.get_state().get("is_running"):
             return jsonify({"ok": False, "error": "Hệ thống đang chạy một tiến trình render khác."}), 409
 
         jobs, blocked = store.claim_and_create_reup_jobs(video_keys, config=safe_job_cfg)
+        if blocked and not sync_execution:
+            dup_keys = {
+                str(b.get("video_key") or "")
+                for b in blocked
+                if str(b.get("reason") or "").startswith("already_")
+            }
+            hard_blocks = [b for b in blocked if not str(b.get("reason") or "").startswith("already_")]
+            if dup_keys and not hard_blocks:
+                remaining = [k for k in video_keys if k not in dup_keys]
+                if remaining:
+                    skipped_duplicates = sorted(dup_keys)
+                    jobs, blocked = store.claim_and_create_reup_jobs(remaining, config=safe_job_cfg)
+
         if blocked:
             has_dup = any(str(b.get("reason") or "").startswith("already_") for b in blocked)
             has_hard_block = any(
@@ -14687,16 +15430,38 @@ def api_creator_reup_run_selected():
                 "ready_count": 0,
             }), status_code
 
-        tracker.reset()
-        tracker.start_step("script", f"Chuẩn bị xử lý {len(jobs)} video Creator Reup...", percent=2)
+        if sync_execution:
+            tracker.reset()
+            tracker.start_step("script", f"Chuẩn bị xử lý {len(jobs)} video Creator Reup...", percent=2)
 
     all_job_ids = [j["job_id"] for j in jobs]
     studio_job_map = {}
-    if not body.get("sync_execution"):
-        try:
-            import reup_studio
-            rs_snap = load_mod("reup_settings", "reup_settings.py").load_reup_settings()
-            for c_job in jobs:
+    job_profile_map = {}
+
+    if not sync_execution:
+        import reup_studio
+        import vault_manager
+        rs_snap = load_mod("reup_settings", "reup_settings.py").load_reup_settings()
+        req_pslug = str(body.get("profile_slug") or "").strip()
+        auto_by_creator = bool(rs_snap.get("auto_profile_by_creator", True))
+        for c_job in jobs:
+            meta_row = _lookup_creator_video_meta(store, c_job["video_key"])
+            c_name = str(meta_row.get("creator_name") or "").strip()
+            c_id = str(meta_row.get("creator_id") or "").strip()
+            c_title = str(meta_row.get("title") or c_job.get("title") or c_job["video_key"])
+
+            if req_pslug and req_pslug != "auto":
+                prof_obj = vault_manager.get_profile("reup", req_pslug) or {"slug": req_pslug, "name": req_pslug}
+            elif auto_by_creator and (c_name or c_id):
+                prof_obj = vault_manager.ensure_creator_profile(creator_name=c_name, creator_id=c_id)
+            else:
+                prof_obj = vault_manager.get_profile("reup", "default") or {"slug": "default", "name": "Reup Chung"}
+
+            pslug = prof_obj.get("slug") or "default"
+            pname = prof_obj.get("name") or pslug
+            job_profile_map[c_job["job_id"]] = {"profile_slug": pslug, "profile_name": pname, "creator_name": c_name, "title": c_title}
+
+            try:
                 sj = reup_studio.create_job(
                     c_job["source_url"],
                     auto_render=True,
@@ -14704,12 +15469,15 @@ def api_creator_reup_run_selected():
                     browser_cookies=runtime_auth["browser_cookies"],
                     custom_cookies=runtime_auth["custom_cookies"],
                     settings_snapshot={**rs_snap, **(body.get("reup_settings") if isinstance(body.get("reup_settings"), dict) else {})},
-                    title=str(c_job.get("title") or c_job["video_key"]),
+                    title=c_title,
                     creator_video_key=str(c_job.get("video_key") or ""),
+                    profile_slug=pslug,
+                    profile_name=pname,
+                    creator_name=c_name,
                 )
                 studio_job_map[c_job["job_id"]] = sj["job_id"]
-        except Exception:
-            studio_job_map = {}
+            except Exception:
+                pass
 
     def _mirror_studio_job(c_job_id, updates):
         sj_id = studio_job_map.get(c_job_id)
@@ -14836,7 +15604,7 @@ def api_creator_reup_run_selected():
                 tracker.set_error("Không có video nào được hoàn tất.")
         return {"succeeded": succeeded_count, "failures": failures, "cancelled": cancelled}
 
-    if body.get("sync_execution"):
+    if sync_execution:
         exec_summary = _creator_batch_worker()
         return jsonify({
             "ok": exec_summary["succeeded"] > 0 and not exec_summary.get("cancelled"),
@@ -14846,10 +15614,126 @@ def api_creator_reup_run_selected():
             "execution": exec_summary,
         })
 
-    threading.Thread(target=_creator_batch_worker, daemon=True).start()
+    rs_snap_cfg = load_mod("reup_settings", "reup_settings.py").load_reup_settings()
+    body_rs = body.get("reup_settings") if isinstance(body.get("reup_settings"), dict) else {}
+    max_workers = max(1, min(3, int(body_rs.get("max_workers") or rs_snap_cfg.get("max_workers") or _get_reup_queue_max_workers())))
+    executor = _get_creator_reup_executor(max_workers)
+    local_custom_cookies = runtime_auth["custom_cookies"]
+    local_browser_cookies = runtime_auth["browser_cookies"]
+
+    def _creator_async_single_worker(job):
+        job_id = job["job_id"]
+        sj_id = studio_job_map.get(job_id) or f"reup_{job_id}"
+        pinfo = job_profile_map.get(job_id) or {"profile_slug": "default", "profile_name": "Reup Chung", "creator_name": "", "title": job.get("title") or job["video_key"]}
+        pslug = pinfo["profile_slug"]
+        pname = pinfo["profile_name"]
+        cname = pinfo["creator_name"]
+        vtitle = pinfo["title"]
+
+        if job_id in _creator_reup_cancelled_jobs or sj_id in _creator_reup_cancelled_jobs:
+            store.cancel_unfinished_jobs([job_id], status="cancelled", reason="Đã hủy trong Hàng đợi Reup.")
+            _mirror_studio_job(job_id, {"status": "cancelled", "step": "cancelled", "error": "Đã hủy trước khi chạy.", "message": "Đã hủy trước khi chạy."})
+            return
+
+        reup_mod = load_mod("reup_pipeline", "reup_pipeline.py")
+        import reup_settings as rs_mod
+        try:
+            _mirror_studio_job(job_id, {"status": "preparing", "step": "downloading", "progress": 15, "message": "Đang tải & xử lý video Reup..."})
+            ok_start, _started_job, pre_err = store.reverify_and_start_job(job_id)
+            if not ok_start:
+                _mirror_studio_job(job_id, {"status": "failed", "step": "blocked", "error": pre_err, "message": f"Bị chặn: {pre_err}"})
+                return
+
+            merged_rs = rs_mod.merge_with_defaults({**rs_mod.load_reup_settings(), **body_rs})
+            out_rel = f"reup/{pslug}/{sj_id}/video.mp4"
+            os.makedirs(os.path.join(FINAL_DIR, "reup", pslug, sj_id), exist_ok=True)
+            res = reup_mod.run_reup_pipeline(
+                source_url=job["source_url"],
+                voice=safe_job_cfg["voice"],
+                translation_mode=safe_job_cfg["translation_mode"],
+                frame_mode=safe_job_cfg["frame_mode"],
+                mask_old_sub=safe_job_cfg["mask_old_sub"],
+                anti_reup=safe_job_cfg["anti_reup"],
+                mirror_video=safe_job_cfg["mirror_video"],
+                original_volume=safe_job_cfg["original_volume"],
+                custom_prompt=safe_job_cfg["custom_prompt"],
+                browser_cookies=local_browser_cookies,
+                bgm_choice=safe_job_cfg["bgm_choice"],
+                custom_cookies=local_custom_cookies,
+                output_filename=out_rel,
+                profile_slug=pslug,
+                reup_settings=merged_rs,
+            )
+            vid_fname = res.get("video_filename") or out_rel
+            out_path = str(res.get("video_path") or os.path.join(FINAL_DIR, vid_fname))
+
+            # Ensure meta.json sits alongside video for Vault & Drive uploader
+            try:
+                meta_p = os.path.join(os.path.dirname(out_path), "meta.json")
+                meta_data = {}
+                if os.path.exists(meta_p):
+                    with open(meta_p, "r", encoding="utf-8") as mf:
+                        meta_data = json.load(mf)
+                meta_data.update({
+                    "title": res.get("title") or vtitle,
+                    "source": "reup",
+                    "vault": "reup",
+                    "profile_slug": pslug,
+                    "profile_name": pname,
+                    "creator_name": cname,
+                    "duration_sec": res.get("duration_sec") or meta_data.get("duration_sec") or 0,
+                })
+                with open(meta_p, "w", encoding="utf-8") as mf:
+                    json.dump(meta_data, mf, ensure_ascii=False, indent=2)
+            except Exception:
+                pass
+
+            updated_job = store.update_reup_job_status(
+                job_id,
+                status="completed",
+                output_filename=vid_fname,
+                output_path=out_path,
+                caption=res.get("caption", ""),
+            )
+            if updated_job and updated_job["status"] == "completed":
+                _auto_push_rendered_to_drive(
+                    out_path or vid_fname,
+                    video_type="reup_douyin",
+                    title=res.get("title") or vtitle,
+                    vault="reup",
+                    profile_slug=pslug,
+                    profile_name=pname,
+                    creator_name=cname,
+                )
+                _mirror_studio_job(job_id, {
+                    "status": "done",
+                    "step": "done",
+                    "progress": 100,
+                    "message": "Hoàn thành xuất video Reup!",
+                    "output_filename": vid_fname,
+                    "video_path": out_path,
+                    "caption": res.get("caption", ""),
+                    "profile_slug": pslug,
+                    "profile_name": pname,
+                    "creator_name": cname,
+                    "error": "",
+                })
+            else:
+                err_msg = (updated_job or {}).get("error_message") or "MP4 output verification failed"
+                _mirror_studio_job(job_id, {"status": "failed", "step": "render_failed", "error": err_msg, "message": err_msg})
+        except Exception as exc:
+            err_txt = str(exc)
+            _mirror_studio_job(job_id, {"status": "failed", "step": "render_failed", "error": err_txt, "message": f"Lỗi: {err_txt}"})
+            store.update_reup_job_status(job_id, status="failed", error_message=err_txt)
+
+    for j in jobs:
+        executor.submit(_creator_async_single_worker, j)
+
     return jsonify({
         "ok": True,
         "queued": len(jobs),
+        "max_workers": max_workers,
+        "skipped_duplicates": skipped_duplicates,
         "jobs": jobs,
         "reup_studio_job_ids": [studio_job_map[j["job_id"]] for j in jobs if j["job_id"] in studio_job_map],
     })

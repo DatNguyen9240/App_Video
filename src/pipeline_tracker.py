@@ -108,13 +108,21 @@ def reset():
     log("🚀 Bắt đầu phiên sản xuất video mới.")
 
 
+def _is_isolated_reup_worker() -> bool:
+    return threading.current_thread().name.startswith(("ReupWorker", "ReupStudio_", "ReupRender_", "ParallelReup_"))
+
+
 def is_cancelled() -> bool:
     """Kiểm tra xem quy trình hiện tại có đang bị yêu cầu ngắt hay không."""
+    if _is_isolated_reup_worker():
+        return False
     return _cancel_event.is_set()
 
 
 def check_cancelled():
     """Ném PipelineCancelledError nếu người dùng đã bấm ngắt quy trình."""
+    if _is_isolated_reup_worker():
+        return
     if _cancel_event.is_set():
         raise PipelineCancelledError("Quy trình đã bị người dùng ngắt.")
 

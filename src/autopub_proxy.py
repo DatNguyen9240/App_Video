@@ -174,6 +174,7 @@ def api_autopub_proxy(subpath: str):
 @autopub_bp.route("/api/autopub/local-studio-videos", methods=["GET"])
 def api_autopub_local_studio_videos():
     from gdrive_uploader import load_published_registry
+    import vault_manager
 
     final_dir = Path(current_app.config.get("FINAL_DIR") or (_BASE_DIR / "output" / "final"))
     registry_path = final_dir.parent / "published_registry.json"
@@ -182,27 +183,31 @@ def api_autopub_local_studio_videos():
     if not final_dir.exists():
         return jsonify([])
 
+    vault_q = str(request.args.get("vault") or "all").strip().lower()
+    profile_q = str(request.args.get("profile") or "all").strip().lower()
+    scanned = vault_manager.scan_vault_videos(
+        final_dir,
+        vault=vault_q,
+        profile_slug=profile_q,
+        limit=200,
+        include_lifecycle=False,
+    )
     discovered = []
-    for entry in final_dir.iterdir():
-        if entry.is_file() and entry.name.lower().endswith(".mp4") and not entry.name.startswith("_"):
-            base = entry.name[:-4]
-            discovered.append({
-                "fileName": entry.name,
-                "fullPath": entry,
-                "captionFile": final_dir / f"{base}_caption.txt",
-                "thumbFile": final_dir / f"{base}_thumbnail.jpg",
-                "relThumb": f"{base}_thumbnail.jpg",
-            })
-        elif entry.is_dir():
-            sub_vid = entry / "video.mp4"
-            if sub_vid.is_file():
-                discovered.append({
-                    "fileName": f"{entry.name}/video.mp4",
-                    "fullPath": sub_vid,
-                    "captionFile": entry / "caption.txt",
-                    "thumbFile": entry / "thumbnail.jpg",
-                    "relThumb": f"{entry.name}/thumbnail.jpg",
-                })
+    for s in scanned:
+        fpath = final_dir / s["rel_video"]
+        if not fpath.is_file():
+            continue
+        discovered.append({
+            "fileName": s["rel_video"],
+            "fullPath": fpath,
+            "caption": s.get("caption") or "",
+            "relThumb": s.get("rel_thumbnail") or "",
+            "thumbFile": (final_dir / s["rel_thumbnail"]) if s.get("rel_thumbnail") else None,
+            "vault": s.get("vault") or "threads",
+            "profileSlug": s.get("profile_slug") or "default",
+            "profileName": s.get("profile_name") or "Threads Chung",
+            "creatorName": s.get("creator_name") or "",
+        })
 
     # Optional cross-reference with Railway media library
     remote_by_name: Dict[str, dict] = {}
@@ -225,14 +230,9 @@ def api_autopub_local_studio_videos():
     for item in discovered:
         fname = item["fileName"]
         stat = item["fullPath"].stat()
-        caption = ""
-        if item["captionFile"].is_file():
-            try:
-                caption = item["captionFile"].read_text(encoding="utf-8", errors="ignore").strip()
-            except OSError:
-                pass
+        caption = item["caption"].strip()
         reg = local_registry.get(fname) if isinstance(local_registry.get(fname), dict) else {}
-        remote_m = remote_by_name.get(fname) or {}
+        remote_m = remote_by_name.get(fname) or remote_by_name.get(fname.replace("/", "_")) or {}
         gdrive_file_id = reg.get("gdriveFileId") or (
             remote_m.get("storageKey", "").split(":")[-1]
             if str(remote_m.get("storageKey", "")).startswith("gdrive:")
@@ -243,8 +243,12 @@ def api_autopub_local_studio_videos():
             "fileSize": stat.st_size,
             "createdAt": stat.st_mtime,
             "videoUrl": f"/output-final/{fname}",
-            "thumbnailUrl": f"/output-final/{item['relThumb']}" if item["thumbFile"].is_file() else None,
+            "thumbnailUrl": f"/output-final/{item['relThumb']}" if (item["thumbFile"] and item["thumbFile"].is_file()) else None,
             "caption": caption,
+            "vault": item["vault"],
+            "profileSlug": item["profileSlug"],
+            "profileName": item["profileName"],
+            "creatorName": item["creatorName"],
             "isPublished": bool(reg.get("isPublished")),
             "isScheduled": False,
             "publishedAt": reg.get("publishedAt"),

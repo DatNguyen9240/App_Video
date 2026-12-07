@@ -109,7 +109,19 @@
           studioModalOpen: false,
           studioModalContext: 'create', // 'create' | 'media'
           studioFilterTab: 'UNPUBLISHED', // 'UNPUBLISHED' | 'PUBLISHED' | 'ALL'
+          studioVaultFilter: 'all', // 'all' | 'threads' | 'reup'
+          studioProfileFilter: 'all',
           hasAutoLoadedStudio: false,
+          dripForm: {
+            open: false,
+            busy: false,
+            vault: 'reup',
+            profileSlug: 'default',
+            timesText: '09:00, 18:00',
+            startDate: '',
+            selectedFiles: [],
+            progressText: ''
+          },
 
           // Content Library
           contents: [],
@@ -161,7 +173,15 @@
 
     computed: {
       apFilteredStudioVideos() {
-        const list = this.autopub.studioVideos || [];
+        let list = this.autopub.studioVideos || [];
+        const vf = String(this.autopub.studioVaultFilter || 'all').toLowerCase();
+        if (vf !== 'all') {
+          list = list.filter(v => (v.vault || (String(v.fileName || '').startsWith('reup/') ? 'reup' : 'threads')) === vf);
+        }
+        const pf = String(this.autopub.studioProfileFilter || 'all');
+        if (pf !== 'all') {
+          list = list.filter(v => String(v.profileSlug || 'default') === pf);
+        }
         if (this.autopub.studioFilterTab === 'UNPUBLISHED') return list.filter(v => !v.isPublished);
         if (this.autopub.studioFilterTab === 'PUBLISHED') return list.filter(v => v.isPublished);
         return list;
@@ -337,10 +357,14 @@
           } else {
             await this.apSelectStudioVideo({
               fileName: prefillItem.rel_video,
-              fileSize: 0,
+              fileSize: prefillItem.fileSize || 0,
               videoUrl: `/output-final/${prefillItem.rel_video}`,
               thumbnailUrl: prefillItem.rel_thumbnail ? `/output-final/${prefillItem.rel_thumbnail}` : null,
-              caption: prefillItem.caption || ''
+              caption: prefillItem.caption || '',
+              vault: prefillItem.vault || (String(prefillItem.rel_video || '').startsWith('reup/') ? 'reup' : 'threads'),
+              profileSlug: prefillItem.profileSlug || prefillItem.profile_slug || 'default',
+              profileName: prefillItem.profileName || prefillItem.profile_name || '',
+              creatorName: prefillItem.creatorName || prefillItem.creator_name || ''
             });
           }
         }
@@ -826,6 +850,42 @@
         return data;
       },
 
+      apFindVaultProfile(vault, profileSlug) {
+        const vKey = String(vault || 'threads').toLowerCase() === 'reup' ? 'reup' : 'threads';
+        const pSlug = String(profileSlug || 'default').trim() || 'default';
+        const list = (this.vaultProfiles && Array.isArray(this.vaultProfiles[vKey])) ? this.vaultProfiles[vKey] : [];
+        return list.find(p => p.slug === pSlug) || null;
+      },
+
+      apApplyProfileBinding(vault, profileSlug, existingHashtags = '') {
+        const cf = this.autopub.createForm;
+        const prof = this.apFindVaultProfile(vault, profileSlug);
+        if (!prof) return null;
+        const boundIds = Array.isArray(prof.account_ids) ? prof.account_ids.map(String).filter(Boolean) : [];
+        if (boundIds.length) {
+          const allAccs = Array.isArray(this.autopub.accounts) ? this.autopub.accounts : [];
+          if (allAccs.length) {
+            const matchedAccs = allAccs.filter(a => boundIds.includes(String(a.id)));
+            if (matchedAccs.length) {
+              cf.selectedAccountIds = matchedAccs.map(a => a.id);
+              const plats = Array.from(new Set(matchedAccs.map(a => a.platform).filter(Boolean)));
+              if (plats.length) {
+                cf.selectedPlatforms = plats;
+                if (!plats.includes(cf.previewTab)) cf.previewTab = plats[0];
+              }
+            } else {
+              cf.selectedAccountIds = boundIds.slice();
+            }
+          } else {
+            cf.selectedAccountIds = boundIds.slice();
+          }
+        }
+        if (prof.default_hashtags && !String(existingHashtags || '').trim()) {
+          cf.hashtags = String(prof.default_hashtags).trim();
+        }
+        return prof;
+      },
+
       async apSelectStudioVideo(item) {
         const cf = this.autopub.createForm;
         const parsed = this.apParseStudioCaption(item.caption, item.fileName);
@@ -835,6 +895,13 @@
           if (cf.syncDescriptionWithCaption) cf.description = parsed.caption;
         }
         if (parsed.hashtags) cf.hashtags = parsed.hashtags;
+
+        const inferredVault = item.vault || (String(item.fileName || '').startsWith('reup/') ? 'reup' : 'threads');
+        const inferredSlug = item.profileSlug || item.profile_slug || 'default';
+        const boundProf = this.apApplyProfileBinding(inferredVault, inferredSlug, parsed.hashtags);
+        if (boundProf && (boundProf.account_ids || []).length) {
+          this.notify(`Đã tự động chọn kênh & hashtag theo Profile "${boundProf.name || inferredSlug}"`, 'info');
+        }
 
         cf.uploadedMedia = [{
           id: '',
@@ -895,6 +962,112 @@
         } catch (e) {
           this.notify('Không đổi được trạng thái: ' + e.message, 'error');
         }
+      },
+
+      async apScheduleDripBatch(items, opts = {}) {
+        const list = Array.isArray(items) ? items.filter(it => it && it.fileName) : [];
+        if (!list.length) {
+          this.notify('Chưa chọn video nào để lên lịch nhỏ giọt.', 'error');
+          return { scheduled: 0, failed: 0 };
+        }
+        const vault = String(opts.vault || list[0].vault || 'reup').toLowerCase();
+        const profileSlug = String(opts.profileSlug || list[0].profileSlug || 'default');
+        const profile = opts.profile || this.apFindVaultProfile(vault, profileSlug);
+
+        let rawTimes = Array.isArray(opts.postTimes) ? opts.postTimes : String(opts.timesText || (profile?.post_times || ['09:00', '18:00']).join(',')).split(/[,\s]+/);
+        const cleanTimes = rawTimes
+          .map(t => String(t || '').trim())
+          .filter(t => /^\d{1,2}:\d{2}$/.test(t))
+          .map(t => {
+            const [hh, mm] = t.split(':').map(Number);
+            return `${String(Math.min(23, Math.max(0, hh))).padStart(2, '0')}:${String(Math.min(59, Math.max(0, mm))).padStart(2, '0')}`;
+          })
+          .sort();
+        const times = cleanTimes.length ? cleanTimes : ['09:00', '18:00'];
+
+        const minTs = Date.now() + 5 * 60 * 1000;
+        let baseDay = opts.startDate ? new Date(`${opts.startDate}T00:00:00`) : new Date();
+        if (Number.isNaN(baseDay.getTime())) baseDay = new Date();
+        baseDay.setHours(0, 0, 0, 0);
+
+        const slots = [];
+        let dayOffset = 0;
+        while (slots.length < list.length && dayOffset < 365) {
+          const day = new Date(baseDay.getTime() + dayOffset * 86400000);
+          for (const tm of times) {
+            if (slots.length >= list.length) break;
+            const [hh, mm] = tm.split(':').map(Number);
+            const candidate = new Date(day.getTime());
+            candidate.setHours(hh, mm, 0, 0);
+            if (candidate.getTime() > minTs) {
+              slots.push(candidate);
+            }
+          }
+          dayOffset += 1;
+        }
+
+        let accountIds = Array.isArray(profile?.account_ids) ? profile.account_ids.map(String).filter(Boolean) : [];
+        let platforms = [];
+        const allAccs = Array.isArray(this.autopub.accounts) ? this.autopub.accounts : [];
+        if (accountIds.length && allAccs.length) {
+          const matched = allAccs.filter(a => accountIds.includes(String(a.id)));
+          if (matched.length) {
+            accountIds = matched.map(a => a.id);
+            platforms = Array.from(new Set(matched.map(a => a.platform).filter(Boolean)));
+          }
+        }
+        if (!platforms.length) {
+          platforms = (this.autopub.createForm?.selectedPlatforms || ['FACEBOOK', 'YOUTUBE']).slice();
+        }
+        if (!accountIds.length && (this.autopub.createForm?.selectedAccountIds || []).length) {
+          accountIds = this.autopub.createForm.selectedAccountIds.slice();
+        }
+
+        this.autopub.dripForm.busy = true;
+        let scheduled = 0;
+        let failed = 0;
+        try {
+          for (let i = 0; i < list.length; i++) {
+            const it = list[i];
+            const slot = slots[i] || new Date(Date.now() + (i + 1) * 3600000);
+            this.autopub.dripForm.progressText = `Đang đẩy & hẹn lịch ${i + 1}/${list.length}: ${it.fileName}`;
+            try {
+              const media = await this._apUploadStudioVideoToCloud(it);
+              if (!media || !media.id) throw new Error('Không nhận được media.id');
+              const parsed = this.apParseStudioCaption(it.caption, it.fileName);
+              const hashtags = parsed.hashtags || profile?.default_hashtags || this.autopub.createForm?.hashtags || '#video #shorts';
+              const payload = {
+                title: parsed.title || it.title || it.fileName,
+                caption: parsed.caption || parsed.title || it.fileName,
+                description: parsed.caption || parsed.title || it.fileName,
+                hashtags,
+                targetPlatforms: platforms,
+                targetAccountIds: accountIds.length ? accountIds : undefined,
+                mediaIds: [media.id],
+                scheduledAt: slot.toISOString(),
+                publishImmediately: false
+              };
+              await this.apFetch('/contents', { method: 'POST', body: JSON.stringify(payload) });
+              scheduled += 1;
+            } catch (err) {
+              console.warn('Drip schedule item error:', it.fileName, err);
+              failed += 1;
+            }
+          }
+          this.notify(
+            `📅 Auto-Drip hoàn tất: ${scheduled} video đã lên lịch${failed ? ` (${failed} lỗi)` : ''}!`,
+            failed && !scheduled ? 'error' : 'success'
+          );
+          await Promise.all([
+            this.loadAutopubStudioVideos(false),
+            this.loadAutopubSubtab('queue')
+          ]);
+        } finally {
+          this.autopub.dripForm.busy = false;
+          this.autopub.dripForm.progressText = '';
+          this.autopub.dripForm.open = false;
+        }
+        return { scheduled, failed };
       },
 
       async apUploadCreateMedia(event) {

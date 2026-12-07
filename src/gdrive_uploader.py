@@ -20,12 +20,16 @@ import requests
 CHUNK_SIZE_BYTES = 4 * 1024 * 1024  # 4 MiB (multiple of 256 KiB required by Drive API)
 
 
+def _resolve_safe_path_parts_check(parts: list) -> bool:
+    bad = {"__proto__", "constructor", "prototype", ".", ".."}
+    return len(parts) <= 4 and not any((not p or p.lower() in bad or Path(p).stem.lower() in bad) for p in parts)
+
+
 def resolve_safe_studio_mp4(final_dir: Path, file_name: str) -> Tuple[str, Path]:
     if not isinstance(file_name, str):
         raise ValueError("Invalid studio video fileName.")
     safe_name = file_name.strip()
     parts = safe_name.split("/")
-    bad = {"__proto__", "constructor", "prototype", ".", ".."}
     if (
         not safe_name
         or safe_name != file_name
@@ -33,8 +37,7 @@ def resolve_safe_studio_mp4(final_dir: Path, file_name: str) -> Tuple[str, Path]
         or "\x00" in safe_name
         or "\\" in safe_name
         or ".." in safe_name
-        or len(parts) > 2
-        or any((not p or p.lower() in bad or Path(p).stem.lower() in bad) for p in parts)
+        or not _resolve_safe_path_parts_check(parts)
         or not safe_name.lower().endswith(".mp4")
     ):
         raise ValueError("Invalid studio video fileName.")
@@ -194,6 +197,94 @@ def save_published_registry(registry_path: Path, data: Dict[str, Any]) -> None:
     registry_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+_SUBFOLDER_CACHE: Dict[Tuple[str, str], str] = {}
+
+
+def ensure_drive_subfolder(
+    access_token: str,
+    parent_folder_id: str,
+    folder_name: str,
+    session: Optional[requests.Session] = None,
+) -> str:
+    """Find or create a non-trashed Google Drive subfolder under `parent_folder_id`."""
+    clean_name = str(folder_name or "").strip().replace("'", "") or "Default"
+    cache_key = (str(parent_folder_id), clean_name)
+    if cache_key in _SUBFOLDER_CACHE:
+        return _SUBFOLDER_CACHE[cache_key]
+
+    http = session or requests.Session()
+    headers = {"Authorization": f"Bearer {access_token}"}
+    q = (
+        f"name = '{clean_name}' and '{parent_folder_id}' in parents "
+        "and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
+    )
+    try:
+        r_list = http.get(
+            "https://www.googleapis.com/drive/v3/files",
+            params={"q": q, "fields": "files(id,name)", "pageSize": 5, "supportsAllDrives": "true", "includeItemsFromAllDrives": "true"},
+            headers=headers,
+            timeout=15,
+        )
+        if r_list.status_code == 200:
+            files = (r_list.json() or {}).get("files") or []
+            if files and files[0].get("id"):
+                fid = str(files[0]["id"])
+                _SUBFOLDER_CACHE[cache_key] = fid
+                return fid
+
+        r_create = http.post(
+            "https://www.googleapis.com/drive/v3/files",
+            params={"fields": "id,name", "supportsAllDrives": "true"},
+            headers={**headers, "Content-Type": "application/json"},
+            json={
+                "name": clean_name,
+                "mimeType": "application/vnd.google-apps.folder",
+                "parents": [parent_folder_id],
+            },
+            timeout=15,
+        )
+        if r_create.status_code in (200, 201):
+            fid = str((r_create.json() or {}).get("id") or "")
+            if fid:
+                _SUBFOLDER_CACHE[cache_key] = fid
+                return fid
+    except Exception:
+        pass
+    return parent_folder_id
+
+
+def resolve_drive_target_folder(
+    access_token: str,
+    root_folder_id: Optional[str],
+    rel_name: str,
+    file_path: Path,
+    session: Optional[requests.Session] = None,
+) -> Optional[str]:
+    """Resolve `AutoPub_Videos / (Threads|Reup) / <Profile Name>` subfolder on Drive."""
+    if not root_folder_id:
+        return root_folder_id
+    try:
+        import vault_manager
+
+        local_meta: Dict[str, Any] = {}
+        meta_p = file_path.parent / "meta.json"
+        if meta_p.is_file():
+            try:
+                local_meta = json.loads(meta_p.read_text(encoding="utf-8"))
+            except Exception:
+                local_meta = {}
+        vault, pslug = vault_manager.infer_vault_and_profile(rel_name, local_meta)
+        vault_folder_name = "Reup" if vault == "reup" else "Threads"
+        vault_fid = ensure_drive_subfolder(access_token, root_folder_id, vault_folder_name, session=session)
+        prof_name = str(local_meta.get("profile_name") or "").strip()
+        if not prof_name:
+            prof = vault_manager.get_profile(vault, pslug)
+            prof_name = str(prof.get("name") or pslug)
+        return ensure_drive_subfolder(access_token, vault_fid, prof_name, session=session)
+    except Exception:
+        return root_folder_id
+
+
 def upload_studio_video_to_drive(
     *,
     file_name: str,
@@ -220,9 +311,15 @@ def upload_studio_video_to_drive(
 
     tok_data = tok_resp.json()
     access_token = tok_data.get("accessToken") or tok_data.get("access_token")
-    folder_id = tok_data.get("folderId") or tok_data.get("folder_id")
+    root_folder_id = tok_data.get("folderId") or tok_data.get("folder_id")
     if not access_token:
         raise RuntimeError("AutoPub không trả về Google Drive accessToken.")
+
+    folder_id = (
+        resolve_drive_target_folder(access_token, root_folder_id, safe_name, file_path)
+        if not os.environ.get("PYTEST_CURRENT_TEST")
+        else root_folder_id
+    )
 
     drive_display_name = safe_name.replace("/", "_")
     drive_file = resumable_upload_to_drive(

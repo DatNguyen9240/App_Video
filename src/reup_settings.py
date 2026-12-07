@@ -55,6 +55,10 @@ DEFAULT_REUP_SETTINGS: Dict[str, Any] = {
     "logo_opacity": 0.8,
     "enable_voice_cta": False,
     "voice_cta_text": "Nếu thấy hay hãy bấm tim và theo dõi kênh để xem thêm nhiều video thú vị nhé!",
+    # 6. Hàng đợi đa luồng & Phân kho theo Profile
+    "max_workers": 2,
+    "default_profile_slug": "default",
+    "auto_profile_by_creator": True,
 }
 
 
@@ -98,6 +102,7 @@ def merge_with_defaults(raw: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     merged["subtitle_font_size"] = max(24, min(int(merged["subtitle_font_size"]), 120))
     merged["zoom_percent"] = max(100, min(int(merged["zoom_percent"]), 125))
     merged["logo_opacity"] = max(0.1, min(float(merged["logo_opacity"]), 1.0))
+    merged["max_workers"] = max(1, min(int(merged.get("max_workers") or 2), 3))
     return merged
 
 

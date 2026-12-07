@@ -123,6 +123,9 @@ def create_job(
     settings_snapshot: Optional[Dict[str, Any]] = None,
     title: str = "",
     creator_video_key: str = "",
+    profile_slug: str = "default",
+    profile_name: str = "",
+    creator_name: str = "",
     work_root: Optional[str | Path] = None,
 ) -> Dict[str, Any]:
     """Create and persist a new Reup Studio job."""
@@ -138,7 +141,10 @@ def create_job(
         "platform": _detect_platform(source_url),
         "title": str(title or "").strip(),
         "creator_video_key": str(creator_video_key or "").strip(),
-        "status": "queued",  # queued | preparing | ready_for_edit | rendering | done | failed
+        "profile_slug": str(profile_slug or "default").strip() or "default",
+        "profile_name": str(profile_name or "").strip(),
+        "creator_name": str(creator_name or "").strip(),
+        "status": "queued",  # queued | preparing | ready_for_edit | rendering | done | failed | cancelled
         "step": "queued",
         "progress": 0,
         "message": "Đang chờ xử lý...",
