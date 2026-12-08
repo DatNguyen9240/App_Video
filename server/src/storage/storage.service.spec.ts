@@ -182,11 +182,58 @@ describe('StorageService', () => {
     });
   });
 
-  // ─── getPublicUrl ─────────────────────────────────────────────────────────────
-  describe('getPublicUrl()', () => {
+  // ─── getPublicUrl & getPublicOrigin ───────────────────────────────────────────
+  describe('getPublicUrl() & getPublicOrigin()', () => {
     it('should return correctly formatted public URL', () => {
+      (service as any).isS3Available = true;
       const url = service.getPublicUrl('media/user-1/video.mp4');
       expect(url).toBe('http://localhost:9000/test-bucket/media/user-1/video.mp4');
+    });
+
+    it('should auto-discover HTTPS origin from incoming requests and ignore localhost/http', () => {
+      (service as any).isS3Available = false;
+
+      service.recordOriginFromRequest({
+        protocol: 'http',
+        headers: { host: 'localhost:3000' },
+      });
+      expect(service.getPublicOrigin()).toBe('');
+
+      service.recordOriginFromRequest({
+        protocol: 'https',
+        headers: {
+          'x-forwarded-proto': 'https',
+          'x-forwarded-host': 'appvideomine-production.up.railway.app',
+        },
+      });
+      expect(service.getPublicOrigin()).toBe('https://appvideomine-production.up.railway.app');
+      expect(service.getPublicUrl('media/u1/img.jpg')).toBe(
+        'https://appvideomine-production.up.railway.app/uploads/media/u1/img.jpg',
+      );
+    });
+
+    it('should fall back to HTTPS OAuth redirect URI origin when explicit origin envs are unset', async () => {
+      const mod: TestingModule = await Test.createTestingModule({
+        providers: [
+          StorageService,
+          {
+            provide: ConfigService,
+            useValue: {
+              get: (key: string, def?: any) => {
+                if (key === 'THREADS_OAUTH_REDIRECT_URI') {
+                  return 'https://appvideomine-production.up.railway.app/api/social-accounts/threads/callback';
+                }
+                return def;
+              },
+            },
+          },
+        ],
+      }).compile();
+      const s = mod.get<StorageService>(StorageService);
+      expect(s.getPublicOrigin()).toBe('https://appvideomine-production.up.railway.app');
+      expect(s.getPublicUrl('media/u1/pic.jpg')).toBe(
+        'https://appvideomine-production.up.railway.app/uploads/media/u1/pic.jpg',
+      );
     });
   });
 });

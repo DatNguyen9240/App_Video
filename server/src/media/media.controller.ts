@@ -41,7 +41,11 @@ export class MediaController {
     @UploadedFile() file: Express.Multer.File,
     @Body('contentId') contentId?: string,
     @Headers('x-user-id') userIdHeader?: string,
+    @Req() req?: Request,
   ) {
+    if (req) {
+      this.storageService.recordOriginFromRequest(req);
+    }
     const userId = userIdHeader || DEFAULT_USER_ID;
     return this.mediaService.uploadMedia(file, userId, contentId);
   }

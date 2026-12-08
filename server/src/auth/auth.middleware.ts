@@ -1,7 +1,8 @@
-import { Injectable, NestMiddleware, UnauthorizedException } from '@nestjs/common';
+import { Injectable, NestMiddleware, Optional, UnauthorizedException } from '@nestjs/common';
 import { Request, Response, NextFunction } from 'express';
 import { AuthService } from './auth.service';
 import { DEFAULT_USER_ID } from '../common/constants';
+import { StorageService } from '../storage/storage.service';
 
 const PUBLIC_PATHS = new Set([
   '/api/health',
@@ -12,7 +13,10 @@ const PUBLIC_PATHS = new Set([
 
 @Injectable()
 export class AuthMiddleware implements NestMiddleware {
-  constructor(private readonly authService: AuthService) {}
+  constructor(
+    private readonly authService: AuthService,
+    @Optional() private readonly storageService?: StorageService,
+  ) {}
 
   private isLoopback(req: Request): boolean {
     const ip = req.ip || req.socket?.remoteAddress || '';
@@ -20,6 +24,7 @@ export class AuthMiddleware implements NestMiddleware {
   }
 
   use(req: Request, _res: Response, next: NextFunction) {
+    this.storageService?.recordOriginFromRequest(req);
     const reqPath = (req.originalUrl || req.url || '').split('?')[0];
     const incomingUserId = req.headers['x-user-id'];
     delete req.headers['x-user-id'];

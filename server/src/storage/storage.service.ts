@@ -29,6 +29,7 @@ export class StorageService implements OnModuleInit {
   private publicBaseUrl: string;
   private isS3Available = false;
   private readonly localStorageDir: string;
+  private inferredOrigin = '';
 
   constructor(
     private readonly configService: ConfigService,
@@ -219,17 +220,72 @@ export class StorageService implements OnModuleInit {
     return map[ext] || 'application/octet-stream';
   }
 
-  private getPublicOrigin(): string {
+  recordOriginFromRequest(req?: {
+    protocol?: string;
+    headers?: Record<string, any>;
+    get?: (name: string) => string | undefined;
+  }): void {
+    if (!req) return;
+    const rawProto = String(req.headers?.['x-forwarded-proto'] || req.protocol || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const rawHost = String(req.headers?.['x-forwarded-host'] || req.get?.('host') || req.headers?.['host'] || '')
+      .split(',')[0]
+      .trim();
+    if (rawProto !== 'https' || !rawHost) return;
+    const hostOnly = rawHost.split(':')[0].toLowerCase();
+    if (!hostOnly || hostOnly === 'localhost' || hostOnly === '127.0.0.1' || hostOnly === '0.0.0.0' || hostOnly === '[::1]') {
+      return;
+    }
+    this.inferredOrigin = `https://${rawHost}`;
+  }
+
+  getPublicOrigin(): string {
     const explicit = (this.configService.get<string>('PUBLIC_API_URL', '') || '')
       .trim()
       .replace(/\/+$/, '')
       .replace(/\/api$/i, '');
     if (explicit) return explicit;
+
     const railwayDomain = (this.configService.get<string>('RAILWAY_PUBLIC_DOMAIN', '') || '')
       .trim()
       .replace(/^https?:\/\//i, '')
       .replace(/\/+$/, '');
     if (railwayDomain) return `https://${railwayDomain}`;
+
+    const railwayStatic = (this.configService.get<string>('RAILWAY_STATIC_URL', '') || '')
+      .trim()
+      .replace(/\/+$/, '')
+      .replace(/\/api$/i, '');
+    if (railwayStatic) {
+      return /^https?:\/\//i.test(railwayStatic) ? railwayStatic : `https://${railwayStatic}`;
+    }
+
+    if (this.inferredOrigin) {
+      return this.inferredOrigin;
+    }
+
+    const redirectKeys = [
+      'THREADS_OAUTH_REDIRECT_URI',
+      'META_OAUTH_REDIRECT_URI',
+      'GOOGLE_OAUTH_REDIRECT_URI',
+      'YOUTUBE_OAUTH_REDIRECT_URI',
+      'TIKTOK_OAUTH_REDIRECT_URI',
+    ];
+    for (const key of redirectKeys) {
+      const val = (this.configService.get<string>(key, '') || '').trim();
+      if (!val) continue;
+      try {
+        const parsed = new URL(val);
+        if (parsed.protocol === 'https:' && !/^(localhost|127\.0\.0\.1)$/i.test(parsed.hostname)) {
+          return parsed.origin;
+        }
+      } catch {
+        // Ignore malformed redirect URI
+      }
+    }
+
     return '';
   }
 

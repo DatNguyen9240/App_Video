@@ -18633,6 +18633,7 @@ def api_threads_content_drafts_sync_status():
         try:
             resp = http_requests.get(f"{api_base}/contents/{cid}", headers=fwd_headers, timeout=15)
             if resp.status_code >= 400:
+                print(f"[ThreadsSync] draft={did} cid={cid} http={resp.status_code}")
                 if dr.get("status") == "publishing":
                     has_pending = True
                 continue
@@ -18659,12 +18660,14 @@ def api_threads_content_drafts_sync_status():
                     published_at=pub_at,
                     error_message="",
                 )
+                print(f"[ThreadsSync] draft={did} cid={cid} -> published url={ext_url}")
                 synced.append({"id": did, "status": "published", "published_url": ext_url, "draft": updated})
             elif fail_task or c_status == "FAILED":
                 err_msg = str((fail_task or {}).get("errorMessage") or "Threads AutoPub worker báo lỗi.").strip()
                 if media_url_dbg and media_url_dbg not in err_msg:
                     err_msg = f"{err_msg} (Media URL: {media_url_dbg})"
                 updated = store.update_draft(did, status="failed", error_message=err_msg)
+                print(f"[ThreadsSync] draft={did} cid={cid} -> failed err={err_msg}")
                 synced.append({"id": did, "status": "failed", "error_message": err_msg, "draft": updated})
             else:
                 if dr.get("publish_mode") == "now" or dr.get("status") == "publishing":
@@ -18672,8 +18675,11 @@ def api_threads_content_drafts_sync_status():
                     updated = store.update_draft(did, status="publishing")
                 else:
                     updated = dr
+                task_statuses = [str(t.get("status") or "") for t in th_tasks]
+                print(f"[ThreadsSync] draft={did} cid={cid} -> {updated['status']} tasks={task_statuses}")
                 synced.append({"id": did, "status": updated["status"], "draft": updated})
-        except Exception:
+        except Exception as sync_exc:
+            print(f"[ThreadsSync] draft={did} cid={cid} exception={sync_exc}")
             if dr.get("status") == "publishing":
                 has_pending = True
             continue
