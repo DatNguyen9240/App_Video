@@ -109,7 +109,8 @@ export class StorageService implements OnModuleInit {
       fs.mkdirSync(localDirPath, { recursive: true });
     }
     fs.writeFileSync(localFilePath, buffer);
-    const publicUrl = `/uploads/${storageKey}`;
+    const origin = this.getPublicOrigin();
+    const publicUrl = origin ? `${origin}/uploads/${storageKey}` : `/uploads/${storageKey}`;
     return { storageKey, publicUrl, fileSize, mimeType };
   }
 
@@ -203,6 +204,21 @@ export class StorageService implements OnModuleInit {
     throw new Error(`File '${storageKey}' not found in storage.`);
   }
 
+  private inferMimeType(storageKey: string): string {
+    const ext = path.extname(storageKey || '').toLowerCase();
+    const map: Record<string, string> = {
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.png': 'image/png',
+      '.webp': 'image/webp',
+      '.gif': 'image/gif',
+      '.mp4': 'video/mp4',
+      '.mov': 'video/quicktime',
+      '.webm': 'video/webm',
+    };
+    return map[ext] || 'application/octet-stream';
+  }
+
   private getPublicOrigin(): string {
     const explicit = (this.configService.get<string>('PUBLIC_API_URL', '') || '').trim().replace(/\/+$/, '');
     if (explicit) return explicit;
@@ -277,7 +293,7 @@ export class StorageService implements OnModuleInit {
     return {
       stream: Readable.from(buf),
       statusCode: 200,
-      contentType: 'application/octet-stream',
+      contentType: this.inferMimeType(storageKey),
       contentLength: String(buf.length),
       contentRange: undefined,
       acceptRanges: 'bytes',
@@ -289,6 +305,10 @@ export class StorageService implements OnModuleInit {
       const token = this.signPublicMediaToken(storageKey);
       const origin = this.getPublicOrigin();
       return `${origin}/api/media/public/${token}`;
+    }
+    if (!this.isS3Available) {
+      const origin = this.getPublicOrigin();
+      return origin ? `${origin}/uploads/${storageKey}` : `/uploads/${storageKey}`;
     }
     return `${this.publicBaseUrl}/${storageKey}`;
   }

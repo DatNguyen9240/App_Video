@@ -359,7 +359,7 @@ def test_flask_threads_content_factory_api_and_publish(isolated_factory_env, mon
 
     # Suggest real image mock
     fake_real_img = isolated_factory_env["media_dir"] / f"{draft_id}_real.jpg"
-    fake_real_img.write_bytes(b"realimgbytes")
+    fake_real_img.write_bytes(b"\xff\xd8\xff\xe0realimgbytes")
     monkeypatch.setattr(real_image_search, "search_and_download_real_image", lambda q, output_path=None, **kw: str(fake_real_img))
     res_sug = client.post(f"/api/threads_content/drafts/{draft_id}/suggest_image", json={"topic": "desk"})
     assert res_sug.status_code == 200
@@ -379,9 +379,10 @@ def test_flask_threads_content_factory_api_and_publish(isolated_factory_env, mon
         resp = MagicMock()
         resp.headers = {"Content-Type": "application/json"}
         if url.endswith("/media/upload"):
-            posted_calls.append(("upload", url))
+            file_tuple = (files or {}).get("file")
+            posted_calls.append(("upload", url, file_tuple))
             resp.status_code = 201
-            resp.json.return_value = {"id": "media_uuid_123"}
+            resp.json.return_value = {"id": "media_uuid_123", "url": "https://cdn.example.com/media_uuid_123.jpg"}
             return resp
         if url.endswith("/contents"):
             posted_calls.append(("contents", json))
@@ -403,9 +404,9 @@ def test_flask_threads_content_factory_api_and_publish(isolated_factory_env, mon
     assert res_pub_now.status_code == 200
     d_pub = res_pub_now.get_json()
     assert d_pub["published_count"] == 1
-    assert any(kind == "contents" and payload["targetPlatforms"] == ["THREADS"] and payload["publishImmediately"] is True and payload["mediaIds"] == [] for kind, payload in posted_calls)
+    assert any(item[0] == "contents" and item[1]["targetPlatforms"] == ["THREADS"] and item[1]["publishImmediately"] is True and item[1]["mediaIds"] == [] for item in posted_calls)
 
-    # Auto-Drip publish on draft_id (has image -> should upload image first and schedule future slot)
+    # Auto-Drip publish on draft_id (has image -> should upload image with explicit image/jpeg MIME first)
     posted_calls.clear()
     res_pub_drip = client.post(
         "/api/threads_content/drafts/publish",
@@ -421,11 +422,108 @@ def test_flask_threads_content_factory_api_and_publish(isolated_factory_env, mon
     assert res_pub_drip.status_code == 200
     d_drip = res_pub_drip.get_json()
     assert d_drip["published_count"] == 1
-    assert any(k == "upload" for k, _ in posted_calls)
-    content_call = next(p for k, p in posted_calls if k == "contents")
+    upload_item = next(item for item in posted_calls if item[0] == "upload")
+    assert len(upload_item[2]) == 3 and upload_item[2][2] == "image/jpeg"
+    content_call = next(item[1] for item in posted_calls if item[0] == "contents")
     assert content_call["mediaIds"] == ["media_uuid_123"]
     assert content_call["publishImmediately"] is False
     assert "scheduledAt" in content_call
+
+
+def test_threads_publish_image_fail_loudly_and_gdrive_fallback(isolated_factory_env, monkeypatch):
+    import gdrive_uploader  # type: ignore
+    import requests as http_requests
+
+    client = app_ui.app.test_client()
+    res_dr = client.post(
+        "/api/threads_content/drafts",
+        json={"persona_id": "genz_relatable", "content": "Bài có ảnh đính kèm không được phép rớt ảnh.", "status": "approved"},
+    )
+    assert res_dr.status_code == 200
+    draft_id = res_dr.get_json()["draft"]["id"]
+
+    res_up = client.post(
+        f"/api/threads_content/drafts/{draft_id}/upload_image",
+        data={"file": (BytesIO(b"\xff\xd8\xff\xe0jpegbody"), "meal.jpg")},
+        content_type="multipart/form-data",
+    )
+    assert res_up.status_code == 200
+
+    # Case A: /media/upload rejects & Drive unavailable -> must fail loudly and NOT call /contents
+    posted = []
+
+    def fake_get_no_drive(url, headers=None, timeout=15):
+        r = MagicMock()
+        r.status_code = 400
+        r.json.return_value = {"message": "Google Drive not connected"}
+        return r
+
+    def fake_post_upload_fail(url, headers=None, json=None, files=None, timeout=30):
+        posted.append(url)
+        r = MagicMock()
+        r.headers = {"Content-Type": "application/json"}
+        r.status_code = 400
+        r.json.return_value = {"message": "Unsupported media MIME type"}
+        return r
+
+    monkeypatch.setattr(http_requests, "get", fake_get_no_drive)
+    monkeypatch.setattr(http_requests, "post", fake_post_upload_fail)
+
+    res_fail = client.post(
+        "/api/threads_content/drafts/publish",
+        json={"draft_ids": [draft_id], "account_ids": ["acc_th_1"], "mode": "now"},
+    )
+    d_fail = res_fail.get_json()
+    assert d_fail["published_count"] == 0
+    assert d_fail["failed_count"] == 1
+    assert not any(u.endswith("/contents") for u in posted)
+    dr_after = client.get(f"/api/threads_content/drafts/{draft_id}").get_json()["draft"]
+    assert dr_after["status"] == "failed"
+
+    # Case B: /media/upload returns relative /uploads/... URL and Drive is connected -> uses Drive mediaId
+    posted_contents = []
+
+    def fake_get_with_drive(url, headers=None, timeout=15):
+        r = MagicMock()
+        r.status_code = 200
+        r.json.return_value = {"accessToken": "drive_tok_1", "folderId": "fld_1"}
+        return r
+
+    monkeypatch.setattr(
+        gdrive_uploader,
+        "resumable_upload_to_drive",
+        lambda path, tok, **kw: {"id": "drive_file_88", "name": "meal.jpg"},
+    )
+
+    def fake_post_rel_url(url, headers=None, json=None, files=None, timeout=30):
+        r = MagicMock()
+        r.headers = {"Content-Type": "application/json"}
+        if url.endswith("/media/upload"):
+            r.status_code = 201
+            r.json.return_value = {"id": "local_media_1", "url": "/uploads/media/meal.jpg"}
+            return r
+        if url.endswith("/media/register-gdrive"):
+            r.status_code = 201
+            r.json.return_value = {"id": "gdrive_media_99"}
+            return r
+        if url.endswith("/contents"):
+            posted_contents.append(json)
+            r.status_code = 201
+            r.json.return_value = {"id": "content_drive_ok"}
+            return r
+        r.status_code = 404
+        return r
+
+    monkeypatch.setattr(http_requests, "get", fake_get_with_drive)
+    monkeypatch.setattr(http_requests, "post", fake_post_rel_url)
+
+    res_drive_ok = client.post(
+        "/api/threads_content/drafts/publish",
+        json={"draft_ids": [draft_id], "account_ids": ["acc_th_1"], "mode": "now"},
+    )
+    assert res_drive_ok.status_code == 200
+    assert res_drive_ok.get_json()["published_count"] == 1
+    assert posted_contents[0]["mediaIds"] == ["gdrive_media_99"]
 
 
 def test_ui_markers_and_text_only_autopub_mixin_behavior():

@@ -128,6 +128,9 @@ export class ThreadsAdapter implements SocialPlatformAdapter {
               throw new Error(`Threads media processing error: ${statusRes.data?.error_message || 'Unknown processing error'}`);
             }
           } catch (pollErr) {
+            if (pollErr?.message?.startsWith('Threads media processing error:')) {
+              throw pollErr;
+            }
             this.logger.warn(`Polling container status warning: ${pollErr.message}`);
           }
         }

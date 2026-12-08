@@ -18230,10 +18230,157 @@ def api_threads_content_serve_media(filename):
     return send_from_directory(media_dir, safe_base)
 
 
+def _detect_image_mime(file_path: str) -> str:
+    """Detect real image MIME type via magic bytes first, falling back to extension."""
+    import mimetypes
+
+    ext_map = {
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+        ".gif": "image/gif",
+    }
+    try:
+        with open(file_path, "rb") as f:
+            head = f.read(16)
+        if head.startswith(b"\xff\xd8\xff"):
+            return "image/jpeg"
+        if head.startswith(b"\x89PNG\r\n\x1a\n"):
+            return "image/png"
+        if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+            return "image/webp"
+        if head.startswith((b"GIF87a", b"GIF89a")):
+            return "image/gif"
+    except Exception:
+        pass
+
+    ext = os.path.splitext(file_path)[1].lower()
+    if ext in ext_map:
+        return ext_map[ext]
+    guessed, _ = mimetypes.guess_type(file_path)
+    if guessed and guessed.startswith("image/"):
+        return guessed
+    return "image/jpeg"
+
+
+def _upload_threads_draft_image_to_autopub(dr, api_base: str, fwd_headers: dict, http_requests):
+    """Upload the draft's attached local image to AutoPub with explicit MIME type & Drive fallback.
+
+    Returns `(media_id, error_message)`:
+      - `(None, None)` when the draft has no image attached (text-only post).
+      - `(media_id, None)` when an image uploaded cleanly.
+      - `(None, err)` when the draft expected an image but upload failed (fail loudly).
+    """
+    from pathlib import Path
+
+    local_media = str(dr.get("media_local_path") or "").strip()
+    media_url = str(dr.get("media_url") or "").strip()
+
+    if not local_media and media_url.startswith("/api/threads_content/media/"):
+        local_media = os.path.join(_get_threads_content_media_dir(), os.path.basename(media_url))
+
+    if not local_media and not media_url:
+        return None, None
+
+    if not local_media or not os.path.isfile(local_media):
+        return None, "File ảnh đính kèm không còn tồn tại trên máy. Hãy chọn hoặc tải lại ảnh rồi đăng."
+
+    mime_type = _detect_image_mime(local_media)
+    mime_ext_map = {
+        "image/jpeg": ".jpg",
+        "image/png": ".png",
+        "image/webp": ".webp",
+        "image/gif": ".gif",
+    }
+    stem = os.path.splitext(os.path.basename(local_media))[0] or "threads_image"
+    upload_name = f"{stem}{mime_ext_map.get(mime_type, '.jpg')}"
+    file_size = os.path.getsize(local_media)
+
+    def _try_upload_via_gdrive():
+        try:
+            tok_resp = http_requests.get(
+                f"{api_base}/media/gdrive/upload-token",
+                headers=fwd_headers,
+                timeout=15,
+            )
+            if tok_resp.status_code >= 400:
+                return None
+            tok_json = tok_resp.json() if hasattr(tok_resp, "json") else {}
+            access_token = str((tok_json or {}).get("accessToken") or "").strip()
+            if not access_token:
+                return None
+            import gdrive_uploader  # type: ignore
+
+            uploaded_drive = gdrive_uploader.resumable_upload_to_drive(
+                Path(local_media),
+                access_token,
+                folder_id=(tok_json or {}).get("folderId"),
+                drive_name=upload_name,
+                mime_type=mime_type,
+            )
+            file_id = str((uploaded_drive or {}).get("id") or "").strip()
+            if not file_id:
+                return None
+            reg_resp = http_requests.post(
+                f"{api_base}/media/register-gdrive",
+                headers={**fwd_headers, "Content-Type": "application/json"},
+                json={
+                    "fileId": file_id,
+                    "fileName": upload_name,
+                    "mimeType": mime_type,
+                    "fileSize": file_size,
+                },
+                timeout=20,
+            )
+            if reg_resp.status_code >= 400:
+                return None
+            reg_json = reg_resp.json() if hasattr(reg_resp, "json") else {}
+            reg_id = (reg_json or {}).get("id") or ((reg_json or {}).get("data") or {}).get("id")
+            return str(reg_id).strip() if reg_id else None
+        except Exception:
+            return None
+
+    direct_err = ""
+    try:
+        with open(local_media, "rb") as mf:
+            up_resp = http_requests.post(
+                f"{api_base}/media/upload",
+                headers=fwd_headers,
+                files={"file": (upload_name, mf, mime_type)},
+                timeout=45,
+            )
+        up_ct = up_resp.headers.get("Content-Type", "") if hasattr(up_resp, "headers") else ""
+        up_json = up_resp.json() if (up_ct.startswith("application/json") or hasattr(up_resp, "json")) else {}
+        if up_resp.status_code < 400 and isinstance(up_json, dict):
+            mid = up_json.get("id") or (up_json.get("data") or {}).get("id")
+            if mid:
+                up_url = str(up_json.get("url") or "").strip()
+                if not up_url.startswith("https://"):
+                    gdrive_mid = _try_upload_via_gdrive()
+                    if gdrive_mid:
+                        return gdrive_mid, None
+                return str(mid), None
+            direct_err = "Server không trả về media ID."
+        else:
+            msg = up_json.get("message") if isinstance(up_json, dict) else getattr(up_resp, "text", "")[:200]
+            if isinstance(msg, list):
+                msg = "; ".join(str(x) for x in msg)
+            direct_err = str(msg or f"HTTP {up_resp.status_code}")
+    except Exception as exc:
+        direct_err = str(exc)
+
+    gdrive_mid = _try_upload_via_gdrive()
+    if gdrive_mid:
+        return gdrive_mid, None
+
+    return None, f"Không upload được ảnh đính kèm lên AutoPub ({direct_err})."
+
+
 @app.route("/api/threads_content/drafts/publish", methods=["POST"])
 def api_threads_content_drafts_publish():
     import requests as http_requests
-    from datetime import timedelta
+    from datetime import timedelta, timezone
     from autopub_proxy import autopub_api_base, _forward_headers  # type: ignore
 
     tcf, store = _get_threads_content_factory()
@@ -18252,12 +18399,13 @@ def api_threads_content_drafts_publish():
     if mode not in ("now", "schedule", "drip"):
         return jsonify({"ok": False, "error": "Chế độ đăng không hợp lệ (now / schedule / drip)."}), 400
 
-    base_dt = datetime.utcnow() + timedelta(minutes=5)
+    now_utc = datetime.now(timezone.utc)
+    base_dt = now_utc + timedelta(minutes=5)
     if scheduled_at_raw:
         try:
             iso_norm = scheduled_at_raw.replace("Z", "+00:00")
             parsed_dt = datetime.fromisoformat(iso_norm)
-            base_dt = parsed_dt.astimezone().replace(tzinfo=None) if parsed_dt.tzinfo else parsed_dt
+            base_dt = parsed_dt.astimezone(timezone.utc) if parsed_dt.tzinfo else parsed_dt.replace(tzinfo=timezone.utc)
         except Exception:
             return jsonify({"ok": False, "error": "Định dạng ngày giờ hẹn đăng không hợp lệ."}), 400
 
@@ -18286,34 +18434,25 @@ def api_threads_content_drafts_publish():
             continue
 
         media_ids = []
-        local_media = str(dr.get("media_local_path") or "").strip()
-        if local_media and os.path.isfile(local_media):
-            try:
-                with open(local_media, "rb") as mf:
-                    up_resp = http_requests.post(
-                        f"{api_base}/media/upload",
-                        headers=fwd_headers,
-                        files={"file": (os.path.basename(local_media), mf)},
-                        timeout=30,
-                    )
-                if up_resp.status_code < 400:
-                    up_json = up_resp.json()
-                    mid = up_json.get("id") or (up_json.get("data") or {}).get("id")
-                    if mid:
-                        media_ids.append(str(mid))
-            except Exception:
-                pass
+        media_id, media_err = _upload_threads_draft_image_to_autopub(dr, api_base, fwd_headers, http_requests)
+        if media_err:
+            failed_count += 1
+            store.update_draft(did, status="failed", error_message=media_err)
+            results.append({"id": did, "ok": False, "error": media_err})
+            continue
+        if media_id:
+            media_ids.append(media_id)
 
         scheduled_iso = ""
         if mode == "schedule":
-            scheduled_iso = scheduled_at_raw or (base_dt.isoformat() + "Z")
+            scheduled_iso = scheduled_at_raw or (base_dt.replace(microsecond=0).isoformat().replace("+00:00", "Z"))
         elif mode == "drip":
             jitter_secs = random.randint(-jitter_min * 60, jitter_min * 60) if jitter_min > 0 else 0
             slot_dt = base_dt + timedelta(minutes=drip_interval_min * idx, seconds=jitter_secs)
-            min_future = datetime.utcnow() + timedelta(minutes=2)
+            min_future = datetime.now(timezone.utc) + timedelta(minutes=2)
             if slot_dt < min_future:
                 slot_dt = min_future + timedelta(minutes=idx * 5)
-            scheduled_iso = slot_dt.replace(microsecond=0).isoformat() + "Z"
+            scheduled_iso = slot_dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
         hashtags_str = " ".join(f"#{str(t).lstrip('#')}" for t in (dr.get("hashtags") or []) if str(t).strip())
         content_payload = {
@@ -18354,7 +18493,7 @@ def api_threads_content_drafts_publish():
                 target_account_ids=account_ids,
                 publish_mode=mode,
                 scheduled_at=scheduled_iso,
-                published_at=(datetime.utcnow().replace(microsecond=0).isoformat() + "Z") if mode == "now" else "",
+                published_at=(datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")) if mode == "now" else "",
                 autopub_content_id=cid,
                 error_message="",
             )
