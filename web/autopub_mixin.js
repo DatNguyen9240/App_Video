@@ -1161,13 +1161,31 @@
           return;
         }
         const validMedia = this.apValidCreateMedia;
-        if (!validMedia.length) {
-          this.notify('Vui lòng chọn hoặc tải lên ít nhất 1 video/ảnh.', 'error');
+        const pickedIds = Array.isArray(cf.selectedAccountIds) ? cf.selectedAccountIds : [];
+        let targetPlatforms = (cf.selectedPlatforms || []).slice();
+        if (pickedIds.length) {
+          const matchedPlats = Array.from(new Set(
+            (this.autopub.accounts || [])
+              .filter(a => pickedIds.includes(a.id) && a.platform)
+              .map(a => String(a.platform).toUpperCase())
+          ));
+          if (matchedPlats.length) targetPlatforms = matchedPlats;
+        }
+        if (!targetPlatforms.length) {
+          this.notify('Vui lòng chọn ít nhất 1 nền tảng hoặc Page muốn đăng.', 'error');
           return;
         }
-        if (!(cf.selectedPlatforms || []).length) {
-          this.notify('Vui lòng chọn ít nhất 1 nền tảng muốn đăng.', 'error');
-          return;
+        const textOnlyAllowed = targetPlatforms.every(p => ['THREADS', 'FACEBOOK'].includes(String(p).toUpperCase()));
+        const hasTextContent = Boolean(String(cf.caption || cf.title || '').trim());
+        if (!validMedia.length) {
+          if (!textOnlyAllowed) {
+            this.notify('Vui lòng chọn hoặc tải lên ít nhất 1 video/ảnh (YouTube/TikTok yêu cầu media).', 'error');
+            return;
+          }
+          if (!hasTextContent) {
+            this.notify('Vui lòng nhập nội dung bài viết hoặc chọn ít nhất 1 video/ảnh.', 'error');
+            return;
+          }
         }
         if (action === 'schedule') {
           if (!cf.scheduledAt) {
@@ -1182,16 +1200,6 @@
 
         cf.submitting = true;
         try {
-          const pickedIds = Array.isArray(cf.selectedAccountIds) ? cf.selectedAccountIds : [];
-          let targetPlatforms = (cf.selectedPlatforms || []).slice();
-          if (pickedIds.length) {
-            const matchedPlats = Array.from(new Set(
-              (this.autopub.accounts || [])
-                .filter(a => pickedIds.includes(a.id) && a.platform)
-                .map(a => String(a.platform).toUpperCase())
-            ));
-            if (matchedPlats.length) targetPlatforms = matchedPlats;
-          }
           const payload = {
             title: cf.title,
             caption: cf.caption,

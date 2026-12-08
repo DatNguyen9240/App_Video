@@ -99,6 +99,11 @@
         <i class="fa-solid fa-wand-magic-sparkles datta-nav-icon"></i>
         <span class="datta-nav-label">Sản xuất Threads</span>
       </button>
+      <button type="button" @click="currentTab = 'threads_writer'; loadThreadsContentWorkspace();" :class="['datta-nav-item', currentTab === 'threads_writer' ? 'active' : '']">
+        <i class="fa-solid fa-pen-nib datta-nav-icon"></i>
+        <span class="datta-nav-label">Viết &amp; Đăng Bài Threads</span>
+        <span v-if="(threadsWriter.summary?.drafts_by_status?.draft || 0) > 0" class="datta-nav-badge">{{ threadsWriter.summary.drafts_by_status.draft }}</span>
+      </button>
       <button type="button" @click="currentTab = 'pipeline'" :class="['datta-nav-item', currentTab === 'pipeline' ? 'active' : '']">
         <i class="fa-solid fa-film datta-nav-icon"></i>
         <span class="datta-nav-label">Giám sát &amp; Kho Threads</span>
@@ -2548,6 +2553,386 @@
           Trạng thái: <strong>{{ driveSyncOverview.sync_state.message }}</strong>
           <span v-if="driveSyncOverview.config && driveSyncOverview.config.last_sync_at"> • Lần cuối: {{ formatIsoTime(driveSyncOverview.config.last_sync_at) }}</span>
         </div>
+      </div>
+    </main>
+
+    <!-- TAB: VIẾT & ĐĂNG BÀI THREADS (HUMAN-IN-THE-LOOP CONTENT FACTORY) -->
+    <main v-show="currentTab === 'threads_writer'" class="flex-1 max-w-[1760px] w-full mx-auto px-4 sm:px-8 py-6 space-y-5">
+      <!-- Top Summary & Controls -->
+      <div class="glass-panel rounded-2xl p-4 sm:p-5 border border-slate-800/80 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 class="text-base sm:text-lg font-bold text-slate-100 flex items-center gap-2">
+            <i class="fa-solid fa-pen-nib text-emerald-400"></i>
+            Nhà Máy Viết &amp; Đăng Bài Threads (Human-in-the-loop AI)
+          </h2>
+          <p class="text-xs text-slate-400 mt-0.5">
+            Đọc trend từ Threads đã crawl → AI chắt lọc góc nhìn mới (không copy, không tự reply) → Người duyệt &amp; dạy giọng → Đăng hoặc rải lịch lên Threads.
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <div class="px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-slate-200">
+            📝 Chờ duyệt: <strong class="text-amber-300">{{ threadsWriter.summary?.drafts_by_status?.draft || 0 }}</strong>
+          </div>
+          <div class="px-3 py-1.5 rounded-xl bg-slate-900 border border-emerald-500/35 text-emerald-200">
+            ⭐ Đã duyệt / Học giọng AI: <strong>{{ threadsWriter.summary?.style_examples_count || 0 }}</strong> mẫu
+          </div>
+          <div class="px-3 py-1.5 rounded-xl bg-slate-900 border border-sky-500/35 text-sky-200">
+            📅 Lịch / Đã đăng: <strong>{{ (threadsWriter.summary?.drafts_by_status?.scheduled || 0) + (threadsWriter.summary?.drafts_by_status?.published || 0) }}</strong>
+          </div>
+          <button type="button" @click="loadThreadsContentWorkspace()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold cursor-pointer">
+            <i class="fa-solid fa-rotate mr-1"></i> Làm mới
+          </button>
+        </div>
+      </div>
+
+      <!-- 3-Column Content Factory Workspace -->
+      <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        <!-- COL 1: Trend Radar & Crawled Threads Reference -->
+        <section class="xl:col-span-4 glass-panel rounded-2xl p-4 sm:p-5 border border-slate-800/80 space-y-4">
+          <div class="flex items-center justify-between gap-2 border-b border-slate-800 pb-3">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
+              <i class="fa-solid fa-radar"></i> 1. Radar Trend Threads Crawl
+            </h3>
+            <span class="text-[11px] text-slate-400 font-mono">{{ threadsWriter.sources.length }} bài nguồn</span>
+          </div>
+
+          <!-- Source Filters & Analyze Trigger -->
+          <div class="grid grid-cols-12 gap-2 text-xs">
+            <input type="text" v-model="threadsWriter.sourceFilter.search" @keyup.enter="loadThreadsWriterSources()"
+              placeholder="Tìm chủ đề, @tác giả, từ khóa..."
+              class="col-span-7 glass-input rounded-xl px-3 py-1.5 bg-slate-900/90 text-slate-100 border border-slate-700">
+            <select v-model="threadsWriter.sourceFilter.tier" @change="loadThreadsWriterSources()"
+              class="col-span-5 glass-input rounded-xl px-2.5 py-1.5 bg-slate-900/90 text-slate-100 border border-slate-700">
+              <option value="all">Tất cả Tier</option>
+              <option value="very_hot">🔥 Very Hot</option>
+              <option value="hot">⚡ Hot</option>
+            </select>
+            <input type="text" v-model="threadsWriter.analyzeForm.niche"
+              placeholder="Ngách ưu tiên (vd: công sở, AI, review đồ...)"
+              class="col-span-8 glass-input rounded-xl px-3 py-1.5 bg-slate-900/90 text-slate-100 border border-slate-700">
+            <button type="button" @click="analyzeThreadsTrendsFromSources()" :disabled="threadsWriter.analyzing"
+              class="col-span-4 px-3 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white font-bold cursor-pointer">
+              <span v-if="threadsWriter.analyzing"><i class="fa-solid fa-spinner fa-spin mr-1"></i>...</span>
+              <span v-else>🔍 Bắt Trend</span>
+            </button>
+          </div>
+
+          <!-- AI Trend Briefs -->
+          <div class="space-y-2">
+            <div class="flex items-center justify-between text-[11px]">
+              <span class="font-bold text-slate-300 uppercase">Trend Brief AI đã phân tích ({{ threadsWriter.trends.length }})</span>
+              <span v-if="threadsWriter.selectedTrend" class="text-emerald-300 font-semibold">Đang chọn 1 trend</span>
+            </div>
+            <div v-if="!threadsWriter.trends.length" class="p-3 rounded-xl bg-slate-900/70 border border-slate-800 text-xs text-slate-400">
+              Chọn vài bài Threads bên dưới (hoặc để mặc định top bài hot) rồi bấm <strong>🔍 Bắt Trend</strong> để AI tóm tắt mạch nội dung đáng viết.
+            </div>
+            <div class="max-h-64 overflow-y-auto space-y-2 pr-1">
+              <div v-for="tr in threadsWriter.trends" :key="tr.id"
+                @click="selectThreadsTrend(tr)"
+                :class="['p-3 rounded-xl border text-xs cursor-pointer transition', threadsWriter.selectedTrend?.id === tr.id ? 'bg-cyan-950/50 border-cyan-400/60' : 'bg-slate-900/75 border-slate-800 hover:border-slate-600']">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="font-bold text-slate-100">{{ tr.topic }}</div>
+                  <span class="px-1.5 py-0.5 rounded text-[10px] bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 shrink-0">{{ tr.niche || 'Trend' }}</span>
+                </div>
+                <p class="text-[11px] text-slate-300 mt-1"><strong>Góc mới:</strong> {{ tr.content_angle || tr.hot_signal }}</p>
+                <div v-if="tr.audience_hook" class="text-[11px] text-amber-300/90 mt-1 italic">“{{ tr.audience_hook }}”</div>
+                <div class="flex items-center justify-between gap-2 mt-2">
+                  <div class="flex flex-wrap gap-1">
+                    <span v-for="fmt in (tr.suggested_formats || []).slice(0, 2)" :key="fmt"
+                      class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">{{ fmt }}</span>
+                  </div>
+                  <button type="button" @click.stop="generateFromSelectedTrend(tr)" :disabled="threadsWriter.generating"
+                    class="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold cursor-pointer">
+                    ✨ Viết bài
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Crawled Threads Feed (Multi-select Reference) -->
+          <div class="space-y-2">
+            <div class="flex items-center justify-between text-[11px]">
+              <span class="font-bold text-slate-300 uppercase">Bài Threads crawl tham khảo</span>
+              <div class="flex items-center gap-2">
+                <button v-if="threadsWriter.selectedSourceIds.length" type="button" @click="threadsWriter.selectedSourceIds = []"
+                  class="text-slate-400 hover:text-slate-200 cursor-pointer">Bỏ chọn ({{ threadsWriter.selectedSourceIds.length }})</button>
+                <button type="button" @click="loadThreadsWriterSources()" class="text-sky-400 hover:underline cursor-pointer">Tải lại</button>
+              </div>
+            </div>
+            <div class="max-h-72 overflow-y-auto space-y-2 pr-1">
+              <label v-for="src in threadsWriter.sources" :key="src.id"
+                :class="['block p-2.5 rounded-xl border text-xs cursor-pointer transition', threadsWriter.selectedSourceIds.includes(src.id) ? 'bg-indigo-950/45 border-indigo-400/60' : 'bg-slate-900/60 border-slate-800 hover:border-slate-700']">
+                <div class="flex items-start gap-2">
+                  <input type="checkbox" :value="src.id" v-model="threadsWriter.selectedSourceIds" class="mt-0.5 accent-emerald-500">
+                  <div class="flex-1 min-w-0 space-y-1">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="font-semibold text-indigo-300 truncate">@{{ (src.author_handle || 'threads').replace(/^@/, '') }}</span>
+                      <div class="flex items-center gap-1 shrink-0">
+                        <span v-if="src.already_used" class="text-[9px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">Đã tham khảo</span>
+                        <span class="text-[10px] font-mono text-amber-300">❤️{{ formatCompactMetric(src.likes_count) }} • 💬{{ formatCompactMetric(src.comments_count) }}</span>
+                      </div>
+                    </div>
+                    <p class="text-[11px] text-slate-200 line-clamp-3 leading-relaxed">{{ src.text_content || src.summary_vi }}</p>
+                  </div>
+                </div>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <!-- COL 2: AI Writer Controls + Live Threads Draft Editor / Human Review -->
+        <section class="xl:col-span-4 glass-panel rounded-2xl p-4 sm:p-5 border border-slate-800/80 space-y-4">
+          <div class="flex items-center justify-between gap-2 border-b border-slate-800 pb-3">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+              <i class="fa-solid fa-wand-magic-sparkles"></i> 2. AI Viết Bài &amp; Duyệt Giọng
+            </h3>
+            <span class="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">Độc lập ≤ 500 ký tự</span>
+          </div>
+
+          <!-- Generator Controls -->
+          <div class="p-3.5 rounded-xl bg-slate-900/75 border border-slate-800 space-y-2.5 text-xs">
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label class="text-[10px] uppercase font-bold text-slate-400 block mb-1">Persona / Giọng bài</label>
+                <select v-model="threadsWriter.genForm.persona_id" class="w-full glass-input rounded-lg px-2.5 py-1.5 bg-slate-950 text-slate-100 border border-slate-700">
+                  <option v-for="p in threadsWriter.personas" :key="p.id" :value="p.id">{{ p.name }}</option>
+                </select>
+              </div>
+              <div>
+                <label class="text-[10px] uppercase font-bold text-slate-400 block mb-1">Định dạng bài</label>
+                <select v-model="threadsWriter.genForm.content_format" class="w-full glass-input rounded-lg px-2.5 py-1.5 bg-slate-950 text-slate-100 border border-slate-700">
+                  <option value="">Tự chọn theo Persona</option>
+                  <option value="confession">Tâm sự / Kể chuyện (confession)</option>
+                  <option value="hot_take">Góc nhìn / Tranh luận (hot_take)</option>
+                  <option value="observation">Quan sát đời sống (observation)</option>
+                  <option value="tip_list">Mẹo ngắn / Thực chiến (tip_list)</option>
+                  <option value="question">Câu hỏi kéo cmt (question)</option>
+                  <option value="story">Kể 1 tình huống (story)</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <input type="text" v-model="threadsWriter.genForm.topic_hint"
+                placeholder="Gợi ý chủ đề / sản phẩm / ý riêng (tùy chọn)..."
+                class="w-full glass-input rounded-lg px-3 py-1.5 bg-slate-950 text-slate-100 border border-slate-700">
+            </div>
+            <div class="flex items-center gap-2">
+              <select v-model.number="threadsWriter.genForm.count" class="glass-input rounded-lg px-2.5 py-1.5 bg-slate-950 text-slate-100 border border-slate-700">
+                <option :value="1">1 bài</option>
+                <option :value="2">2 bài</option>
+                <option :value="3">3 bài</option>
+                <option :value="5">5 bài</option>
+              </select>
+              <button type="button" @click="generateThreadsDrafts()" :disabled="threadsWriter.generating"
+                class="flex-1 py-2 px-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-50 text-white font-bold cursor-pointer">
+                <span v-if="threadsWriter.generating"><i class="fa-solid fa-spinner fa-spin mr-1"></i> Đang viết bài...</span>
+                <span v-else>✨ AI Tạo Bài Threads Độc Nhất</span>
+              </button>
+              <button type="button" @click="createBlankThreadsDraft()" title="Tự viết bài mới"
+                class="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold cursor-pointer">
+                + Tự viết
+              </button>
+            </div>
+          </div>
+
+          <!-- Active Draft Editor & Reviewer -->
+          <div v-if="threadsWriter.activeDraft" class="p-3.5 rounded-2xl bg-slate-950/90 border border-slate-700/80 space-y-3 text-xs">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <div class="flex items-center gap-1.5">
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase"
+                  :class="threadsDraftStatusBadgeClass(threadsWriter.activeDraft.status)">
+                  {{ threadsWriter.activeDraft.status }}
+                </span>
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  Độc nhất {{ threadsWriter.activeDraft.uniqueness_score || 100 }}%
+                </span>
+              </div>
+              <span class="font-mono font-bold text-[11px]"
+                :class="(threadsWriter.activeDraft.content || '').length > 500 ? 'text-rose-400' : ((threadsWriter.activeDraft.content || '').length > 460 ? 'text-amber-300' : 'text-emerald-300')">
+                {{ (threadsWriter.activeDraft.content || '').length }} / 500 ký tự
+              </span>
+            </div>
+
+            <div v-if="(threadsWriter.activeDraft.ai_cliche_flags || []).length" class="p-2 rounded-lg bg-rose-950/50 border border-rose-500/40 text-[11px] text-rose-200">
+              ⚠️ Cảnh báo câu chữ AI/vi phạm: {{ threadsWriter.activeDraft.ai_cliche_flags.join(' • ') }}
+            </div>
+
+            <!-- Live Threads Post Editor -->
+            <textarea v-model="threadsWriter.activeDraft.content" rows="7" maxlength="500"
+              placeholder="Nội dung bài Threads độc lập (≤ 500 ký tự)..."
+              class="w-full rounded-xl p-3 bg-slate-900 border border-slate-700 text-slate-100 text-[13px] leading-relaxed focus:outline-none focus:border-emerald-400"></textarea>
+
+            <!-- Quick AI Rewrites -->
+            <div class="flex flex-wrap gap-1.5">
+              <button type="button" @click="rewriteActiveDraft('more_genz')" :disabled="threadsWriter.rewriting"
+                class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] cursor-pointer">🔥 Gen Z hơn</button>
+              <button type="button" @click="rewriteActiveDraft('shorter')" :disabled="threadsWriter.rewriting"
+                class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] cursor-pointer">✂️ Ngắn gọn</button>
+              <button type="button" @click="rewriteActiveDraft('spicier_hook')" :disabled="threadsWriter.rewriting"
+                class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] cursor-pointer">⚡ Hook gắt hơn</button>
+              <button type="button" @click="rewriteActiveDraft('question_ending')" :disabled="threadsWriter.rewriting"
+                class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] cursor-pointer">💬 Kết kéo cmt</button>
+            </div>
+
+            <!-- Optional Single Photo Attachment -->
+            <div class="p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[11px] font-semibold text-slate-300">🖼️ Ảnh đính kèm (tùy chọn — bài chữ vẫn đăng được)</span>
+                <div class="flex items-center gap-1.5">
+                  <button type="button" @click="suggestImageForActiveDraft()" :disabled="threadsWriter.imageBusy"
+                    class="px-2 py-1 rounded-lg bg-indigo-600/80 hover:bg-indigo-500 text-white text-[10px] font-semibold cursor-pointer">
+                    🔍 Tìm ảnh thật
+                  </button>
+                  <label class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[10px] font-semibold cursor-pointer">
+                    📤 Tải ảnh
+                    <input type="file" accept="image/*" class="hidden" @change="uploadImageForActiveDraft">
+                  </label>
+                  <button v-if="threadsWriter.activeDraft.media_url" type="button" @click="removeActiveDraftImage()"
+                    class="px-2 py-1 rounded-lg bg-rose-900/50 hover:bg-rose-800 text-rose-200 text-[10px] cursor-pointer">✖</button>
+                </div>
+              </div>
+              <img v-if="threadsWriter.activeDraft.media_url" :src="threadsWriter.activeDraft.media_url"
+                class="max-h-40 rounded-lg border border-slate-700 object-cover">
+            </div>
+
+            <div v-if="threadsWriter.activeDraft.ai_notes" class="text-[11px] text-slate-400 italic">
+              💡 AI note: {{ threadsWriter.activeDraft.ai_notes }}
+            </div>
+
+            <input type="text" v-model="threadsWriter.activeDraft.human_feedback"
+              placeholder="Ghi chú góp ý (tùy chọn, vd: hợp giọng, giữ kiểu mở đầu này)..."
+              class="w-full glass-input rounded-lg px-2.5 py-1.5 bg-slate-900 text-slate-100 border border-slate-700">
+
+            <!-- Human Review Decisions -->
+            <div class="grid grid-cols-3 gap-2 pt-1">
+              <button type="button" @click="saveActiveDraftChanges()"
+                class="py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold cursor-pointer">
+                💾 Lưu sửa
+              </button>
+              <button type="button" @click="reviewActiveDraft('approved')"
+                class="py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer">
+                ✅ Duyệt &amp; Học giọng
+              </button>
+              <button type="button" @click="reviewActiveDraft('rejected')"
+                class="py-2 rounded-xl bg-rose-700/80 hover:bg-rose-600 text-white font-semibold cursor-pointer">
+                ⛔ Loại bài
+              </button>
+            </div>
+          </div>
+          <div v-else class="p-6 rounded-2xl bg-slate-900/50 border border-dashed border-slate-700 text-center text-xs text-slate-400">
+            Chọn 1 bài ở cột bên phải hoặc bấm <strong>✨ AI Tạo Bài Threads Độc Nhất</strong> để bắt đầu xem và duyệt bài.
+          </div>
+        </section>
+
+        <!-- COL 3: Review Queue & Direct/Scheduled Threads Publishing -->
+        <section class="xl:col-span-4 glass-panel rounded-2xl p-4 sm:p-5 border border-slate-800/80 space-y-4">
+          <div class="flex items-center justify-between gap-2 border-b border-slate-800 pb-3">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-violet-300 flex items-center gap-1.5">
+              <i class="fa-solid fa-paper-plane"></i> 3. Kho Duyệt &amp; Đăng Threads
+            </h3>
+            <span class="text-[11px] text-slate-400 font-mono">{{ threadsWriter.drafts.length }} bài</span>
+          </div>
+
+          <!-- Draft Filter Tabs -->
+          <div class="flex flex-wrap gap-1.5 text-[11px]">
+            <button v-for="st in ['all', 'draft', 'approved', 'scheduled', 'published', 'rejected']" :key="st"
+              type="button" @click="threadsWriter.draftFilter = st; loadThreadsWriterDrafts();"
+              :class="['px-2.5 py-1 rounded-lg border font-semibold cursor-pointer', threadsWriter.draftFilter === st ? 'bg-indigo-600 text-white border-indigo-500' : 'bg-slate-900 text-slate-300 border-slate-700']">
+              {{ ({all:'Tất cả', draft:'Chờ duyệt', approved:'Đã duyệt', scheduled:'Đã lịch', published:'Đã đăng', rejected:'Đã loại'})[st] }}
+            </button>
+          </div>
+
+          <!-- Draft Queue List -->
+          <div class="max-h-72 overflow-y-auto space-y-2 pr-1">
+            <div v-if="!threadsWriter.drafts.length" class="p-4 rounded-xl bg-slate-900/60 border border-slate-800 text-center text-xs text-slate-500">
+              Chưa có bài viết nào trong bộ lọc này.
+            </div>
+            <div v-for="dr in threadsWriter.drafts" :key="dr.id"
+              @click="selectThreadsDraft(dr)"
+              :class="['p-3 rounded-xl border text-xs cursor-pointer transition space-y-1.5', threadsWriter.activeDraft?.id === dr.id ? 'bg-indigo-950/45 border-indigo-400/70' : 'bg-slate-900/70 border-slate-800 hover:border-slate-700']">
+              <div class="flex items-center justify-between gap-2">
+                <label class="flex items-center gap-2 min-w-0" @click.stop>
+                  <input type="checkbox" :value="dr.id" v-model="threadsWriter.selectedDraftIds" class="accent-emerald-500">
+                  <span class="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase" :class="threadsDraftStatusBadgeClass(dr.status)">{{ dr.status }}</span>
+                  <span v-if="dr.use_as_style_example" class="text-[10px] text-amber-300" title="Đã dùng làm mẫu học giọng cho AI">⭐ Học giọng</span>
+                </label>
+                <div class="flex items-center gap-2 shrink-0">
+                  <span class="text-[10px] font-mono text-slate-400">{{ dr.char_count || (dr.content || '').length }}/500</span>
+                  <button type="button" @click.stop="deleteThreadsDraft(dr.id)" class="text-slate-500 hover:text-rose-400 cursor-pointer" title="Xóa bài">
+                    <i class="fa-solid fa-trash text-[11px]"></i>
+                  </button>
+                </div>
+              </div>
+              <p class="text-[12px] text-slate-100 line-clamp-3 whitespace-pre-line">{{ dr.content }}</p>
+              <div v-if="dr.scheduled_at || dr.error_message" class="text-[10px]">
+                <span v-if="dr.scheduled_at" class="text-sky-300">🕒 Lịch: {{ formatIsoTime(dr.scheduled_at) }}</span>
+                <span v-if="dr.error_message" class="text-rose-300 block">❌ {{ dr.error_message }}</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Threads Accounts & Publish Controls -->
+          <div class="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-3 text-xs">
+            <div class="flex items-center justify-between">
+              <span class="font-bold text-slate-200">Tài khoản Threads nhận bài</span>
+              <button type="button" @click="currentTab = 'autopub'; loadAutopubAll();" class="text-[11px] text-sky-400 hover:underline cursor-pointer">
+                Quản lý Account Pool →
+              </button>
+            </div>
+            <div v-if="!threadsAccountsPool.length" class="p-2.5 rounded-lg bg-amber-950/40 border border-amber-500/35 text-[11px] text-amber-200">
+              Chưa thấy tài khoản Threads nào đang kết nối ở AutoPub. Hãy vào tab <strong>Account Pool &amp; Đăng Đa Kênh</strong> để kết nối Threads.
+            </div>
+            <div v-else class="flex flex-wrap gap-1.5">
+              <label v-for="acc in threadsAccountsPool" :key="acc.id"
+                :class="['inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] cursor-pointer', threadsWriter.publishForm.account_ids.includes(acc.id) ? 'bg-emerald-950/60 border-emerald-400 text-emerald-200' : 'bg-slate-950 border-slate-700 text-slate-300']">
+                <input type="checkbox" :value="acc.id" v-model="threadsWriter.publishForm.account_ids" class="accent-emerald-500">
+                <span>{{ apAccountDisplayName(acc) }}</span>
+              </label>
+            </div>
+
+            <div class="grid grid-cols-3 gap-1.5">
+              <button type="button" @click="threadsWriter.publishForm.mode = 'now'"
+                :class="['py-1.5 rounded-lg border font-semibold cursor-pointer', threadsWriter.publishForm.mode === 'now' ? 'bg-emerald-600 text-white border-emerald-500' : 'bg-slate-950 text-slate-300 border-slate-700']">🚀 Đăng ngay</button>
+              <button type="button" @click="threadsWriter.publishForm.mode = 'schedule'"
+                :class="['py-1.5 rounded-lg border font-semibold cursor-pointer', threadsWriter.publishForm.mode === 'schedule' ? 'bg-sky-600 text-white border-sky-500' : 'bg-slate-950 text-slate-300 border-slate-700']">📅 Hẹn giờ</button>
+              <button type="button" @click="threadsWriter.publishForm.mode = 'drip'"
+                :class="['py-1.5 rounded-lg border font-semibold cursor-pointer', threadsWriter.publishForm.mode === 'drip' ? 'bg-violet-600 text-white border-violet-500' : 'bg-slate-950 text-slate-300 border-slate-700']">⏳ Auto-Drip</button>
+            </div>
+
+            <div v-if="threadsWriter.publishForm.mode === 'schedule'">
+              <label class="text-[10px] text-slate-400 block mb-1">Ngày &amp; giờ đăng (giờ máy)</label>
+              <input type="datetime-local" v-model="threadsWriter.publishForm.scheduled_at"
+                class="w-full glass-input rounded-lg px-2.5 py-1.5 bg-slate-950 text-slate-100 border border-slate-700">
+            </div>
+
+            <div v-if="threadsWriter.publishForm.mode === 'drip'" class="grid grid-cols-3 gap-2">
+              <div>
+                <label class="text-[10px] text-slate-400 block mb-1">Bắt đầu lúc</label>
+                <input type="datetime-local" v-model="threadsWriter.publishForm.scheduled_at"
+                  class="w-full glass-input rounded-lg px-2 py-1 bg-slate-950 text-slate-100 border border-slate-700 text-[11px]">
+              </div>
+              <div>
+                <label class="text-[10px] text-slate-400 block mb-1">Giãn (phút)</label>
+                <input type="number" min="5" max="1440" v-model.number="threadsWriter.publishForm.drip_interval_minutes"
+                  class="w-full glass-input rounded-lg px-2 py-1 bg-slate-950 text-slate-100 border border-slate-700 text-[11px]">
+              </div>
+              <div>
+                <label class="text-[10px] text-slate-400 block mb-1">Jitter ± (phút)</label>
+                <input type="number" min="0" max="60" v-model.number="threadsWriter.publishForm.jitter_minutes"
+                  class="w-full glass-input rounded-lg px-2 py-1 bg-slate-950 text-slate-100 border border-slate-700 text-[11px]">
+              </div>
+            </div>
+
+            <button type="button" @click="publishSelectedThreadsDrafts()" :disabled="threadsWriter.publishing"
+              class="w-full py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 disabled:opacity-50 text-white font-bold cursor-pointer">
+              <span v-if="threadsWriter.publishing"><i class="fa-solid fa-spinner fa-spin mr-1"></i> Đang gửi lên Threads...</span>
+              <span v-else>
+                🚀 Đăng {{ threadsWriter.selectedDraftIds.length ? threadsWriter.selectedDraftIds.length + ' bài đã chọn' : (threadsWriter.activeDraft ? 'bài đang mở' : 'lên Threads') }}
+              </span>
+            </button>
+          </div>
+        </section>
       </div>
     </main>
 
@@ -6044,9 +6429,12 @@
 
         <!-- Batch Enqueue Toolbar for Multi-Thread Threads Render -->
         <div v-if="marketSelectedThreadsIds.length" class="p-3 rounded-xl bg-indigo-500/15 border border-indigo-500/40 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span class="font-bold text-indigo-300">⚡ Đã chọn {{ marketSelectedThreadsIds.length }} bài Threads để render song song</span>
-          <div class="flex items-center gap-2">
+          <span class="font-bold text-indigo-300">⚡ Đã chọn {{ marketSelectedThreadsIds.length }} bài Threads</span>
+          <div class="flex flex-wrap items-center gap-2">
             <button type="button" @click="marketSelectedThreadsIds = []" class="px-2.5 py-1 rounded border cursor-pointer">Bỏ chọn</button>
+            <button type="button" @click="sendSelectedThreadsToWriter()" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer">
+              ✍️ Phân tích &amp; Viết Bài Threads ({{ marketSelectedThreadsIds.length }})
+            </button>
             <button type="button" @click="enqueueSelectedMarketThreads()" class="px-3.5 py-1.5 rounded-lg datta-btn-purple font-bold cursor-pointer">
               🚀 Đẩy {{ marketSelectedThreadsIds.length }} bài vào Hàng đợi Đa Luồng
             </button>
@@ -6208,6 +6596,7 @@
                     </td>
                     <td class="px-3 py-3 align-top text-right whitespace-nowrap space-x-1">
                       <button @click="openMarketRawModal(item.id)" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] cursor-pointer">Raw</button>
+                      <button @click="sendSingleMarketItemToWriter(item)" class="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer">✍️ Viết Bài</button>
                       <button @click="useMarketItemInStudio(item)" class="px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold cursor-pointer">Nạp Studio</button>
                     </td>
                   </tr>
@@ -7472,6 +7861,34 @@
           threadsQueueJobs: [],
           threadsMaxWorkers: 2,
           marketSelectedThreadsIds: [],
+          threadsWriter: {
+            loading: false,
+            analyzing: false,
+            generating: false,
+            rewriting: false,
+            imageBusy: false,
+            publishing: false,
+            sources: [],
+            sourceFilter: { search: '', tier: 'all', sort_by: 'engagement' },
+            selectedSourceIds: [],
+            trends: [],
+            selectedTrend: null,
+            analyzeForm: { niche: '', count: 5 },
+            personas: [],
+            genForm: { persona_id: 'genz_relatable', content_format: '', topic_hint: '', count: 3 },
+            drafts: [],
+            draftFilter: 'all',
+            selectedDraftIds: [],
+            activeDraft: null,
+            summary: { drafts_by_status: {}, style_examples_count: 0, trend_analyses_count: 0 },
+            publishForm: {
+              account_ids: [],
+              mode: 'now',
+              scheduled_at: '',
+              drip_interval_minutes: 90,
+              jitter_minutes: 15
+            }
+          },
           manualMemeDraft: { meme_file: '', time_sec: 3.0, duration_sec: 2.2 },
           reupSettings: {
             voice: 'capcut:BV075_streaming',
@@ -7943,6 +8360,7 @@
             dashboard: { group: 'Tổng Quan', title: 'Dashboard' },
             market: { group: 'Luồng 1 · Threads Studio', title: 'Market Intelligence' },
             studio: { group: 'Luồng 1 · Threads Studio', title: 'Sản xuất Threads' },
+            threads_writer: { group: 'Luồng 1 · Threads Studio', title: 'Viết & Đăng Bài Threads' },
             pipeline: { group: 'Luồng 1 · Threads Studio', title: 'Giám sát & Kho Threads' },
             config: { group: 'Luồng 1 · Threads Studio', title: 'Cài đặt Threads' },
             reup: { group: 'Luồng 2 · Reup Studio', title: 'Tạo Job & Crawl Nguồn' },
@@ -7966,6 +8384,9 @@
         },
         selectedCrawlModeObj() {
           return (this.crawlStrategyModes || []).find(m => m.id === this.crawlRequestForm.crawl_mode) || null;
+        },
+        threadsAccountsPool() {
+          return (this.autopub?.accounts || []).filter(a => String(a.platform || '').toUpperCase() === 'THREADS');
         },
         filteredCrawlRunsCatalog() {
           const runs = this.crawlRunsCatalog || [];
@@ -12424,6 +12845,370 @@
         async deleteThreadsQueueJob(jobId) {
           await fetch('/api/threads/queue/jobs/' + encodeURIComponent(jobId), { method: 'DELETE' });
           await this.loadThreadsQueueJobs();
+        },
+        threadsDraftStatusBadgeClass(status) {
+          const st = String(status || 'draft').toLowerCase();
+          if (st === 'approved') return 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40';
+          if (st === 'published') return 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40';
+          if (st === 'scheduled') return 'bg-sky-500/20 text-sky-300 border border-sky-500/40';
+          if (st === 'rejected' || st === 'failed') return 'bg-rose-500/20 text-rose-300 border border-rose-500/40';
+          return 'bg-amber-500/20 text-amber-300 border border-amber-500/40';
+        },
+        async loadThreadsContentWorkspace() {
+          this.threadsWriter.loading = true;
+          try {
+            const [stateRes] = await Promise.all([
+              fetch('/api/threads_content/state'),
+              this.loadThreadsWriterSources(),
+              this.loadAutopubAccounts ? this.loadAutopubAccounts().catch(() => {}) : Promise.resolve()
+            ]);
+            const d = await stateRes.json();
+            if (d && d.ok) {
+              this.threadsWriter.personas = d.personas || [];
+              this.threadsWriter.trends = d.trends || [];
+              this.threadsWriter.summary = d.summary || this.threadsWriter.summary;
+            }
+            await this.loadThreadsWriterDrafts();
+            const thPool = this.threadsAccountsPool || [];
+            if (thPool.length && !(this.threadsWriter.publishForm.account_ids || []).length) {
+              this.threadsWriter.publishForm.account_ids = thPool.map(a => a.id);
+            }
+          } catch (e) {
+            this.notify('Lỗi tải workspace Viết Bài Threads: ' + e.message, 'error');
+          } finally {
+            this.threadsWriter.loading = false;
+          }
+        },
+        async loadThreadsWriterSources() {
+          const sf = this.threadsWriter.sourceFilter;
+          const qs = new URLSearchParams({
+            search: sf.search || '',
+            tier: sf.tier || 'all',
+            sort_by: sf.sort_by || 'engagement',
+            limit: '35'
+          });
+          const r = await fetch('/api/threads_content/sources?' + qs.toString());
+          const d = await r.json();
+          if (d && d.ok) {
+            this.threadsWriter.sources = d.items || [];
+          }
+        },
+        async loadThreadsWriterDrafts() {
+          const st = this.threadsWriter.draftFilter || 'all';
+          const r = await fetch('/api/threads_content/drafts?status=' + encodeURIComponent(st));
+          const d = await r.json();
+          if (d && d.ok) {
+            this.threadsWriter.drafts = d.items || [];
+            if (d.summary) this.threadsWriter.summary = d.summary;
+            if (this.threadsWriter.activeDraft) {
+              const refreshed = this.threadsWriter.drafts.find(x => x.id === this.threadsWriter.activeDraft.id);
+              if (refreshed) this.threadsWriter.activeDraft = { ...refreshed };
+            } else if (this.threadsWriter.drafts.length) {
+              this.threadsWriter.activeDraft = { ...this.threadsWriter.drafts[0] };
+            }
+          }
+        },
+        selectThreadsTrend(tr) {
+          this.threadsWriter.selectedTrend = tr ? { ...tr } : null;
+          if (tr && (tr.suggested_formats || []).length && !this.threadsWriter.genForm.content_format) {
+            this.threadsWriter.genForm.content_format = tr.suggested_formats[0];
+          }
+        },
+        selectThreadsDraft(dr) {
+          this.threadsWriter.activeDraft = dr ? { ...dr } : null;
+        },
+        async sendSingleMarketItemToWriter(item) {
+          if (!item || !item.id) return;
+          this.threadsWriter.selectedSourceIds = [item.id];
+          this.currentTab = 'threads_writer';
+          await this.loadThreadsContentWorkspace();
+          await this.analyzeThreadsTrendsFromSources([item.id]);
+        },
+        async sendSelectedThreadsToWriter() {
+          const ids = (this.marketSelectedThreadsIds || []).slice();
+          if (!ids.length) return;
+          this.threadsWriter.selectedSourceIds = ids;
+          this.marketSelectedThreadsIds = [];
+          this.currentTab = 'threads_writer';
+          await this.loadThreadsContentWorkspace();
+          await this.analyzeThreadsTrendsFromSources(ids);
+        },
+        async analyzeThreadsTrendsFromSources(overrideIds) {
+          this.threadsWriter.analyzing = true;
+          try {
+            const source_ids = Array.isArray(overrideIds) && overrideIds.length
+              ? overrideIds
+              : (this.threadsWriter.selectedSourceIds || []);
+            const r = await fetch('/api/threads_content/analyze', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                source_ids,
+                niche: this.threadsWriter.analyzeForm.niche || '',
+                count: this.threadsWriter.analyzeForm.count || 5
+              })
+            });
+            const d = await r.json();
+            if (!r.ok || !d.ok) throw new Error(d.error || 'Phân tích trend thất bại');
+            const newTrends = d.trends || [];
+            this.threadsWriter.trends = newTrends.concat(
+              (this.threadsWriter.trends || []).filter(old => !newTrends.some(nt => nt.id === old.id))
+            );
+            if (newTrends.length) this.selectThreadsTrend(newTrends[0]);
+            if (d.summary) this.threadsWriter.summary = d.summary;
+            this.notify(`🔍 Đã tổng hợp ${newTrends.length} trend đáng viết từ Threads crawl!`, 'success');
+          } catch (e) {
+            this.notify('Lỗi phân tích trend: ' + e.message, 'error');
+          } finally {
+            this.threadsWriter.analyzing = false;
+          }
+        },
+        async generateFromSelectedTrend(tr) {
+          this.selectThreadsTrend(tr);
+          await this.generateThreadsDrafts();
+        },
+        async generateThreadsDrafts() {
+          this.threadsWriter.generating = true;
+          try {
+            const gf = this.threadsWriter.genForm;
+            const r = await fetch('/api/threads_content/generate', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                trend_id: this.threadsWriter.selectedTrend?.id || '',
+                source_ids: this.threadsWriter.selectedSourceIds || [],
+                persona_id: gf.persona_id || 'genz_relatable',
+                content_format: gf.content_format || '',
+                topic_hint: gf.topic_hint || '',
+                count: gf.count || 3
+              })
+            });
+            const d = await r.json();
+            if (!r.ok || !d.ok) throw new Error(d.error || 'Tạo bài viết thất bại');
+            const created = d.drafts || [];
+            await this.loadThreadsWriterDrafts();
+            if (created.length) {
+              this.threadsWriter.activeDraft = { ...created[0] };
+              this.threadsWriter.selectedDraftIds = created.map(x => x.id);
+            }
+            this.notify(`✨ AI đã viết ${created.length} bài Threads độc nhất! Hãy đọc & duyệt nhé.`, 'success');
+          } catch (e) {
+            this.notify('Lỗi tạo bài AI: ' + e.message, 'error');
+          } finally {
+            this.threadsWriter.generating = false;
+          }
+        },
+        async createBlankThreadsDraft() {
+          const r = await fetch('/api/threads_content/drafts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              persona_id: this.threadsWriter.genForm.persona_id || 'genz_relatable',
+              content_format: this.threadsWriter.genForm.content_format || 'confession',
+              topic: this.threadsWriter.genForm.topic_hint || 'Bài viết tự soạn',
+              content: ''
+            })
+          });
+          const d = await r.json();
+          if (d && d.ok && d.draft) {
+            await this.loadThreadsWriterDrafts();
+            this.threadsWriter.activeDraft = { ...d.draft };
+          }
+        },
+        async saveActiveDraftChanges() {
+          const dr = this.threadsWriter.activeDraft;
+          if (!dr || !dr.id) return;
+          const r = await fetch('/api/threads_content/drafts/' + encodeURIComponent(dr.id), {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              content: dr.content || '',
+              topic: dr.topic || '',
+              human_feedback: dr.human_feedback || ''
+            })
+          });
+          const d = await r.json();
+          if (!r.ok || !d.ok) {
+            this.notify(d.error || 'Lỗi lưu bài', 'error');
+            return;
+          }
+          this.threadsWriter.activeDraft = { ...d.draft };
+          await this.loadThreadsWriterDrafts();
+          this.notify('💾 Đã lưu chỉnh sửa bài nháp!', 'success');
+        },
+        async reviewActiveDraft(status) {
+          const dr = this.threadsWriter.activeDraft;
+          if (!dr || !dr.id) return;
+          const r = await fetch('/api/threads_content/drafts/' + encodeURIComponent(dr.id), {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              content: dr.content || '',
+              status,
+              human_feedback: dr.human_feedback || '',
+              use_as_style_example: status === 'approved'
+            })
+          });
+          const d = await r.json();
+          if (!r.ok || !d.ok) {
+            this.notify(d.error || 'Lỗi cập nhật trạng thái', 'error');
+            return;
+          }
+          this.threadsWriter.activeDraft = { ...d.draft };
+          if (status === 'approved' && !this.threadsWriter.selectedDraftIds.includes(dr.id)) {
+            this.threadsWriter.selectedDraftIds.push(dr.id);
+          }
+          await this.loadThreadsWriterDrafts();
+          this.notify(
+            status === 'approved'
+              ? '✅ Đã duyệt bài & lưu làm mẫu học giọng AI cho lần sau!'
+              : '⛔ Đã loại bài nháp này.',
+            status === 'approved' ? 'success' : 'info'
+          );
+        },
+        async rewriteActiveDraft(mode) {
+          const dr = this.threadsWriter.activeDraft;
+          if (!dr || !dr.id) return;
+          this.threadsWriter.rewriting = true;
+          try {
+            const r = await fetch('/api/threads_content/drafts/' + encodeURIComponent(dr.id) + '/rewrite', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                mode,
+                content: dr.content || '',
+                instruction: dr.human_feedback || ''
+              })
+            });
+            const d = await r.json();
+            if (!r.ok || !d.ok) throw new Error(d.error || 'Viết lại thất bại');
+            this.threadsWriter.activeDraft = { ...d.draft };
+            await this.loadThreadsWriterDrafts();
+            this.notify('✍️ Đã viết lại bài theo phong cách mới!', 'success');
+          } catch (e) {
+            this.notify('Lỗi viết lại: ' + e.message, 'error');
+          } finally {
+            this.threadsWriter.rewriting = false;
+          }
+        },
+        async suggestImageForActiveDraft() {
+          const dr = this.threadsWriter.activeDraft;
+          if (!dr || !dr.id) return;
+          this.threadsWriter.imageBusy = true;
+          try {
+            const r = await fetch('/api/threads_content/drafts/' + encodeURIComponent(dr.id) + '/suggest_image', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ topic: dr.topic || '', content: dr.content || '' })
+            });
+            const d = await r.json();
+            if (!r.ok || !d.ok) throw new Error(d.error || 'Không tìm thấy ảnh phù hợp');
+            this.threadsWriter.activeDraft = { ...d.draft };
+            await this.loadThreadsWriterDrafts();
+            this.notify('🖼️ Đã gắn ảnh thật minh họa cho bài viết!', 'success');
+          } catch (e) {
+            this.notify('Lỗi tìm ảnh: ' + e.message, 'error');
+          } finally {
+            this.threadsWriter.imageBusy = false;
+          }
+        },
+        async uploadImageForActiveDraft(event) {
+          const dr = this.threadsWriter.activeDraft;
+          const file = event?.target?.files?.[0];
+          if (!dr || !dr.id || !file) return;
+          this.threadsWriter.imageBusy = true;
+          try {
+            const fd = new FormData();
+            fd.append('file', file);
+            const r = await fetch('/api/threads_content/drafts/' + encodeURIComponent(dr.id) + '/upload_image', {
+              method: 'POST',
+              body: fd
+            });
+            const d = await r.json();
+            if (!r.ok || !d.ok) throw new Error(d.error || 'Upload ảnh thất bại');
+            this.threadsWriter.activeDraft = { ...d.draft };
+            await this.loadThreadsWriterDrafts();
+            this.notify('📤 Đã đính kèm ảnh lên bài viết!', 'success');
+          } catch (e) {
+            this.notify('Lỗi upload ảnh: ' + e.message, 'error');
+          } finally {
+            this.threadsWriter.imageBusy = false;
+            if (event?.target) event.target.value = '';
+          }
+        },
+        async removeActiveDraftImage() {
+          const dr = this.threadsWriter.activeDraft;
+          if (!dr || !dr.id) return;
+          const r = await fetch('/api/threads_content/drafts/' + encodeURIComponent(dr.id), {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ media_url: '', media_local_path: '' })
+          });
+          const d = await r.json();
+          if (d && d.ok && d.draft) {
+            this.threadsWriter.activeDraft = { ...d.draft };
+            await this.loadThreadsWriterDrafts();
+          }
+        },
+        async deleteThreadsDraft(draftId) {
+          await fetch('/api/threads_content/drafts/' + encodeURIComponent(draftId), { method: 'DELETE' });
+          this.threadsWriter.selectedDraftIds = (this.threadsWriter.selectedDraftIds || []).filter(x => x !== draftId);
+          if (this.threadsWriter.activeDraft?.id === draftId) this.threadsWriter.activeDraft = null;
+          await this.loadThreadsWriterDrafts();
+        },
+        async publishSelectedThreadsDrafts() {
+          const pf = this.threadsWriter.publishForm;
+          let draftIds = (this.threadsWriter.selectedDraftIds || []).slice();
+          if (!draftIds.length && this.threadsWriter.activeDraft?.id) {
+            draftIds = [this.threadsWriter.activeDraft.id];
+          }
+          if (!draftIds.length) {
+            this.notify('Vui lòng tick chọn ít nhất 1 bài viết để đăng.', 'error');
+            return;
+          }
+          if (!(pf.account_ids || []).length) {
+            this.notify('Vui lòng chọn ít nhất 1 tài khoản Threads nhận bài.', 'error');
+            return;
+          }
+          if (pf.mode === 'schedule' && !pf.scheduled_at) {
+            this.notify('Vui lòng chọn ngày giờ hẹn đăng.', 'error');
+            return;
+          }
+          this.threadsWriter.publishing = true;
+          try {
+            const headers = {
+              'Content-Type': 'application/json',
+              'x-user-id': (this.autopub?.user?.id || 'demo-user-id-00000000-0000-0000')
+            };
+            if (this.autopub?.token) {
+              headers['Authorization'] = 'Bearer ' + this.autopub.token;
+            }
+            const scheduledIso = pf.scheduled_at ? new Date(pf.scheduled_at).toISOString() : '';
+            const r = await fetch('/api/threads_content/drafts/publish', {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                draft_ids: draftIds,
+                account_ids: pf.account_ids,
+                mode: pf.mode || 'now',
+                scheduled_at: scheduledIso,
+                drip_interval_minutes: pf.drip_interval_minutes || 90,
+                jitter_minutes: pf.jitter_minutes || 15
+              })
+            });
+            const d = await r.json();
+            if (!r.ok || !d.ok) throw new Error(d.error || 'Đăng bài Threads thất bại');
+            this.threadsWriter.selectedDraftIds = [];
+            await this.loadThreadsWriterDrafts();
+            this.notify(
+              `🚀 Thành công ${d.published_count || 0} bài${d.failed_count ? ` (${d.failed_count} lỗi)` : ''}!`,
+              d.failed_count && !d.published_count ? 'error' : 'success'
+            );
+          } catch (e) {
+            this.notify('Lỗi đăng Threads: ' + e.message, 'error');
+          } finally {
+            this.threadsWriter.publishing = false;
+          }
         },
         startReupPolling() {
           this.stopReupPolling();
