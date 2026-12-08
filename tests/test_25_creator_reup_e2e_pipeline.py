@@ -91,6 +91,8 @@ def test_per_platform_cookie_isolation_and_error_classification(tmp_path, monkey
     manual_file = tmp_path / "reup_cookies.txt"
     monkeypatch.setattr(reup_pipeline, "REUP_MANUAL_COOKIES_PATH", str(manual_file))
     monkeypatch.setattr(reup_pipeline, "BASE_DIR", str(tmp_path))
+    import supabase_store
+    monkeypatch.setattr(supabase_store, "is_configured", lambda: False)
 
     # Save Douyin cookies (valid auth key) and Bilibili cookies separately
     dy_raw = "ttwid=abc123; sessionid=xyz999; odin_tt=ok"

@@ -626,6 +626,24 @@ def download_douyin_with_playwright(
         custom_cookies=custom_cookies,
         cookies_file=cookies_file,
     )
+    if cookies:
+        try:
+            import reup_pipeline as _rp_cookie_chk
+            pairs = [(str(c.get("name") or ""), str(c.get("value") or "")) for c in cookies]
+            is_bad, warn_msg = _rp_cookie_chk.is_placeholder_cookie_pairs(pairs, platform="douyin")
+            has_dummy_val = any(
+                v.strip().lower() in _rp_cookie_chk._PLACEHOLDER_COOKIE_VALUES
+                for _, v in pairs
+            )
+            if is_bad and (playwright_factory is None or has_dummy_val):
+                _log(f"❌ [Douyin] {warn_msg}")
+                raise RuntimeError(
+                    f"Cookie Douyin không hợp lệ ({warn_msg}). Vui lòng bấm '🌐 Mở Chrome đăng nhập Douyin' hoặc dán cookie Douyin thật rồi thử lại."
+                )
+        except RuntimeError:
+            raise
+        except Exception:
+            pass
     _log(f"🌐 [Douyin] Mở Playwright kiểm tra video ID={target_vid or '?'} (cookies={len(cookies)})")
 
     aweme_detail: Optional[Dict[str, Any]] = None

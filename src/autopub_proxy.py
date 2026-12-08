@@ -42,11 +42,14 @@ def _read_env_var(env_path: Path, key: str) -> str:
 
 
 def autopub_api_base() -> str:
+    if _RUNTIME_API_BASE:
+        return _RUNTIME_API_BASE.rstrip("/")
+    env_file_val = _read_env_var(_BASE_DIR / ".env", "AUTOPUB_API_URL")
+    if not os.environ.get("PYTEST_CURRENT_TEST") and env_file_val:
+        return env_file_val.rstrip("/")
     val = os.environ.get("AUTOPUB_API_URL", "").strip()
-    if not val and _RUNTIME_API_BASE:
-        val = _RUNTIME_API_BASE
     if not val:
-        val = _read_env_var(_BASE_DIR / ".env", "AUTOPUB_API_URL")
+        val = env_file_val
     return (val or "http://127.0.0.1:3000/api").rstrip("/")
 
 

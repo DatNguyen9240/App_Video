@@ -1223,31 +1223,10 @@ HTML_TEMPLATE = """
                   </template>
                 </div>
 
-                <!-- Khung Log Chi Tiết Luôn Hiển Thị Cho Mọi Job (Đang chạy / Hoàn thành / Lỗi) -->
-                <div class="reup-live-logs-panel p-2.5 rounded-xl bg-slate-950/90 border border-slate-700/70 text-slate-200 font-mono text-[10px] space-y-1.5">
-                  <div class="flex items-center justify-between gap-2 pb-1 border-b border-slate-800">
-                    <span class="font-bold text-cyan-300">📜 Nhật ký chạy Job (Live Logs)</span>
-                    <div class="flex items-center gap-1.5">
-                      <span class="px-1.5 py-0.5 rounded bg-slate-800 text-[9px] uppercase">{{ selectedReupJob.status }} · {{ selectedReupJob.progress || 0 }}%</span>
-                      <button type="button" @click="copySelectedReupLogs()" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[9px] text-slate-200 cursor-pointer">📋 Copy Log</button>
-                    </div>
-                  </div>
-                  <div v-if="selectedReupJob.error" class="p-2 rounded bg-rose-500/15 border border-rose-500/40 text-rose-300 whitespace-pre-wrap break-all select-all">
-                    ❌ Lỗi chi tiết: {{ selectedReupJob.error }}
-                  </div>
-                  <div class="max-h-48 overflow-y-auto space-y-1 pr-1">
-                    <div v-if="!(selectedReupJob.logs || []).length" class="text-slate-400 italic py-1">
-                      {{ selectedReupJob.message || 'Chưa có log chi tiết — nhật ký tải nguồn, OCR, TTS &amp; FFmpeg sẽ tự hiện tại đây.' }}
-                    </div>
-                    <div v-for="(lg, lIdx) in (selectedReupJob.logs || [])" :key="'rlog-' + lIdx"
-                      :class="['break-words leading-relaxed', String(lg).includes('❌') || String(lg).includes('Lỗi') ? 'text-rose-400' : (String(lg).includes('⚠️') ? 'text-amber-300' : (String(lg).includes('✅') || String(lg).includes('🎉') ? 'text-emerald-300' : 'text-slate-200'))]">
-                      {{ lg }}
-                    </div>
-                  </div>
-                </div>
+                <!-- Khung Live Logs đã được chuyển sang cột phải để rộng và dễ theo dõi hơn -->
               </div>
 
-              <!-- Cột phải: Title/Hashtag Gen Z SEO + Bảng sửa từng câu thoại -->
+              <!-- Cột phải: Title/Hashtag Gen Z SEO + Bảng sửa từng câu thoại + Live Logs -->
               <div class="lg:col-span-7 space-y-3">
                 <!-- Title + Caption + Hashtags Editor -->
                 <div class="p-3 rounded-xl border border-[#789575]/35 bg-[#789575]/5 space-y-2 text-xs">
@@ -1298,6 +1277,39 @@ HTML_TEMPLATE = """
                     <a :href="'/api/video/' + encodeURIComponent(selectedReupJob.output_filename)" target="_blank" class="px-3 py-1 rounded datta-btn-teal">Mở / Tải MP4</a>
                     <a v-if="selectedReupJob.drive_url" :href="selectedReupJob.drive_url" target="_blank" rel="noreferrer" class="px-3 py-1 rounded border border-emerald-500/40 text-emerald-400 font-semibold hover:underline">☁️ Drive ↗</a>
                     <button type="button" @click="openAutopub('create', { rel_video: selectedReupJob.output_filename, title: selectedReupJob.title || selectedReupJob.output_filename, caption: [selectedReupJob.caption, selectedReupJob.hashtags].filter(Boolean).join(String.fromCharCode(10, 10)), vault: 'reup', profileSlug: selectedReupJob.profile_slug || 'default', profileName: selectedReupJob.profile_name || '', creatorName: selectedReupJob.creator_name || '', targetAccountIds: selectedReupJob.target_account_ids || [] })" class="px-3 py-1 rounded datta-btn-purple cursor-pointer">🚀 Đăng 1-Click ({{ (selectedReupJob.target_account_ids || []).length || 'Profile' }})</button>
+                  </div>
+                </div>
+
+                <!-- Khung Log Chi Tiết Luôn Hiển Thị Ở Cột Phải (Rộng, Dễ Đọc, Kèm Thao Tác Nhanh Cookie) -->
+                <div class="reup-live-logs-panel p-3 rounded-xl bg-slate-950/90 border border-slate-700/70 text-slate-200 font-mono text-[11px] space-y-2">
+                  <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-800">
+                    <span class="font-bold text-cyan-300">📜 Nhật ký chạy Job (Live Logs)</span>
+                    <div class="flex items-center gap-1.5">
+                      <span class="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] uppercase">{{ selectedReupJob.status }} · {{ selectedReupJob.progress || 0 }}%</span>
+                      <button type="button" @click="copySelectedReupLogs()" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-200 cursor-pointer">📋 Copy Log</button>
+                    </div>
+                  </div>
+                  <div v-if="selectedReupJob.error" class="p-2.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-300 space-y-2">
+                    <div class="whitespace-pre-wrap break-all select-all">❌ Lỗi chi tiết: {{ selectedReupJob.error }}</div>
+                    <div v-if="/cookie|403|blocked_authorized|hết hạn|chuyển hướng|xác minh/i.test(String(selectedReupJob.error || ''))" class="flex flex-wrap items-center gap-2 pt-1 border-t border-rose-500/25">
+                      <button type="button" @click="startBrowserCookieLogin('douyin')" :disabled="reup.isBrowserLoggingIn"
+                        class="px-2.5 py-1 rounded bg-sky-500/20 border border-sky-400/50 text-sky-200 font-sans font-semibold text-[11px] cursor-pointer hover:bg-sky-500/30">
+                        {{ reup.isBrowserLoggingIn && reup.browserLoginPlatform === 'douyin' ? '⏳ Đang mở Chrome...' : '🌐 Mở Chrome lấy lại Cookie Douyin' }}
+                      </button>
+                      <button type="button" @click="currentTab = 'reup'; showReupCookieBox = true;"
+                        class="px-2.5 py-1 rounded bg-amber-500/15 border border-amber-400/40 text-amber-200 font-sans font-semibold text-[11px] cursor-pointer hover:bg-amber-500/25">
+                        🍪 Mở hộp dán Cookie
+                      </button>
+                    </div>
+                  </div>
+                  <div class="max-h-72 overflow-y-auto space-y-1 pr-1">
+                    <div v-if="!(selectedReupJob.logs || []).length" class="text-slate-400 italic py-1">
+                      {{ selectedReupJob.message || 'Chưa có log chi tiết — nhật ký tải nguồn, OCR, TTS &amp; FFmpeg sẽ tự hiện tại đây.' }}
+                    </div>
+                    <div v-for="(lg, lIdx) in (selectedReupJob.logs || [])" :key="'rlog-' + lIdx"
+                      :class="['break-words leading-relaxed', String(lg).includes('❌') || String(lg).includes('Lỗi') ? 'text-rose-400' : (String(lg).includes('⚠️') ? 'text-amber-300' : (String(lg).includes('✅') || String(lg).includes('🎉') ? 'text-emerald-300' : 'text-slate-200'))]">
+                      {{ lg }}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -2662,8 +2674,8 @@ HTML_TEMPLATE = """
             <div v-for="plat in ['douyin', 'bilibili', 'tiktok', 'facebook']" :key="'acc-plat-' + plat"
               class="p-2.5 rounded-lg border border-slate-200/80">
               <div class="font-bold uppercase text-[11px]">{{ plat }}</div>
-              <div class="text-[11px] mt-0.5" :class="((reup.cookieStatus?.platforms?.[plat]?.cookie_count || 0) > 0 || reup.cookieStatus?.platforms?.[plat]?.has_cookies || (reup.cookieStatus?.domains || []).some(d => d.includes(plat))) ? 'text-emerald-600 font-semibold' : 'opacity-60'">
-                {{ ((reup.cookieStatus?.platforms?.[plat]?.cookie_count || 0) > 0 || reup.cookieStatus?.platforms?.[plat]?.has_cookies || (reup.cookieStatus?.domains || []).some(d => d.includes(plat))) ? '✅ Đã có Cookie' : 'Chưa lưu' }}
+              <div class="text-[11px] mt-0.5" :class="(reup.cookieStatus?.platforms?.[plat] && reup.cookieStatus?.platforms?.[plat]?.is_valid_auth === false) ? 'text-rose-400 font-semibold' : (((reup.cookieStatus?.platforms?.[plat]?.cookie_count || 0) > 0 || reup.cookieStatus?.platforms?.[plat]?.has_cookies || (reup.cookieStatus?.domains || []).some(d => d.includes(plat))) ? 'text-emerald-600 font-semibold' : 'opacity-60')">
+                {{ (reup.cookieStatus?.platforms?.[plat] && reup.cookieStatus?.platforms?.[plat]?.is_valid_auth === false) ? '⚠️ Cookie lỗi / giả' : (((reup.cookieStatus?.platforms?.[plat]?.cookie_count || 0) > 0 || reup.cookieStatus?.platforms?.[plat]?.has_cookies || (reup.cookieStatus?.domains || []).some(d => d.includes(plat))) ? '✅ Đã có Cookie' : 'Chưa lưu') }}
               </div>
             </div>
           </div>
@@ -7418,7 +7430,9 @@ HTML_TEMPLATE = """
               <button type="button" @click="showReupCookieBox = !showReupCookieBox"
                 class="px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer">
                 <i class="fa-solid fa-cookie-bite text-amber-500 mr-1"></i>
-                Cookie nền tảng <span v-if="reup.cookieStatus && reup.cookieStatus.has_cookies" class="text-emerald-600">({{ reup.cookieStatus.cookie_count }})</span>
+                Cookie nền tảng
+                <span v-if="reup.cookieStatus && reup.cookieStatus.has_invalid_cookies" class="text-rose-400 font-bold">(⚠️ Cookie lỗi)</span>
+                <span v-else-if="reup.cookieStatus && reup.cookieStatus.has_cookies" class="text-emerald-600">({{ reup.cookieStatus.cookie_count }})</span>
               </button>
               <button type="button" @click="showReupAdvanced = !showReupAdvanced"
                 class="px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer">
@@ -7441,6 +7455,9 @@ HTML_TEMPLATE = """
                 class="px-3 py-1 rounded-lg text-xs datta-btn-teal cursor-pointer">Lưu và sử dụng</button>
             </div>
           </div>
+          <p v-if="reup.cookieStatus?.has_invalid_cookies && reup.cookieStatus?.warning" class="p-2 rounded bg-rose-500/15 border border-rose-500/40 text-[11px] text-rose-300">
+            ⚠️ {{ reup.cookieStatus.warning }} — Vui lòng bấm <strong>🌐 Mở Chrome đăng nhập Douyin</strong> hoặc dán cookie thật rồi lưu lại.
+          </p>
           <p v-if="reup.browserLoginMessage" class="text-[11px] text-sky-300">{{ reup.browserLoginMessage }}</p>
           <textarea v-model="sharedReupCookiesText" @input="syncSharedCookieText()" rows="2"
             placeholder="Dán Cookie Douyin / Bilibili / TikTok / YouTube / Facebook..."
@@ -7516,6 +7533,26 @@ HTML_TEMPLATE = """
           </div>
         </div>
 
+        <!-- Dải lọc trạng thái Reup: mặc định ẩn video đã Reup để không tick nhầm -->
+        <div class="flex flex-wrap items-center gap-1.5 text-xs">
+          <button type="button" @click="creatorCrawler.query.dedupStatus = 'new'; creatorCrawler.query.page = 1; creatorCrawler.selectedKeys = []; loadCreatorCrawlerVideos();"
+            :class="['px-3 py-1.5 rounded-lg border font-semibold cursor-pointer transition', (creatorCrawler.query.dedupStatus || 'new') === 'new' ? 'datta-btn-teal border-transparent' : 'border-slate-500/30 opacity-80']">
+            🆕 Chưa Reup ({{ creatorCrawler.summary.new_count ?? creatorCrawler.summary.total_videos ?? 0 }})
+          </button>
+          <button type="button" @click="creatorCrawler.query.dedupStatus = 'duplicate_in_queue'; creatorCrawler.query.page = 1; creatorCrawler.selectedKeys = []; loadCreatorCrawlerVideos();"
+            :class="['px-3 py-1.5 rounded-lg border font-semibold cursor-pointer transition', creatorCrawler.query.dedupStatus === 'duplicate_in_queue' ? 'datta-btn-teal border-transparent' : 'border-slate-500/30 opacity-80']">
+            ⏳ Trong hàng đợi ({{ creatorCrawler.summary.in_queue_count ?? 0 }})
+          </button>
+          <button type="button" @click="creatorCrawler.query.dedupStatus = 'duplicate_processed'; creatorCrawler.query.page = 1; creatorCrawler.selectedKeys = []; loadCreatorCrawlerVideos();"
+            :class="['px-3 py-1.5 rounded-lg border font-semibold cursor-pointer transition', creatorCrawler.query.dedupStatus === 'duplicate_processed' ? 'datta-btn-teal border-transparent' : 'border-slate-500/30 opacity-80']">
+            ✅ Đã Reup ({{ creatorCrawler.summary.processed_count ?? creatorCrawler.summary.duplicate_count ?? 0 }})
+          </button>
+          <button type="button" @click="creatorCrawler.query.dedupStatus = 'all'; creatorCrawler.query.page = 1; creatorCrawler.selectedKeys = []; loadCreatorCrawlerVideos();"
+            :class="['px-3 py-1.5 rounded-lg border font-semibold cursor-pointer transition', creatorCrawler.query.dedupStatus === 'all' ? 'datta-btn-teal border-transparent' : 'border-slate-500/30 opacity-80']">
+            📋 Tất cả ({{ creatorCrawler.summary.total_videos || 0 }})
+          </button>
+        </div>
+
         <!-- Bộ lọc theo Lượt Crawl, Creator, Nền tảng, Trạng thái, Tìm kiếm -->
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 text-xs">
           <select v-model="creatorCrawler.query.crawlId" @change="creatorCrawler.query.page = 1; loadCreatorCrawlerVideos();" class="lg:col-span-2 glass-input rounded-lg px-2.5 py-1.5 text-xs">
@@ -7549,9 +7586,13 @@ HTML_TEMPLATE = """
           Chưa có video nào khớp bộ lọc. Dán link Profile Douyin/Bilibili ở ô phía trên rồi bấm <strong>Tìm Video Nguồn</strong>.
         </div>
         <div v-else class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-          <div v-for="v in creatorCrawler.videos" :key="v.video_key" class="p-3.5 rounded-xl border border-slate-500/25 space-y-2.5 text-xs sage-reveal-card sage-card-interactive">
+          <div v-for="v in creatorCrawler.videos" :key="v.video_key"
+            :class="['p-3.5 rounded-xl border border-slate-500/25 space-y-2.5 text-xs sage-reveal-card sage-card-interactive', (v.dedup_status && v.dedup_status !== 'new') ? 'opacity-75' : '']">
             <div class="flex items-start gap-2.5">
-              <input type="checkbox" :value="v.video_key" v-model="creatorCrawler.selectedKeys" class="mt-1 accent-[#789575]">
+              <input type="checkbox" :value="v.video_key" v-model="creatorCrawler.selectedKeys"
+                :disabled="Boolean(v.dedup_status && v.dedup_status !== 'new')"
+                :title="(v.dedup_status && v.dedup_status !== 'new') ? 'Video đã Reup hoặc đang trong hàng đợi' : 'Chọn để đẩy vào Hàng đợi Reup'"
+                class="mt-1 accent-[#789575] disabled:opacity-40 disabled:cursor-not-allowed">
               <img v-if="v.thumbnail" :src="v.thumbnail" referrerpolicy="no-referrer" @error="$event.target.style.display='none'"
                 class="w-16 h-20 object-cover rounded-lg bg-slate-800 shrink-0 border border-slate-500/20">
               <div class="min-w-0 flex-1 space-y-1">
@@ -7566,7 +7607,7 @@ HTML_TEMPLATE = """
                     {{ v.rights_status === 'approved_for_reup' ? '✅ Đã duyệt' : (v.rights_status === 'rejected' ? '⛔ Đã loại' : '⏳ Chờ duyệt') }}
                   </span>
                   <span v-if="v.dedup_status && v.dedup_status !== 'new'" class="px-1.5 py-0.5 rounded sage-badge font-semibold">
-                    ♻️ {{ v.dedup_status }}
+                    {{ v.dedup_status === 'duplicate_processed' ? '✅ Đã Reup' : (v.dedup_status === 'duplicate_in_queue' ? '⏳ Trong hàng đợi' : ('♻️ ' + v.dedup_status)) }}
                   </span>
                 </div>
               </div>
@@ -7580,7 +7621,9 @@ HTML_TEMPLATE = """
               <div class="flex items-center gap-1.5">
                 <button type="button" @click="updateCreatorVideoRights(v.video_key, 'approved_for_reup')" class="px-2.5 py-1 rounded-lg border border-slate-500/30 text-[11px] font-semibold cursor-pointer hover:border-[#789575]">Duyệt</button>
                 <button type="button" @click="openCreatorVideoInReupEditor(v)" class="px-2.5 py-1 rounded-lg datta-btn-purple text-[11px] cursor-pointer">Biên tập</button>
-                <button type="button" @click="runSingleCreatorVideo(v)" class="px-2.5 py-1 rounded-lg datta-btn-teal text-[11px] cursor-pointer">Reup</button>
+                <button v-if="v.dedup_status === 'duplicate_processed'" type="button" @click="reprocessSingleCreatorVideo(v)" class="px-2.5 py-1 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px] font-semibold cursor-pointer hover:bg-amber-500/20">♻️ Reup lại</button>
+                <button v-else-if="v.dedup_status === 'duplicate_in_queue'" type="button" disabled class="px-2.5 py-1 rounded-lg border border-slate-500/30 text-[11px] opacity-50 cursor-not-allowed">⏳ Đang chạy</button>
+                <button v-else type="button" @click="runSingleCreatorVideo(v)" class="px-2.5 py-1 rounded-lg datta-btn-teal text-[11px] cursor-pointer">Reup</button>
               </div>
             </div>
           </div>
@@ -7684,7 +7727,7 @@ HTML_TEMPLATE = """
               {{ showStartupRailwayUrl ? '▾ Ẩn Server URL' : '▸ Đổi Server URL (mặc định Railway)' }}
             </button>
             <input v-show="showStartupRailwayUrl" v-model="accountLoginForm.railway_url" type="text"
-              placeholder="https://appvideo-production-6d1ac14a.up.railway.app"
+              placeholder="https://appvideomine-production.up.railway.app"
               class="w-full mt-1.5 glass-input rounded-lg px-3 py-1.5 text-xs font-mono">
           </div>
         </div>
@@ -7938,7 +7981,7 @@ HTML_TEMPLATE = """
             isBrowserLoggingIn: false,
             browserLoginPlatform: '',
             browserLoginMessage: '',
-            cookieStatus: { has_cookies: false, cookie_count: 0, domains: [], platforms: {}, source: null },
+            cookieStatus: { has_cookies: false, has_invalid_cookies: false, warning: '', cookie_count: 0, domains: [], platforms: {}, source: null },
             crawlQuery: '',
             crawlLimit: 12,
             isCrawling: false,
@@ -8014,6 +8057,9 @@ HTML_TEMPLATE = """
               filtered_out_count: 0,
               approved_rights_count: 0,
               duplicate_count: 0,
+              new_count: 0,
+              in_queue_count: 0,
+              processed_count: 0,
               pending_requests: 0,
               last_sync_at: null,
               last_sync_status: 'idle'
@@ -8037,6 +8083,7 @@ HTML_TEMPLATE = """
               creatorId: '',
               filterStatus: 'all',
               rightsStatus: 'all',
+              dedupStatus: 'new',
               sortBy: 'likes_desc',
               search: '',
               page: 1,
@@ -8260,7 +8307,7 @@ HTML_TEMPLATE = """
           supabaseStatus: { configured: false, connected: false, source: 'none', railway_url: '', has_bootstrap_password: false, account: { logged_in: false }, url: '', masked_key: '', workspace: 'default', counts: {}, error: '' },
           supabaseForm: { url: '', key: '', workspace: 'default' },
           railwayBootstrapForm: { railway_url: '', password: '', remember: true },
-          accountLoginForm: { railway_url: 'https://appvideo-production-6d1ac14a.up.railway.app', email: '', password: '' },
+          accountLoginForm: { railway_url: 'https://appvideomine-production.up.railway.app', email: '', password: '' },
           supabaseSyncing: false,
           supabaseSyncResult: null,
           showAdvancedSetup: false,
@@ -11557,6 +11604,7 @@ HTML_TEMPLATE = """
               creator_id: q.creatorId || '',
               filter_status: q.filterStatus || 'all',
               rights_status: q.rightsStatus || 'all',
+              dedup_status: q.dedupStatus || 'new',
               sort_by: q.sortBy || 'likes_desc',
               search: q.search || '',
               page: String(q.page || 1),
@@ -11843,6 +11891,7 @@ HTML_TEMPLATE = """
           }
         },
         async _dispatchCreatorReup(videoKeys) {
+          const opts = arguments.length > 1 && arguments[1] ? arguments[1] : {};
           if (!videoKeys || videoKeys.length === 0) return;
           try {
             if (videoKeys.length === 1) {
@@ -11861,6 +11910,7 @@ HTML_TEMPLATE = """
             }
             const payload = {
               video_keys: videoKeys,
+              force_reprocess: Boolean(opts && opts.forceReprocess),
               voice: this.reup?.voice || this.reupSettings?.voice || 'capcut:BV075_streaming',
               translation_mode: this.reup?.translationMode || this.reupSettings?.translation_mode || 'review_phim',
               frame_mode: this.reup?.frameMode || this.reupSettings?.frame_mode || 'blur_bg',
@@ -11913,6 +11963,11 @@ HTML_TEMPLATE = """
           if (!videoObj || !videoObj.video_key) return;
           await this._dispatchCreatorReup([videoObj.video_key]);
         },
+        async reprocessSingleCreatorVideo(videoObj) {
+          if (!videoObj || !videoObj.video_key) return;
+          if (!confirm('Video này đã từng Reup trước đó. Bạn chắc chắn muốn đưa vào hàng đợi Reup lại không?')) return;
+          await this._dispatchCreatorReup([videoObj.video_key], { forceReprocess: true });
+        },
         formatCreatorDuration(sec) {
           if (sec === null || sec === undefined || sec === '') return '--:--';
           const n = Math.max(0, Number(sec));
@@ -11936,6 +11991,8 @@ HTML_TEMPLATE = """
             if (data.success) {
               this.reup.cookieStatus = {
                 has_cookies: Boolean(data.has_cookies),
+                has_invalid_cookies: Boolean(data.has_invalid_cookies),
+                warning: String(data.warning || ''),
                 cookie_count: Number(data.cookie_count || 0),
                 domains: Array.isArray(data.domains) ? data.domains : [],
                 platforms: (data.platforms && typeof data.platforms === 'object') ? data.platforms : {},
@@ -16488,6 +16545,18 @@ def api_creator_reup_videos():
     })
 
 
+@app.route("/api/creator_reup/videos/reset_dedup", methods=["POST"])
+def api_creator_reup_video_reset_dedup():
+    """Đưa video đã Reup về lại trạng thái `new` để có thể chọn Reup lại."""
+    body = request.get_json(silent=True) or {}
+    video_keys = body.get("video_keys") or []
+    if not video_keys:
+        return jsonify({"ok": False, "error": "Thiếu danh sách video_keys."}), 400
+    rt = get_creator_reup_runtime()
+    res = rt["store"].reset_video_dedup_status(video_keys)
+    return jsonify({"ok": True, **res, "summary": rt["store"].get_summary()})
+
+
 @app.route("/api/creator_reup/videos/rights", methods=["POST"])
 def api_creator_reup_video_rights():
     """Cập nhật trạng thái quyền sử dụng cho 1 hoặc nhiều video trước khi sản xuất."""
@@ -16600,12 +16669,13 @@ def api_creator_reup_run_selected():
     rt = get_creator_reup_runtime()
     store = rt["store"]
     skipped_duplicates = []
+    force_reprocess = bool(body.get("force_reprocess", False))
 
     with _creator_reup_run_lock:
         if sync_execution and tracker.get_state().get("is_running"):
             return jsonify({"ok": False, "error": "Hệ thống đang chạy một tiến trình render khác."}), 409
 
-        jobs, blocked = store.claim_and_create_reup_jobs(video_keys, config=safe_job_cfg)
+        jobs, blocked = store.claim_and_create_reup_jobs(video_keys, config=safe_job_cfg, force_reprocess=force_reprocess)
         if blocked and not sync_execution:
             dup_keys = {
                 str(b.get("video_key") or "")
@@ -16617,7 +16687,7 @@ def api_creator_reup_run_selected():
                 remaining = [k for k in video_keys if k not in dup_keys]
                 if remaining:
                     skipped_duplicates = sorted(dup_keys)
-                    jobs, blocked = store.claim_and_create_reup_jobs(remaining, config=safe_job_cfg)
+                    jobs, blocked = store.claim_and_create_reup_jobs(remaining, config=safe_job_cfg, force_reprocess=force_reprocess)
 
         if blocked:
             has_dup = any(str(b.get("reason") or "").startswith("already_") for b in blocked)

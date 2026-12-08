@@ -335,11 +335,83 @@ def normalize_cookie_text_to_netscape(
     }
 
 
-def _inspect_netscape_cookie_file(path: str) -> Optional[Dict]:
+_PLACEHOLDER_COOKIE_VALUES = {
+    "abc123", "xyz999", "ok", "bili_sess", "bili_csrf", "b_sess", "b_jct",
+    "546195", "test", "dummy", "placeholder",
+}
+
+_MIN_AUTH_COOKIE_LEN = {
+    "douyin": {"ttwid": 12, "sessionid": 10, "sessionid_ss": 10, "odin_tt": 8},
+    "bilibili": {"SESSDATA": 12, "DedeUserID": 5},
+}
+
+
+def is_placeholder_cookie_pairs(
+    pairs: List[Tuple[str, str]],
+    platform: str = "",
+) -> Tuple[bool, str]:
+    """Detect dummy/test placeholder or impossibly short auth cookie values."""
+    plat = (platform or "").strip().lower()
+    clean_pairs = [(str(k or "").strip(), str(v or "").strip()) for k, v in (pairs or []) if str(k or "").strip()]
+    if not clean_pairs:
+        return True, "Không tìm thấy cookie nào hợp lệ."
+
+    for cname, cval in clean_pairs:
+        if cval.lower() in _PLACEHOLDER_COOKIE_VALUES:
+            return True, f"Phát hiện cookie giả/dữ liệu test ({cname}={cval}) — không dùng được trên nền tảng thật."
+
+    min_map = _MIN_AUTH_COOKIE_LEN.get(plat, {})
+    for cname, cval in clean_pairs:
+        req_len = min_map.get(cname)
+        if req_len and len(cval) < req_len:
+            return True, f"Cookie {plat or 'nền tảng'} không hợp lệ ({cname} quá ngắn: {len(cval)} ký tự)."
+
+    if plat == "douyin":
+        names = {k for k, _ in clean_pairs}
+        if not (names & {"ttwid", "sessionid", "sessionid_ss", "odin_tt", "s_v_web_id", "passport_csrf_token"}):
+            return True, "Cookie Douyin thiếu key xác thực (ttwid/sessionid)."
+
+    return False, ""
+
+
+def _is_mock_supabase_in_test() -> bool:
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    try:
+        import supabase_store
+        cfg = supabase_store.get_supabase_config() or {}
+        url = str(cfg.get("url") or os.environ.get("SUPABASE_URL") or "").lower()
+    except Exception:
+        url = str(os.environ.get("SUPABASE_URL") or "").lower()
+    return any(tok in url for tok in ("mock", "demo", "test", "example", "localhost", "127.0.0.1"))
+
+
+def _allow_supabase_cookie_sync() -> bool:
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        return True
+    if os.environ.get("ALLOW_SUPABASE_COOKIE_SYNC_IN_TEST") == "1":
+        return True
+    return _is_mock_supabase_in_test()
+
+
+def _parse_netscape_cookie_pairs(text: str) -> List[Tuple[str, str]]:
+    pairs: List[Tuple[str, str]] = []
+    for raw in str(text or "").splitlines():
+        s = raw.strip()
+        if not s or s.startswith("#"):
+            continue
+        parts = s.split("\t")
+        if len(parts) >= 7 and parts[5].strip():
+            pairs.append((parts[5].strip(), parts[6].strip()))
+    return pairs
+
+
+def _inspect_netscape_cookie_file(path: str, platform_hint: str = "") -> Optional[Dict]:
     if not os.path.exists(path) or os.path.getsize(path) <= 10:
         return None
     count = 0
     domains = set()
+    pairs: List[Tuple[str, str]] = []
     try:
         with open(path, "r", encoding="utf-8", errors="ignore") as f:
             for line in f:
@@ -350,11 +422,16 @@ def _inspect_netscape_cookie_file(path: str) -> Optional[Dict]:
                 if len(parts) >= 7 and parts[5].strip():
                     count += 1
                     domains.add(parts[0].strip())
+                    pairs.append((parts[5].strip(), parts[6].strip()))
         mtime = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(os.path.getmtime(path)))
+        inferred_plat = platform_hint or next((_domain_to_platform(d) for d in domains if _domain_to_platform(d)), "")
+        is_bad, warn_msg = is_placeholder_cookie_pairs(pairs, platform=inferred_plat or "")
         return {
             "cookie_count": count,
             "domains": sorted(d for d in domains if d),
             "updated_at": mtime,
+            "is_valid_auth": not is_bad,
+            "warning": warn_msg if is_bad else "",
         }
     except OSError:
         return None
@@ -410,6 +487,8 @@ def _cookie_file_has_domain(path: str, target_domain: str) -> bool:
 
 def _hydrate_cookies_from_supabase() -> bool:
     """Pull platform cookies from Supabase `studio_platform_cookies` into runtime cookie paths."""
+    if not _allow_supabase_cookie_sync():
+        return False
     try:
         import supabase_store
         if not supabase_store.is_configured():
@@ -422,12 +501,17 @@ def _hydrate_cookies_from_supabase() -> bool:
 
     header = "# Netscape HTTP Cookie File\n# Hydrated from Supabase Cloud Vault\n"
     combined_lines: List[str] = []
+    allow_mock = _is_mock_supabase_in_test()
     with _cookie_write_lock:
         for row in rows:
             plat = str(row.get("platform") or "").strip().lower()
             text = str(row.get("netscape_text") or "")
             if not plat or not text.strip():
                 continue
+            if not allow_mock:
+                is_bad, _ = is_placeholder_cookie_pairs(_parse_netscape_cookie_pairs(text), platform=plat)
+                if is_bad:
+                    continue
             _atomic_write_text(_platform_cookie_path(plat), text)
             for ln in text.splitlines():
                 s = ln.strip()
@@ -448,20 +532,61 @@ def get_manual_cookies_status(cookies_path: Optional[str] = None) -> Dict:
     platform_status: Dict[str, Dict] = {}
     if cookies_path is None:
         for plat in ("douyin", "bilibili", "tiktok", "youtube", "facebook"):
-            pinfo = _inspect_netscape_cookie_file(_platform_cookie_path(plat))
+            pinfo = _inspect_netscape_cookie_file(_platform_cookie_path(plat), platform_hint=plat)
             if pinfo:
                 platform_status[plat] = pinfo
+    warnings = [
+        f"[{pl.upper()}] {pinfo['warning']}"
+        for pl, pinfo in platform_status.items()
+        if not pinfo.get("is_valid_auth", True) and pinfo.get("warning")
+    ]
+    if not warnings and manual_info and not manual_info.get("is_valid_auth", True) and manual_info.get("warning"):
+        warnings.append(manual_info["warning"])
+    has_invalid = bool(warnings)
+    top_warn = " | ".join(warnings)
     if manual_info:
-        return {"has_cookies": True, "source": "manual", "platforms": platform_status, **manual_info}
+        return {
+            "has_cookies": True,
+            "source": "manual",
+            "platforms": platform_status,
+            "has_invalid_cookies": has_invalid,
+            "warning": top_warn,
+            **manual_info,
+        }
     if platform_status:
         total_cnt = sum(int(v.get("cookie_count") or 0) for v in platform_status.values())
         all_doms = sorted({d for v in platform_status.values() for d in (v.get("domains") or [])})
-        return {"has_cookies": True, "source": "manual", "cookie_count": total_cnt, "domains": all_doms, "platforms": platform_status, "updated_at": None}
+        return {
+            "has_cookies": True,
+            "source": "manual",
+            "cookie_count": total_cnt,
+            "domains": all_doms,
+            "platforms": platform_status,
+            "has_invalid_cookies": has_invalid,
+            "warning": top_warn,
+            "updated_at": None,
+        }
     root_cookies = os.path.join(BASE_DIR, "cookies.txt")
     root_info = _inspect_netscape_cookie_file(root_cookies)
     if root_info:
-        return {"has_cookies": True, "source": "root_file", "platforms": platform_status, **root_info}
-    return {"has_cookies": False, "source": None, "cookie_count": 0, "domains": [], "platforms": platform_status, "updated_at": None}
+        return {
+            "has_cookies": True,
+            "source": "root_file",
+            "platforms": platform_status,
+            "has_invalid_cookies": not root_info.get("is_valid_auth", True),
+            "warning": root_info.get("warning") or "",
+            **root_info,
+        }
+    return {
+        "has_cookies": False,
+        "source": None,
+        "cookie_count": 0,
+        "domains": [],
+        "platforms": platform_status,
+        "has_invalid_cookies": False,
+        "warning": "",
+        "updated_at": None,
+    }
 
 
 _cookie_write_lock = threading.Lock()
@@ -589,10 +714,11 @@ def save_manual_cookies(
                 p_path = _platform_cookie_path(plat_key)
                 _atomic_write_text(p_path, plat_body)
                 try:
-                    import supabase_store
-                    if supabase_store.is_configured():
-                        doms = sorted({ln.split("\t")[0].strip().lstrip(".").lower() for ln in lines if "\t" in ln})
-                        supabase_store.save_platform_cookie(plat_key, plat_body, cookie_count=len(lines), domains=doms)
+                    if _allow_supabase_cookie_sync():
+                        import supabase_store
+                        if supabase_store.is_configured():
+                            doms = sorted({ln.split("\t")[0].strip().lstrip(".").lower() for ln in lines if "\t" in ln})
+                            supabase_store.save_platform_cookie(plat_key, plat_body, cookie_count=len(lines), domains=doms)
                 except Exception:
                     pass
 
@@ -610,7 +736,7 @@ def clear_manual_cookies(cookies_path: Optional[str] = None) -> Dict:
                     os.remove(p)
                 except OSError:
                     pass
-    if cookies_path is None:
+    if cookies_path is None and _allow_supabase_cookie_sync():
         try:
             import supabase_store
             if supabase_store.is_configured():

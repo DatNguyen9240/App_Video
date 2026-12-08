@@ -1454,12 +1454,47 @@ class CreatorReupStore:
             )
             return {"updated": int(cur.rowcount or 0), "rights_status": status}
 
+    def _supersede_completed_jobs_conn(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        alias_keys: List[str],
+        alias_urls: List[str],
+        video_key: str,
+        now: str,
+    ) -> int:
+        """Mark prior completed jobs as 'superseded' and clear duplicate_processed so a video can be re-queued."""
+        key_ph = ",".join("?" for _ in alias_keys)
+        url_ph = ",".join("?" for _ in alias_urls)
+        cur = conn.execute(
+            f"""
+            UPDATE creator_reup_jobs SET
+                status = 'superseded',
+                updated_at = ?
+            WHERE status = 'completed'
+              AND (video_key IN ({key_ph}) OR secondary_video_key IN ({key_ph}) OR canonical_url IN ({url_ph}))
+            """,
+            (now, *alias_keys, *alias_keys, *alias_urls),
+        )
+        conn.execute(
+            f"""
+            UPDATE creator_videos SET
+                dedup_status = 'new',
+                matched_job_id = NULL
+            WHERE (video_key = ? OR video_key IN ({key_ph}) OR canonical_url IN ({url_ph}))
+              AND dedup_status = 'duplicate_processed'
+            """,
+            (video_key, *alias_keys, *alias_urls),
+        )
+        return int(cur.rowcount or 0)
+
     def _validate_single_video_for_production_conn(
         self,
         conn: sqlite3.Connection,
         vk: str,
         *,
         exclude_job_id: Optional[str] = None,
+        force_reprocess: bool = False,
     ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
         """Validate filter=passed, not needs_verification, approved rights, and local dedup."""
         row = conn.execute("SELECT * FROM creator_videos WHERE video_key = ?", (vk,)).fetchone()
@@ -1484,12 +1519,18 @@ class CreatorReupStore:
             and vid.get("dedup_status") == "duplicate_in_queue"
             and vid.get("matched_job_id") == exclude_job_id
         )
-        if job_row or (
-            vid.get("dedup_status") in ("duplicate_processed", "duplicate_in_queue", "duplicate_external")
+        is_active_job = bool(job_row and job_row["status"] in ("running", "queued"))
+        blocked_dedup_statuses = (
+            ("duplicate_in_queue",)
+            if force_reprocess
+            else ("duplicate_processed", "duplicate_in_queue", "duplicate_external")
+        )
+        if is_active_job or (job_row and not force_reprocess) or (
+            vid.get("dedup_status") in blocked_dedup_statuses
             and not own_queue_only
         ):
             reason = "already_processed"
-            if (job_row and job_row["status"] in ("running", "queued")) or vid.get("dedup_status") == "duplicate_in_queue":
+            if is_active_job or vid.get("dedup_status") == "duplicate_in_queue":
                 reason = "already_in_queue"
             return None, {
                 "video_key": vk,
@@ -1555,6 +1596,8 @@ class CreatorReupStore:
         self,
         video_keys: List[str],
         config: Optional[Dict[str, Any]] = None,
+        *,
+        force_reprocess: bool = False,
     ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         """Atomically validate ALL rules and insert Reup jobs inside a single BEGIN IMMEDIATE transaction.
 
@@ -1579,7 +1622,11 @@ class CreatorReupStore:
                     if vk in seen_aliases:
                         blocked.append({"video_key": vk, "reason": "duplicate_in_batch"})
                         continue
-                    vid, blk = self._validate_single_video_for_production_conn(conn, vk)
+                    vid, blk = self._validate_single_video_for_production_conn(
+                        conn,
+                        vk,
+                        force_reprocess=force_reprocess,
+                    )
                     if blk is not None:
                         blocked.append(blk)
                         continue
@@ -1602,6 +1649,20 @@ class CreatorReupStore:
 
                 created_jobs: List[Dict[str, Any]] = []
                 for vid in ready_videos:
+                    if force_reprocess:
+                        ak, au = self._alias_keys_for_item(
+                            video_key=vid["video_key"],
+                            canonical_url=vid["canonical_url"],
+                            secondary_video_key=vid.get("secondary_video_key"),
+                            platform=vid["source_platform"],
+                        )
+                        self._supersede_completed_jobs_conn(
+                            conn,
+                            alias_keys=ak,
+                            alias_urls=au,
+                            video_key=vid["video_key"],
+                            now=now,
+                        )
                     job_id = f"crjob_{uuid.uuid4().hex[:12]}"
                     conn.execute(
                         """
@@ -2131,6 +2192,40 @@ class CreatorReupStore:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def reset_video_dedup_status(self, video_keys: List[str]) -> Dict[str, Any]:
+        """Reset processed videos back to `new` (skipping active queued/running jobs)."""
+        clean_keys = [str(k).strip() for k in (video_keys or []) if str(k).strip()]
+        if not clean_keys:
+            return {"reset_count": 0, "reset_keys": [], "skipped_active": []}
+        now = utc_now_iso()
+        reset_keys: List[str] = []
+        skipped_active: List[str] = []
+        with self._lock, self._connect(manual_tx=True) as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                for vk in clean_keys:
+                    row = conn.execute("SELECT * FROM creator_videos WHERE video_key = ?", (vk,)).fetchone()
+                    if not row:
+                        continue
+                    vid = self._row_to_video(row)
+                    ak, au = self._alias_keys_for_item(
+                        video_key=vk,
+                        canonical_url=vid["canonical_url"],
+                        secondary_video_key=vid.get("secondary_video_key"),
+                        platform=vid["source_platform"],
+                    )
+                    comp = self._find_competing_job_conn(conn, keys=ak, urls=au)
+                    if comp and comp["status"] in ("running", "queued"):
+                        skipped_active.append(vk)
+                        continue
+                    self._supersede_completed_jobs_conn(conn, alias_keys=ak, alias_urls=au, video_key=vk, now=now)
+                    reset_keys.append(vk)
+                conn.execute("COMMIT;")
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+        return {"reset_count": len(reset_keys), "reset_keys": reset_keys, "skipped_active": skipped_active}
+
     def get_summary(self) -> Dict[str, Any]:
         with self._lock, self._connect() as conn:
             counts = conn.execute(
@@ -2141,7 +2236,10 @@ class CreatorReupStore:
                     SUM(CASE WHEN filter_status = 'needs_verification' THEN 1 ELSE 0 END) AS needs_verification_count,
                     SUM(CASE WHEN filter_status = 'filtered_out' THEN 1 ELSE 0 END) AS filtered_out_count,
                     SUM(CASE WHEN rights_status = 'approved_for_reup' THEN 1 ELSE 0 END) AS approved_rights_count,
-                    SUM(CASE WHEN dedup_status != 'new' THEN 1 ELSE 0 END) AS duplicate_count
+                    SUM(CASE WHEN dedup_status != 'new' THEN 1 ELSE 0 END) AS duplicate_count,
+                    SUM(CASE WHEN dedup_status = 'new' THEN 1 ELSE 0 END) AS new_count,
+                    SUM(CASE WHEN dedup_status = 'duplicate_in_queue' THEN 1 ELSE 0 END) AS in_queue_count,
+                    SUM(CASE WHEN dedup_status = 'duplicate_processed' THEN 1 ELSE 0 END) AS processed_count
                 FROM creator_videos
                 """
             ).fetchone()
@@ -2158,6 +2256,9 @@ class CreatorReupStore:
             "filtered_out_count": int((counts["filtered_out_count"] if counts else 0) or 0),
             "approved_rights_count": int((counts["approved_rights_count"] if counts else 0) or 0),
             "duplicate_count": int((counts["duplicate_count"] if counts else 0) or 0),
+            "new_count": int((counts["new_count"] if counts else 0) or 0),
+            "in_queue_count": int((counts["in_queue_count"] if counts else 0) or 0),
+            "processed_count": int((counts["processed_count"] if counts else 0) or 0),
             "pending_requests": int(req_pending or 0),
             "files_synced": int(files_synced or 0),
             "last_sync_at": self.get_state("last_sync_at"),

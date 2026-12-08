@@ -28,7 +28,7 @@ BASE_DIR = SRC_DIR.parent
 ENV_PATH = BASE_DIR / ".env"
 SCHEMA_SQL_PATH = BASE_DIR / "supabase" / "studio_schema.sql"
 SNAPSHOT_BUCKET = "studio-snapshots"
-DEFAULT_RAILWAY_ORIGIN = "https://appvideo-production-6d1ac14a.up.railway.app"
+DEFAULT_RAILWAY_ORIGIN = "https://appvideomine-production.up.railway.app"
 
 _ENV_LOCK = threading.Lock()
 _HTTP_LOCAL = threading.local()

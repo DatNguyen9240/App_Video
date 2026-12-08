@@ -492,3 +492,182 @@ def test_parallel_run_reup_pipeline_empty_work_dir_creates_distinct_dirs(tmp_pat
     assert len(seen_work_dirs) == 2
     assert seen_work_dirs[0] != seen_work_dirs[1]
     assert all("reup_1796636293_" in os.path.basename(w) for w in seen_work_dirs)
+
+
+def test_reup_ui_logs_in_right_col_and_dedup_filter_reset_and_force_reprocess(tmp_path, monkeypatch):
+    import app_ui
+    import reup_pipeline
+    import reup_settings
+    import reup_studio
+    import vault_manager
+    import video_lifecycle_store as vls
+    from test_18_creator_reup_phase1 import _build_douyin_v1_payload, _set_tracker_idle
+
+    app_ui.reset_creator_reup_runtime_for_tests(data_dir=str(tmp_path / "cr_dedup"))
+    _set_tracker_idle()
+
+    monkeypatch.setattr(reup_settings, "DEFAULT_REUP_SETTINGS_PATH", tmp_path / "reup_settings.json")
+    monkeypatch.setattr(reup_settings, "DEFAULT_PROFILE_SETTINGS_PATH", tmp_path / "reup_profile_settings.json")
+    monkeypatch.setattr(vault_manager, "DEFAULT_PROFILES_PATH", tmp_path / "vault_profiles.json")
+    monkeypatch.setattr(vault_manager, "_load_db_profiles", lambda: None)
+    monkeypatch.setattr(vault_manager, "_save_db_profiles", lambda *_a, **_kw: None)
+    monkeypatch.setattr(reup_studio.job_store, "DEFAULT_REUP_WORK_DIR", tmp_path / "reup_work")
+    monkeypatch.setattr(app_ui, "FINAL_DIR", str(tmp_path / "final"))
+    monkeypatch.setattr(reup_pipeline, "REUP_WORK_DIR", str(tmp_path / "reup_work"))
+    monkeypatch.setattr(reup_pipeline, "FINAL_DIR", str(tmp_path / "final"))
+    monkeypatch.setattr(vls, "DEFAULT_REGISTRY_PATH", tmp_path / "lifecycle.json")
+    monkeypatch.setattr(vls, "_load_db_registry_payload", lambda: None)
+    monkeypatch.setattr(vls, "_save_db_registry_payload", lambda *_a, **_kw: None)
+    monkeypatch.setattr(app_ui, "_auto_push_rendered_to_drive", lambda *_a, **_kw: None)
+
+    client = app_ui.app.test_client()
+
+    # 1. HTML checks: Live Logs panel sits AFTER 'Biên tập từng câu thoại' inside right col lg:col-span-7 + quick cookie buttons & dedup tabs
+    html = client.get("/").get_data(as_text=True)
+    pos_right_col = html.index('class="lg:col-span-7 space-y-3"')
+    pos_segments = html.index("Biên tập từng câu thoại", pos_right_col)
+    pos_logs = html.index("reup-live-logs-panel", pos_right_col)
+    assert pos_logs > pos_segments
+    for marker in (
+        "Mở Chrome lấy lại Cookie Douyin",
+        "Mở hộp dán Cookie",
+        "Chưa Reup",
+        "Trong hàng đợi",
+        "Đã Reup",
+        "♻️ Reup lại",
+    ):
+        assert marker in html, f"Missing UI marker: {marker}"
+
+    # 2. Seed 2 approved videos; mark k1 completed -> duplicate_processed
+    p = _build_douyin_v1_payload(creator_id="c_test", items=[
+        {
+            "video_id": "7691517356645149049", "creator_id": "c_test", "creator_name": "Test Animal",
+            "video_url": "https://www.douyin.com/video/7691517356645149049", "content_type": "video",
+            "title": "Video 1", "likes": 25000, "duration_seconds": 30, "published_at": "2026-12-07 10:00",
+        },
+        {
+            "video_id": "7701574755829582437", "creator_id": "c_test", "creator_name": "Test Animal",
+            "video_url": "https://www.douyin.com/video/7701574755829582437", "content_type": "video",
+            "title": "Video 2", "likes": 25000, "duration_seconds": 30, "published_at": "2026-12-07 10:05",
+        },
+    ])
+    client.post("/api/creator_reup/import_json", json={"json_text": json.dumps(p), "file_name": "d.json", "reference_time": "2026-12-07T12:00:00+07:00"})
+    k1 = "douyin:7691517356645149049"
+    k2 = "douyin:7701574755829582437"
+    client.post("/api/creator_reup/videos/rights", json={"video_keys": [k1, k2], "rights_status": "approved_for_reup"})
+
+    store = app_ui.get_creator_reup_runtime()["store"]
+    jobs_c, blk = store.claim_and_create_reup_jobs([k1], config={"voice": "capcut:BV075_streaming"})
+    assert len(jobs_c) == 1 and not blk
+    import subprocess
+    v1_mp4 = tmp_path / "final" / "reup" / "x" / "v1.mp4"
+    v1_mp4.parent.mkdir(parents=True, exist_ok=True)
+    ff_exe = reup_pipeline.get_ffmpeg_exe()
+    subprocess.run(
+        [ff_exe, "-y", "-f", "lavfi", "-i", "color=c=black:s=320x240:r=10", "-t", "0.3", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(v1_mp4)],
+        check=True,
+        capture_output=True,
+    )
+    store.update_reup_job_status(jobs_c[0]["job_id"], status="completed", output_filename="reup/x/v1.mp4", output_path=str(v1_mp4))
+
+    # Query dedup_status=new excludes k1; dedup_status=duplicate_processed shows only k1; summary counts match
+    r_new = client.get("/api/creator_reup/videos?dedup_status=new").get_json()
+    assert [v["video_key"] for v in r_new["videos"]] == [k2]
+    assert r_new["summary"]["new_count"] == 1
+    assert r_new["summary"]["processed_count"] == 1
+    r_proc = client.get("/api/creator_reup/videos?dedup_status=duplicate_processed").get_json()
+    assert [v["video_key"] for v in r_proc["videos"]] == [k1]
+
+    # Running with force_reprocess=True supersedes old completed job & queues k1 cleanly without UNIQUE error
+    done_ev = threading.Event()
+
+    def _fake_reup(**kwargs):
+        out_p = tmp_path / "final" / "reup" / "default" / "reup_v1" / "reup_v1.mp4"
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        import shutil
+        shutil.copy2(v1_mp4, out_p)
+        done_ev.set()
+        return {"video_filename": "reup/default/reup_v1/reup_v1.mp4", "video_path": str(out_p), "title": "Reup 1"}
+
+    fake_mod = types.SimpleNamespace(run_reup_pipeline=_fake_reup, REUP_WORK_DIR=str(tmp_path / "reup_work"))
+    real_load = app_ui.load_mod
+    monkeypatch.setattr(app_ui, "load_mod", lambda n, f: fake_mod if n == "reup_pipeline" else real_load(n, f))
+
+    try:
+        r_force = client.post("/api/creator_reup/run_selected", json={"video_keys": [k1], "force_reprocess": True})
+        assert r_force.status_code == 200 and r_force.get_json()["ok"] is True
+        assert done_ev.wait(timeout=8)
+    finally:
+        if getattr(app_ui, "_creator_reup_executor", None) is not None:
+            app_ui._creator_reup_executor.shutdown(wait=True)
+            app_ui._creator_reup_executor = None
+
+    # After completion k1 is duplicate_processed again; POST /api/creator_reup/videos/reset_dedup resets back to new
+    r_rst = client.post("/api/creator_reup/videos/reset_dedup", json={"video_keys": [k1]}).get_json()
+    assert r_rst["ok"] is True and k1 in r_rst["reset_keys"]
+    assert r_rst["summary"]["new_count"] == 2 and r_rst["summary"]["processed_count"] == 0
+
+
+def test_dummy_cookie_detection_fast_fail_and_supabase_hydrate_protection(tmp_path, monkeypatch):
+    import reup_pipeline
+    from creator_reup import playwright_media_downloader as pmd
+
+    is_bad, msg = reup_pipeline.is_placeholder_cookie_pairs(
+        [("ttwid", "abc123"), ("sessionid", "xyz999"), ("odin_tt", "ok")],
+        platform="douyin",
+    )
+    assert is_bad is True and ("abc123" in msg or "ngắn" in msg)
+
+    is_ok, _ = reup_pipeline.is_placeholder_cookie_pairs(
+        [("ttwid", "1%7CrealLookingDouyinTokenValue1234567890"), ("sessionid", "real_session_token_987654")],
+        platform="douyin",
+    )
+    assert is_ok is False
+
+    cookie_main = tmp_path / "reup_cookies.txt"
+    monkeypatch.setattr(reup_pipeline, "REUP_MANUAL_COOKIES_PATH", str(cookie_main))
+    monkeypatch.setattr(reup_pipeline, "BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(reup_pipeline, "_allow_supabase_cookie_sync", lambda: False)
+    reup_pipeline.save_manual_cookies("ttwid=abc123; sessionid=xyz999; odin_tt=ok", target_url="https://www.douyin.com/", platform_source="douyin")
+
+    st = reup_pipeline.get_manual_cookies_status()
+    assert st["has_cookies"] is True
+    assert st["has_invalid_cookies"] is True
+    assert st["platforms"]["douyin"]["is_valid_auth"] is False
+
+    # download_douyin_with_playwright fast-fails WITHOUT calling playwright_factory when placeholder cookies detected
+    called_pw = []
+    import pytest
+    with pytest.raises(RuntimeError, match="Cookie Douyin không hợp lệ"):
+        pmd.download_douyin_with_playwright(
+            "https://www.douyin.com/video/7691517356645149049",
+            str(tmp_path / "dl"),
+            cookies_file=str(tmp_path / "reup_cookies_douyin.txt"),
+            playwright_factory=lambda: called_pw.append(True),
+        )
+    assert called_pw == []
+
+    # _hydrate_cookies_from_supabase refuses dummy Supabase rows on non-mock runtime
+    import supabase_store
+    dummy_netscape = "# Netscape HTTP Cookie File\n.douyin.com\tTRUE\t/\tTRUE\t1799168966\tttwid\tabc123\n"
+    monkeypatch.setattr(reup_pipeline, "_allow_supabase_cookie_sync", lambda: True)
+    monkeypatch.setattr(reup_pipeline, "_is_mock_supabase_in_test", lambda: False)
+    monkeypatch.setattr(supabase_store, "is_configured", lambda: True)
+    monkeypatch.setattr(supabase_store, "list_platform_cookies", lambda: [{"platform": "douyin", "netscape_text": dummy_netscape}])
+    hyd_dir = tmp_path / "hyd"
+    hyd_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(reup_pipeline, "REUP_MANUAL_COOKIES_PATH", str(hyd_dir / "reup_cookies.txt"))
+    assert reup_pipeline._hydrate_cookies_from_supabase() is False
+    assert not (hyd_dir / "reup_cookies_douyin.txt").exists()
+
+
+def test_autopub_proxy_runtime_override_precedence(monkeypatch):
+    import autopub_proxy
+
+    monkeypatch.setenv("AUTOPUB_API_URL", "https://old-env.example.com/api")
+    try:
+        autopub_proxy.set_runtime_api_base("https://appvideomine-production.up.railway.app")
+        assert autopub_proxy.autopub_api_base() == "https://appvideomine-production.up.railway.app/api"
+    finally:
+        autopub_proxy.set_runtime_api_base("")
+
