@@ -89,7 +89,7 @@
 
           // Create Post
           createForm: {
-            selectedPlatforms: ['FACEBOOK', 'YOUTUBE'],
+            selectedPlatforms: ['FACEBOOK', 'THREADS', 'TIKTOK', 'YOUTUBE'],
             selectedAccountIds: [],
             title: '',
             caption: '',
@@ -780,6 +780,42 @@
         }
       },
 
+      apAccountDisplayName(acc) {
+        if (!acc || typeof acc !== 'object') return '';
+        return String(acc.accountName || acc.displayName || acc.name || acc.username || acc.platformAccountId || acc.id || '').trim();
+      },
+
+      apFilteredAccountsByPlatform(filterVal = 'ALL') {
+        const list = this.autopub?.accounts || [];
+        const f = String(filterVal || 'ALL').trim().toUpperCase();
+        if (!f || f === 'ALL') return list;
+        return list.filter(a => String(a.platform || '').toUpperCase() === f);
+      },
+
+      apAccountCountByPlatform(plat = 'ALL') {
+        return this.apFilteredAccountsByPlatform(plat).length;
+      },
+
+      apToggleAllPlatforms() {
+        const allPlats = ['FACEBOOK', 'THREADS', 'TIKTOK', 'YOUTUBE'];
+        const cur = this.autopub.createForm.selectedPlatforms || [];
+        const hasAll = allPlats.every(p => cur.includes(p));
+        this.autopub.createForm.selectedPlatforms = hasAll ? [] : allPlats.slice();
+        const validIds = new Set(this.apAvailableTargetAccounts.map(a => a.id));
+        this.autopub.createForm.selectedAccountIds = this.autopub.createForm.selectedAccountIds.filter(id => validIds.has(id));
+        if (this.autopub.createForm.selectedPlatforms.length && !this.autopub.createForm.selectedPlatforms.includes(this.autopub.createForm.previewTab)) {
+          this.autopub.createForm.previewTab = this.autopub.createForm.selectedPlatforms[0];
+        }
+      },
+
+      apSelectAllAvailableAccounts() {
+        this.autopub.createForm.selectedAccountIds = this.apAvailableTargetAccounts.map(a => a.id);
+      },
+
+      apClearSelectedAccounts() {
+        this.autopub.createForm.selectedAccountIds = [];
+      },
+
       apTogglePlatform(plat) {
         const list = this.autopub.createForm.selectedPlatforms;
         const idx = list.indexOf(plat);
@@ -1146,13 +1182,23 @@
 
         cf.submitting = true;
         try {
+          const pickedIds = Array.isArray(cf.selectedAccountIds) ? cf.selectedAccountIds : [];
+          let targetPlatforms = (cf.selectedPlatforms || []).slice();
+          if (pickedIds.length) {
+            const matchedPlats = Array.from(new Set(
+              (this.autopub.accounts || [])
+                .filter(a => pickedIds.includes(a.id) && a.platform)
+                .map(a => String(a.platform).toUpperCase())
+            ));
+            if (matchedPlats.length) targetPlatforms = matchedPlats;
+          }
           const payload = {
             title: cf.title,
             caption: cf.caption,
             description: cf.syncDescriptionWithCaption ? cf.caption : cf.description,
             hashtags: cf.hashtags,
-            targetPlatforms: cf.selectedPlatforms,
-            targetAccountIds: (cf.selectedAccountIds || []).length ? cf.selectedAccountIds : undefined,
+            targetPlatforms,
+            targetAccountIds: pickedIds.length ? pickedIds : undefined,
             mediaIds: validMedia.map(m => m.id),
             scheduledAt: action === 'schedule' ? new Date(cf.scheduledAt).toISOString() : undefined,
             publishImmediately: action === 'publish'

@@ -1062,20 +1062,44 @@ HTML_TEMPLATE = """
                   <select v-model="selectedReupJob.profile_slug" @change="onReupJobProfileChanged()" class="glass-input rounded-lg px-2.5 py-1 text-xs font-semibold">
                     <option v-for="rp in (vaultProfiles.reup || [])" :key="'rjp-' + rp.slug" :value="rp.slug">👤 Profile: {{ rp.name }}</option>
                   </select>
+                  <span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 text-[11px] font-semibold">
+                    Đã chọn {{ (selectedReupJob.target_account_ids || []).length }} Page
+                  </span>
                 </div>
                 <div class="flex items-center gap-1.5">
                   <button type="button" @click="refreshAutopubAccountsForReup()" class="px-2.5 py-1 rounded-lg border border-slate-500/30 text-[11px] font-semibold cursor-pointer">🔄 Tải Page</button>
                   <button type="button" @click="openProfileModal('reup', apFindVaultProfile('reup', selectedReupJob.profile_slug || 'default'))" class="px-2.5 py-1 rounded-lg border border-slate-500/30 text-[11px] font-semibold cursor-pointer">⚙️ Sửa Page Profile</button>
                 </div>
               </div>
-              <div v-if="(autopub.accounts || []).length" class="flex flex-wrap items-center gap-1.5 pt-0.5">
-                <label v-for="acc in autopub.accounts" :key="'jacc-' + acc.id"
-                  :class="['inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] cursor-pointer transition font-semibold',
-                    (selectedReupJob.target_account_ids || []).includes(acc.id) ? 'datta-btn-teal border-transparent' : 'border-slate-500/30 opacity-80 hover:opacity-100']">
-                  <input type="checkbox" :checked="(selectedReupJob.target_account_ids || []).includes(acc.id)" @change="toggleReupJobTargetPage(acc.id)" class="hidden">
-                  <span>{{ apPlatformMeta(acc.platform).short }}: {{ acc.displayName || acc.username || acc.id }}</span>
-                </label>
-              </div>
+              <template v-if="(autopub.accounts || []).length">
+                <!-- Phân loại All + 4 nền tảng -->
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-500/20">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <button v-for="pf in [{id:'ALL',label:'🌐 Tất cả'},{id:'FACEBOOK',label:'FB Facebook'},{id:'THREADS',label:'@ Threads'},{id:'TIKTOK',label:'♪ TikTok'},{id:'YOUTUBE',label:'▶ YouTube'}]"
+                      :key="'rj-pf-' + pf.id" type="button" @click="reupTargetPlatformFilter = pf.id"
+                      :class="['px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition', (reupTargetPlatformFilter || 'ALL') === pf.id ? 'datta-btn-teal border-transparent' : 'border-slate-500/30 opacity-80 hover:opacity-100']">
+                      {{ pf.label }} ({{ apAccountCountByPlatform(pf.id) }})
+                    </button>
+                  </div>
+                  <div class="flex items-center gap-1.5 text-[11px]">
+                    <button type="button" @click="selectAllFilteredReupPages()" class="px-2 py-0.5 rounded border border-emerald-500/40 text-emerald-300 font-semibold cursor-pointer hover:bg-emerald-500/15">✓ Chọn hết mục lọc</button>
+                    <button type="button" @click="clearFilteredReupPages()" class="px-2 py-0.5 rounded border border-slate-500/30 opacity-80 cursor-pointer hover:opacity-100">✕ Bỏ chọn</button>
+                  </div>
+                </div>
+                <div v-if="apFilteredAccountsByPlatform(reupTargetPlatformFilter).length" class="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <label v-for="acc in apFilteredAccountsByPlatform(reupTargetPlatformFilter)" :key="'jacc-' + acc.id"
+                    :class="['inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] cursor-pointer transition font-semibold',
+                      (selectedReupJob.target_account_ids || []).includes(acc.id) ? 'datta-btn-teal border-transparent' : 'border-slate-500/30 opacity-80 hover:opacity-100']">
+                    <input type="checkbox" :checked="(selectedReupJob.target_account_ids || []).includes(acc.id)" @change="toggleReupJobTargetPage(acc.id)" class="hidden">
+                    <span class="opacity-85">{{ apPlatformMeta(acc.platform).short }}:</span>
+                    <span>{{ apAccountDisplayName(acc) }}</span>
+                    <span v-if="(selectedReupJob.target_account_ids || []).includes(acc.id)" class="text-[10px]">✓</span>
+                  </label>
+                </div>
+                <div v-else class="text-[11px] opacity-75 pt-0.5">
+                  Chưa có Page nào kết nối thuộc nền tảng {{ reupTargetPlatformFilter }}. Chọn <strong>🌐 Tất cả</strong> hoặc vào <strong>Account Pool</strong> để kết nối thêm.
+                </div>
+              </template>
               <div v-else class="text-[11px] opacity-75">
                 Chưa tải được danh sách Page (bấm <strong>🔄 Tải Page</strong> hoặc vào <strong>Account Pool</strong> nếu chưa đăng nhập). Khi đăng sẽ tự dùng Page mặc định của Profile.
               </div>
@@ -1874,7 +1898,20 @@ HTML_TEMPLATE = """
 
           <div>
             <label class="block font-bold mb-1.5">1. Nền tảng muốn đăng</label>
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              <button type="button" @click="apToggleAllPlatforms()"
+                :class="[
+                  'p-2.5 rounded-xl border flex items-center justify-between font-bold cursor-pointer transition',
+                  ['FACEBOOK', 'THREADS', 'TIKTOK', 'YOUTUBE'].every(p => (autopub.createForm.selectedPlatforms || []).includes(p))
+                    ? 'border-emerald-500 bg-emerald-500/15 text-emerald-400'
+                    : 'border-slate-500/25 opacity-75'
+                ]">
+                <span class="flex items-center gap-1.5">
+                  <span>🌐</span>
+                  <span>Tất cả</span>
+                </span>
+                <i v-if="['FACEBOOK', 'THREADS', 'TIKTOK', 'YOUTUBE'].every(p => (autopub.createForm.selectedPlatforms || []).includes(p))" class="fa-solid fa-check text-emerald-400"></i>
+              </button>
               <button v-for="plat in ['FACEBOOK', 'THREADS', 'TIKTOK', 'YOUTUBE']" :key="'cp-plat-' + plat"
                 type="button" @click="apTogglePlatform(plat)"
                 :class="[
@@ -1891,9 +1928,13 @@ HTML_TEMPLATE = """
           </div>
 
           <div v-if="apAvailableTargetAccounts.length">
-            <div class="flex items-center justify-between mb-1.5">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
               <label class="font-bold">Tài khoản nhận bài ({{ apAvailableTargetAccounts.length }} khả dụng)</label>
-              <span class="text-[11px] opacity-70">{{ autopub.createForm.selectedAccountIds.length ? ('Đã chọn ' + autopub.createForm.selectedAccountIds.length) : 'Để trống = Đăng tất cả tài khoản thuộc nền tảng đã chọn' }}</span>
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" @click="apSelectAllAvailableAccounts()" class="px-2 py-0.5 rounded border border-emerald-500/40 text-emerald-400 text-[11px] font-semibold cursor-pointer">✓ Chọn hết</button>
+                <button type="button" @click="apClearSelectedAccounts()" class="px-2 py-0.5 rounded border border-slate-500/30 text-[11px] opacity-80 cursor-pointer">✕ Bỏ chọn</button>
+                <span class="text-[11px] opacity-70">{{ autopub.createForm.selectedAccountIds.length ? ('Đã chọn ' + autopub.createForm.selectedAccountIds.length) : 'Để trống = Đăng tất cả tài khoản thuộc nền tảng đã chọn' }}</span>
+              </div>
             </div>
             <div class="flex flex-wrap gap-2">
               <button v-for="acc in apAvailableTargetAccounts" :key="'cp-acc-' + acc.id"
@@ -1905,7 +1946,7 @@ HTML_TEMPLATE = """
                     : 'border-slate-500/25 opacity-55'
                 ]">
                 <span :class="['w-5 h-5 rounded flex items-center justify-center text-[10px] font-bold', apPlatformMeta(acc.platform).bg]">{{ apPlatformMeta(acc.platform).icon }}</span>
-                <span class="font-semibold">{{ acc.accountName }}</span>
+                <span class="font-semibold">{{ apAccountDisplayName(acc) }}</span>
               </button>
             </div>
           </div>
@@ -7817,18 +7858,33 @@ HTML_TEMPLATE = """
             </div>
           </div>
           <div>
-            <label class="font-semibold block mb-1.5">Tài khoản AutoPub liên kết tự động ({{ (autopub.accounts || []).length }} kênh):</label>
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <label class="font-semibold">Tài khoản AutoPub liên kết tự động ({{ (autopub.accounts || []).length }} kênh):</label>
+              <div v-if="(autopub.accounts || []).length" class="flex items-center gap-1.5 text-[11px]">
+                <button type="button" @click="selectAllFilteredProfileModalPages()" class="px-2 py-0.5 rounded border border-emerald-500/40 text-emerald-400 font-semibold cursor-pointer">✓ Chọn hết</button>
+                <button type="button" @click="clearFilteredProfileModalPages()" class="px-2 py-0.5 rounded border border-slate-500/30 opacity-80 cursor-pointer">✕ Bỏ chọn</button>
+              </div>
+            </div>
             <div v-if="!(autopub.accounts || []).length" class="p-2.5 rounded-lg border border-slate-500/30 opacity-75">
               Chưa tải danh sách tài khoản AutoPub (vào tab Account Pool để kết nối kênh nếu cần).
             </div>
-            <div v-else class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto pr-1">
-              <label v-for="acc in autopub.accounts" :key="'pma-' + acc.id"
-                class="flex items-center gap-2 p-2 rounded-lg border border-slate-500/25 cursor-pointer hover:bg-slate-500/10">
-                <input type="checkbox" :value="acc.id" v-model="profileModal.account_ids" class="accent-[#789575]">
-                <span class="font-bold uppercase text-[10px]">{{ acc.platform }}</span>
-                <span class="truncate">{{ acc.displayName || acc.username || acc.id }}</span>
-              </label>
-            </div>
+            <template v-else>
+              <div class="flex flex-wrap items-center gap-1 mb-2">
+                <button v-for="pf in [{id:'ALL',label:'Tất cả'},{id:'FACEBOOK',label:'Facebook'},{id:'THREADS',label:'Threads'},{id:'TIKTOK',label:'TikTok'},{id:'YOUTUBE',label:'YouTube'}]"
+                  :key="'pm-pf-' + pf.id" type="button" @click="profileModal.platformFilter = pf.id"
+                  :class="['px-2 py-0.5 rounded border text-[10px] font-semibold cursor-pointer', (profileModal.platformFilter || 'ALL') === pf.id ? 'datta-btn-teal border-transparent' : 'border-slate-500/30 opacity-80']">
+                  {{ pf.label }} ({{ apAccountCountByPlatform(pf.id) }})
+                </button>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto pr-1">
+                <label v-for="acc in apFilteredAccountsByPlatform(profileModal.platformFilter || 'ALL')" :key="'pma-' + acc.id"
+                  class="flex items-center gap-2 p-2 rounded-lg border border-slate-500/25 cursor-pointer hover:bg-slate-500/10">
+                  <input type="checkbox" :value="acc.id" v-model="profileModal.account_ids" class="accent-[#789575]">
+                  <span class="font-bold uppercase text-[10px] text-[#789575]">{{ apPlatformMeta(acc.platform).short }}</span>
+                  <span class="truncate font-medium">{{ apAccountDisplayName(acc) }}</span>
+                </label>
+              </div>
+            </template>
           </div>
         </div>
         <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-500/20">
@@ -7938,6 +7994,7 @@ HTML_TEMPLATE = """
           vaultRunway: [],
           selectedThreadsProfileSlug: 'default',
           selectedReupProfileSlug: 'auto',
+          reupTargetPlatformFilter: 'ALL',
           threadsVaultSelectedProfile: 'all',
           reupVaultSelectedProfile: 'all',
           reupDripSelectedFiles: [],
@@ -7950,6 +8007,7 @@ HTML_TEMPLATE = """
             name: '',
             description: '',
             account_ids: [],
+            platformFilter: 'ALL',
             default_hashtags: '#video #shorts',
             posts_per_day: 2,
             post_times_text: '09:00, 18:00'
@@ -12276,6 +12334,7 @@ HTML_TEMPLATE = """
               name: prof.name || prof.slug || '',
               description: prof.description || '',
               account_ids: Array.isArray(prof.account_ids) ? prof.account_ids.slice() : [],
+              platformFilter: 'ALL',
               default_hashtags: prof.default_hashtags || '',
               posts_per_day: Number(prof.posts_per_day || 2),
               post_times_text: Array.isArray(prof.post_times) ? prof.post_times.join(', ') : '09:00, 18:00'
@@ -12289,6 +12348,7 @@ HTML_TEMPLATE = """
               name: '',
               description: '',
               account_ids: [],
+              platformFilter: 'ALL',
               default_hashtags: vault === 'reup' ? '#reviewphim #shorts' : '#threads #drama #shorts',
               posts_per_day: 2,
               post_times_text: '09:00, 18:00'
@@ -12332,8 +12392,9 @@ HTML_TEMPLATE = """
         apGetAccountLabel(accId) {
           const acc = (this.autopub?.accounts || []).find(a => String(a.id) === String(accId));
           if (!acc) return String(accId || '');
-          const shortP = acc.platform ? String(acc.platform).slice(0, 2).toUpperCase() + ': ' : '';
-          return shortP + (acc.displayName || acc.username || acc.id);
+          const meta = typeof this.apPlatformMeta === 'function' ? this.apPlatformMeta(acc.platform) : null;
+          const shortP = (meta && meta.short) ? (meta.short + ': ') : (acc.platform ? String(acc.platform).slice(0, 2).toUpperCase() + ': ' : '');
+          return shortP + (this.apAccountDisplayName(acc) || String(accId || ''));
         },
         async refreshAutopubAccountsForReup() {
           try {
@@ -12362,6 +12423,37 @@ HTML_TEMPLATE = """
               this.notify('🗑️ Đã gỡ Page khỏi Profile.', 'info');
             }
           } catch (e) {}
+        },
+        async selectAllFilteredReupPages() {
+          if (!this.selectedReupJob) return;
+          const addIds = this.apFilteredAccountsByPlatform(this.reupTargetPlatformFilter || 'ALL').map(a => a.id);
+          const merged = Array.from(new Set([...(this.selectedReupJob.target_account_ids || []), ...addIds]));
+          this.selectedReupJob.target_account_ids = merged;
+          await this.saveReupJobTargetPages();
+        },
+        async clearFilteredReupPages() {
+          if (!this.selectedReupJob) return;
+          const f = String(this.reupTargetPlatformFilter || 'ALL').toUpperCase();
+          if (f === 'ALL') {
+            this.selectedReupJob.target_account_ids = [];
+          } else {
+            const removeSet = new Set(this.apFilteredAccountsByPlatform(f).map(a => String(a.id)));
+            this.selectedReupJob.target_account_ids = (this.selectedReupJob.target_account_ids || []).filter(id => !removeSet.has(String(id)));
+          }
+          await this.saveReupJobTargetPages();
+        },
+        selectAllFilteredProfileModalPages() {
+          const addIds = this.apFilteredAccountsByPlatform(this.profileModal.platformFilter || 'ALL').map(a => a.id);
+          this.profileModal.account_ids = Array.from(new Set([...(this.profileModal.account_ids || []), ...addIds]));
+        },
+        clearFilteredProfileModalPages() {
+          const f = String(this.profileModal.platformFilter || 'ALL').toUpperCase();
+          if (f === 'ALL') {
+            this.profileModal.account_ids = [];
+          } else {
+            const removeSet = new Set(this.apFilteredAccountsByPlatform(f).map(a => String(a.id)));
+            this.profileModal.account_ids = (this.profileModal.account_ids || []).filter(id => !removeSet.has(String(id)));
+          }
         },
         async toggleReupJobTargetPage(accId) {
           if (!this.selectedReupJob) return;

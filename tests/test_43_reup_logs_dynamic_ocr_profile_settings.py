@@ -671,3 +671,72 @@ def test_autopub_proxy_runtime_override_precedence(monkeypatch):
     finally:
         autopub_proxy.set_runtime_api_base("")
 
+
+def test_page_display_name_and_all_plus_four_platform_filters():
+    import subprocess
+    from pathlib import Path
+    import app_ui
+
+    root_dir = Path(__file__).resolve().parents[1]
+    html = app_ui.app.test_client().get("/").get_data(as_text=True)
+    web_html = (root_dir / "web" / "index.html").read_text(encoding="utf-8")
+    mixin_js = (root_dir / "web" / "autopub_mixin.js").read_text(encoding="utf-8")
+
+    # Never fall back to raw UUID (`acc.displayName || acc.username || acc.id`) ignoring `acc.accountName`
+    assert "acc.displayName || acc.username || acc.id" not in html
+    assert "acc.displayName || acc.username || acc.id" not in web_html
+
+    for marker in (
+        "apAccountDisplayName",
+        "reupTargetPlatformFilter",
+        "apFilteredAccountsByPlatform",
+        "apAccountCountByPlatform",
+        "apToggleAllPlatforms",
+        "selectAllFilteredReupPages",
+        "clearFilteredReupPages",
+        "Tất cả",
+        "FACEBOOK",
+        "THREADS",
+        "TIKTOK",
+        "YOUTUBE",
+    ):
+        assert marker in html, f"Missing UI marker in Flask HTML: {marker}"
+        assert marker in web_html, f"Missing UI marker in web/index.html: {marker}"
+
+    for js_marker in ("apAccountDisplayName", "apFilteredAccountsByPlatform", "apAccountCountByPlatform", "apToggleAllPlatforms"):
+        assert js_marker in mixin_js, f"Missing helper in web/autopub_mixin.js: {js_marker}"
+
+    # Verify JS runtime behavior via Node.js
+    node_script = r"""
+global.window = global;
+global.localStorage = { getItem: () => '', setItem: () => {} };
+require('./web/autopub_mixin.js');
+const m = window.AutopubMixin.methods;
+const ctx = {
+  autopub: {
+    accounts: [
+      { id: 'd24d2c1d-6cdd-49a1-896e-5be424869cc9', platform: 'FACEBOOK', accountName: 'Page Động Vật Việt' },
+      { id: '8cabb3c0-8a7e-4841-adcf-0e44b156f26e', platform: 'THREADS', accountName: '@dongvat_threads' },
+      { id: '99999999-1111-2222-3333-444444444444', platform: 'TIKTOK', accountName: '@dongvat_tiktok' },
+      { id: 'a37159e0-7bd4-46ba-9807-c74f69ab027c', platform: 'YOUTUBE', accountName: 'Kênh Khám Phá YT' }
+    ]
+  },
+  apAccountDisplayName: m.apAccountDisplayName,
+  apFilteredAccountsByPlatform: m.apFilteredAccountsByPlatform,
+  apAccountCountByPlatform: m.apAccountCountByPlatform,
+  apPlatformMeta: (p) => ({ FACEBOOK: { short: 'FB' }, THREADS: { short: 'TH' }, TIKTOK: { short: 'TT' }, YOUTUBE: { short: 'YT' } }[p] || { short: p })
+};
+if (m.apAccountDisplayName({ id: 'uuid-1', accountName: 'Trang Review Phim', platform: 'FACEBOOK' }) !== 'Trang Review Phim') {
+  throw new Error('Display name mismatch');
+}
+if (m.apFilteredAccountsByPlatform.call(ctx, 'ALL').length !== 4) throw new Error('ALL count mismatch');
+if (m.apFilteredAccountsByPlatform.call(ctx, 'FACEBOOK').length !== 1) throw new Error('FB count mismatch');
+if (m.apFilteredAccountsByPlatform.call(ctx, 'THREADS').length !== 1) throw new Error('TH count mismatch');
+if (m.apFilteredAccountsByPlatform.call(ctx, 'TIKTOK').length !== 1) throw new Error('TT count mismatch');
+if (m.apFilteredAccountsByPlatform.call(ctx, 'YOUTUBE').length !== 1) throw new Error('YT count mismatch');
+console.log('NODE_AUTOPUB_FILTER_OK');
+"""
+    proc = subprocess.run(["node", "-e", node_script], cwd=str(root_dir), capture_output=True, text=True, check=True)
+    assert "NODE_AUTOPUB_FILTER_OK" in proc.stdout
+
+
