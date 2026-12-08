@@ -62,6 +62,7 @@ export class ThreadsAdapter implements SocialPlatformAdapter {
     }
 
     const firstMedia = media && media.length > 0 ? media[0] : null;
+    let mediaPublicUrl = '';
 
     try {
       // Step 1: Create Media Container on Threads
@@ -74,19 +75,26 @@ export class ThreadsAdapter implements SocialPlatformAdapter {
       }
 
       if (firstMedia) {
-        const publicUrl = this.storageService.getPublicUrl(firstMedia.storageKey);
+        mediaPublicUrl = this.storageService.getPublicUrl(firstMedia.storageKey);
+        if (!/^https:\/\//i.test(mediaPublicUrl)) {
+          throw new BadRequestException(
+            `Threads yêu cầu URL media dạng HTTPS công khai (hiện tại: ${mediaPublicUrl || 'rỗng'}). Hãy kiểm tra cấu hình PUBLIC_API_URL / RAILWAY_PUBLIC_DOMAIN hoặc kết nối Google Drive.`,
+          );
+        }
         if (firstMedia.mimeType.startsWith('video/')) {
           containerParams.media_type = 'VIDEO';
-          containerParams.video_url = publicUrl;
+          containerParams.video_url = mediaPublicUrl;
         } else {
           containerParams.media_type = 'IMAGE';
-          containerParams.image_url = publicUrl;
+          containerParams.image_url = mediaPublicUrl;
         }
       } else {
         containerParams.media_type = 'TEXT';
       }
 
-      this.logger.log(`Creating Threads container for user ${threadsUserId} (Type: ${containerParams.media_type})...`);
+      this.logger.log(
+        `Creating Threads container for user ${threadsUserId} (Type: ${containerParams.media_type}, MediaURL: ${mediaPublicUrl || 'none'})...`,
+      );
 
       const containerRes = await axios.post(
         `https://graph.threads.net/v1.0/${threadsUserId}/threads`,
@@ -101,14 +109,16 @@ export class ThreadsAdapter implements SocialPlatformAdapter {
 
       this.logger.log(`Threads container created: ${containerId}. Checking readiness...`);
 
-      // Step 2: If media (video), wait until status is FINISHED
+      // Step 2: If media (image/video), wait until status is FINISHED / PUBLISHED
+      let alreadyPublishedFromPoll = false;
       if (firstMedia) {
         let isReady = false;
         let attempts = 0;
         const maxAttempts = 20;
+        const pollDelayMs = firstMedia.mimeType.startsWith('video/') ? 3000 : 2000;
 
         while (!isReady && attempts < maxAttempts) {
-          await new Promise((r) => setTimeout(r, 3000));
+          await new Promise((r) => setTimeout(r, pollDelayMs));
           attempts++;
 
           try {
@@ -122,13 +132,18 @@ export class ThreadsAdapter implements SocialPlatformAdapter {
             const status = statusRes.data?.status;
             this.logger.log(`Threads container ${containerId} status: ${status} (attempt ${attempts}/${maxAttempts})`);
 
-            if (status === 'FINISHED') {
+            if (status === 'FINISHED' || status === 'PUBLISHED') {
               isReady = true;
-            } else if (status === 'ERROR') {
-              throw new Error(`Threads media processing error: ${statusRes.data?.error_message || 'Unknown processing error'}`);
+              if (status === 'PUBLISHED') {
+                alreadyPublishedFromPoll = true;
+              }
+            } else if (status === 'ERROR' || status === 'EXPIRED') {
+              throw new Error(
+                `Threads media processing error (${status}): ${statusRes.data?.error_message || 'Unknown processing error'}`,
+              );
             }
           } catch (pollErr) {
-            if (pollErr?.message?.startsWith('Threads media processing error:')) {
+            if (pollErr?.message?.startsWith('Threads media processing error')) {
               throw pollErr;
             }
             this.logger.warn(`Polling container status warning: ${pollErr.message}`);
@@ -136,20 +151,62 @@ export class ThreadsAdapter implements SocialPlatformAdapter {
         }
       }
 
-      // Step 3: Publish the Container
-      this.logger.log(`Publishing Threads container ${containerId}...`);
-      const publishRes = await axios.post(
-        `https://graph.threads.net/v1.0/${threadsUserId}/threads_publish`,
-        null,
-        {
-          params: {
-            creation_id: containerId,
-            access_token: userAccessToken,
-          },
-        },
-      );
+      // Step 3: Publish the Container (with 1-shot retry for Meta propagation race)
+      let postId = containerId;
+      if (!alreadyPublishedFromPoll) {
+        this.logger.log(`Publishing Threads container ${containerId}...`);
+        let publishRes: any;
+        try {
+          publishRes = await axios.post(
+            `https://graph.threads.net/v1.0/${threadsUserId}/threads_publish`,
+            null,
+            {
+              params: {
+                creation_id: containerId,
+                access_token: userAccessToken,
+              },
+            },
+          );
+        } catch (pubErr: any) {
+          const errObj = pubErr?.response?.data?.error;
+          const httpStatus = pubErr?.response?.status;
+          const isTransient = Boolean(
+            errObj?.is_transient ||
+              (httpStatus && httpStatus >= 500) ||
+              errObj?.code === 1 ||
+              errObj?.code === 2,
+          );
+          if (!isTransient) {
+            throw pubErr;
+          }
+          this.logger.warn(
+            `Transient threads_publish error (${errObj?.code || httpStatus}), waiting 3000ms before checking/retrying...`,
+          );
+          await new Promise((r) => setTimeout(r, 3000));
+          const recheck = await axios
+            .get(`https://graph.threads.net/v1.0/${containerId}`, {
+              params: { fields: 'status,error_message', access_token: userAccessToken },
+            })
+            .catch(() => null);
+          const recheckStatus = recheck?.data?.status;
+          if (recheckStatus === 'PUBLISHED') {
+            publishRes = { data: { id: containerId } };
+          } else {
+            publishRes = await axios.post(
+              `https://graph.threads.net/v1.0/${threadsUserId}/threads_publish`,
+              null,
+              {
+                params: {
+                  creation_id: containerId,
+                  access_token: userAccessToken,
+                },
+              },
+            );
+          }
+        }
+        postId = publishRes.data?.id || containerId;
+      }
 
-      const postId = publishRes.data?.id;
       const cleanUsername = (account.accountName || '').replace(/^@/, '');
       const externalPostUrl = `https://www.threads.net/@${cleanUsername}/post/${postId}`;
 
@@ -162,21 +219,29 @@ export class ThreadsAdapter implements SocialPlatformAdapter {
         metadata: {
           containerId,
           postId,
+          mediaPublicUrl: mediaPublicUrl || undefined,
           publishedAt: new Date().toISOString(),
         },
       };
     } catch (err) {
+      if (err instanceof BadRequestException || err instanceof UnauthorizedException) {
+        throw err;
+      }
       const errResponse = err.response?.data;
-      const msg = errResponse?.error?.message || errResponse?.error_message || err.message;
-      const code = errResponse?.error?.code;
+      const errObj = errResponse?.error;
+      const baseMsg = errObj?.message || errResponse?.error_message || err.message;
+      const userMsg = errObj?.error_user_msg ? ` — ${errObj.error_user_msg}` : '';
+      const code = errObj?.code;
+      const subcode = errObj?.error_subcode ? ` (subcode ${errObj.error_subcode})` : '';
+      const fullMsg = `${baseMsg}${userMsg}${subcode}`;
 
-      this.logger.error(`Threads Publish Error (Code: ${code}): ${msg}`);
+      this.logger.error(`Threads Publish Error (Code: ${code}${subcode}): ${fullMsg}`);
 
       if (code === 190) {
         throw new UnauthorizedException(`Threads access token expired or revoked. Re-authentication required.`);
       }
 
-      throw new BadRequestException(`Threads API publishing error: ${msg}`);
+      throw new BadRequestException(`Threads API publishing error: ${fullMsg}`);
     }
   }
 }

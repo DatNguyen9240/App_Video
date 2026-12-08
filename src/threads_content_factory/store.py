@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Set
 ROOT_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_DB_PATH = ROOT_DIR / "data" / "threads_content_factory.db"
 
-VALID_DRAFT_STATUSES = ("draft", "approved", "rejected", "scheduled", "published", "failed")
+VALID_DRAFT_STATUSES = ("draft", "approved", "rejected", "publishing", "scheduled", "published", "failed")
 VALID_FORMATS = ("confession", "hot_take", "tip_list", "story", "question", "observation")
 
 DEFAULT_PERSONAS: List[Dict[str, Any]] = [
@@ -560,7 +560,7 @@ class ThreadsContentStore:
                     """
                     SELECT * FROM threads_drafts
                     WHERE use_as_style_example = 1
-                      AND status IN ('approved', 'scheduled', 'published')
+                      AND status IN ('approved', 'publishing', 'scheduled', 'published')
                       AND persona_id = ?
                       AND LENGTH(TRIM(content)) > 0
                     ORDER BY updated_at DESC
@@ -574,7 +574,7 @@ class ThreadsContentStore:
                         """
                         SELECT * FROM threads_drafts
                         WHERE use_as_style_example = 1
-                          AND status IN ('approved', 'scheduled', 'published')
+                          AND status IN ('approved', 'publishing', 'scheduled', 'published')
                           AND LENGTH(TRIM(content)) > 0
                         ORDER BY updated_at DESC
                         LIMIT ?
@@ -588,7 +588,7 @@ class ThreadsContentStore:
                     """
                     SELECT * FROM threads_drafts
                     WHERE use_as_style_example = 1
-                      AND status IN ('approved', 'scheduled', 'published')
+                      AND status IN ('approved', 'publishing', 'scheduled', 'published')
                       AND LENGTH(TRIM(content)) > 0
                     ORDER BY updated_at DESC
                     LIMIT ?
@@ -620,7 +620,7 @@ class ThreadsContentStore:
                 counts[st] = int(row["cnt"] or 0)
             style_examples = int(
                 self._conn.execute(
-                    "SELECT COUNT(*) FROM threads_drafts WHERE use_as_style_example = 1 AND status IN ('approved', 'scheduled', 'published')"
+                    "SELECT COUNT(*) FROM threads_drafts WHERE use_as_style_example = 1 AND status IN ('approved', 'publishing', 'scheduled', 'published')"
                 ).fetchone()[0]
                 or 0
             )

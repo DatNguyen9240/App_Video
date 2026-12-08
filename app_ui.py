@@ -3171,7 +3171,7 @@ HTML_TEMPLATE = """
             ⭐ Đã duyệt / Học giọng AI: <strong>{{ threadsWriter.summary?.style_examples_count || 0 }}</strong> mẫu
           </div>
           <div class="px-3 py-1.5 rounded-xl bg-slate-900 border border-sky-500/35 text-sky-200">
-            📅 Lịch / Đã đăng: <strong>{{ (threadsWriter.summary?.drafts_by_status?.scheduled || 0) + (threadsWriter.summary?.drafts_by_status?.published || 0) }}</strong>
+            ⏳ Đang đăng / Lịch / Đã đăng: <strong>{{ (threadsWriter.summary?.drafts_by_status?.publishing || 0) + (threadsWriter.summary?.drafts_by_status?.scheduled || 0) + (threadsWriter.summary?.drafts_by_status?.published || 0) }}</strong>
           </div>
           <button type="button" @click="loadThreadsContentWorkspace()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold cursor-pointer">
             <i class="fa-solid fa-rotate mr-1"></i> Làm mới
@@ -3425,15 +3425,22 @@ HTML_TEMPLATE = """
             <h3 class="text-xs font-bold uppercase tracking-wider text-violet-300 flex items-center gap-1.5">
               <i class="fa-solid fa-paper-plane"></i> 3. Kho Duyệt &amp; Đăng Threads
             </h3>
-            <span class="text-[11px] text-slate-400 font-mono">{{ threadsWriter.drafts.length }} bài</span>
+            <div class="flex items-center gap-2">
+              <button type="button" @click="syncThreadsDraftStatuses(true)" :disabled="threadsWriter.syncingStatus"
+                class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-sky-300 border border-slate-700 text-[10px] font-semibold cursor-pointer">
+                <i :class="['fa-solid mr-1', threadsWriter.syncingStatus ? 'fa-spinner fa-spin' : 'fa-arrows-rotate']"></i>
+                Đồng bộ trạng thái
+              </button>
+              <span class="text-[11px] text-slate-400 font-mono">{{ threadsWriter.drafts.length }} bài</span>
+            </div>
           </div>
 
           <!-- Draft Filter Tabs -->
           <div class="flex flex-wrap gap-1.5 text-[11px]">
-            <button v-for="st in ['all', 'draft', 'approved', 'scheduled', 'published', 'rejected']" :key="st"
+            <button v-for="st in ['all', 'draft', 'approved', 'publishing', 'scheduled', 'published', 'rejected', 'failed']" :key="st"
               type="button" @click="threadsWriter.draftFilter = st; loadThreadsWriterDrafts();"
               :class="['px-2.5 py-1 rounded-lg border font-semibold cursor-pointer', threadsWriter.draftFilter === st ? 'bg-indigo-600 text-white border-indigo-500' : 'bg-slate-900 text-slate-300 border-slate-700']">
-              {{ ({all:'Tất cả', draft:'Chờ duyệt', approved:'Đã duyệt', scheduled:'Đã lịch', published:'Đã đăng', rejected:'Đã loại'})[st] }}
+              {{ ({all:'Tất cả', draft:'Chờ duyệt', approved:'Đã duyệt', publishing:'⏳ Đang đăng', scheduled:'Đã lịch', published:'Đã đăng', rejected:'Đã loại', failed:'Lỗi'})[st] }}
             </button>
           </div>
 
@@ -3452,6 +3459,7 @@ HTML_TEMPLATE = """
                   <span v-if="dr.use_as_style_example" class="text-[10px] text-amber-300" title="Đã dùng làm mẫu học giọng cho AI">⭐ Học giọng</span>
                 </label>
                 <div class="flex items-center gap-2 shrink-0">
+                  <span v-if="dr.media_url" class="text-[10px] text-emerald-300" title="Có ảnh đính kèm">🖼️</span>
                   <span class="text-[10px] font-mono text-slate-400">{{ dr.char_count || (dr.content || '').length }}/500</span>
                   <button type="button" @click.stop="deleteThreadsDraft(dr.id)" class="text-slate-500 hover:text-rose-400 cursor-pointer" title="Xóa bài">
                     <i class="fa-solid fa-trash text-[11px]"></i>
@@ -3459,8 +3467,9 @@ HTML_TEMPLATE = """
                 </div>
               </div>
               <p class="text-[12px] text-slate-100 line-clamp-3 whitespace-pre-line">{{ dr.content }}</p>
-              <div v-if="dr.scheduled_at || dr.error_message" class="text-[10px]">
-                <span v-if="dr.scheduled_at" class="text-sky-300">🕒 Lịch: {{ formatIsoTime(dr.scheduled_at) }}</span>
+              <div v-if="dr.published_url || dr.scheduled_at || dr.error_message" class="text-[10px] space-y-0.5">
+                <a v-if="dr.published_url" :href="dr.published_url" target="_blank" rel="noreferrer" @click.stop class="text-emerald-300 hover:underline block truncate">🔗 Xem bài trên Threads: {{ dr.published_url }}</a>
+                <span v-if="dr.scheduled_at" class="text-sky-300 block">🕒 Lịch: {{ formatIsoTime(dr.scheduled_at) }}</span>
                 <span v-if="dr.error_message" class="text-rose-300 block">❌ {{ dr.error_message }}</span>
               </div>
             </div>
@@ -8462,6 +8471,9 @@ HTML_TEMPLATE = """
             rewriting: false,
             imageBusy: false,
             publishing: false,
+            syncingStatus: false,
+            _syncTimer: null,
+            _syncTicks: 0,
             sources: [],
             sourceFilter: { search: '', tier: 'all', sort_by: 'engagement' },
             selectedSourceIds: [],
@@ -9281,6 +9293,7 @@ HTML_TEMPLATE = """
         this.stopCrawlCenterPolling();
         this.stopCreatorSyncPolling();
         this.stopReupPolling();
+        this.stopThreadsPublishPolling();
         if (window.StudioMotion) window.StudioMotion.cleanup();
       },
       methods: {
@@ -13443,10 +13456,65 @@ HTML_TEMPLATE = """
         threadsDraftStatusBadgeClass(status) {
           const st = String(status || 'draft').toLowerCase();
           if (st === 'approved') return 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40';
+          if (st === 'publishing') return 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40';
           if (st === 'published') return 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40';
           if (st === 'scheduled') return 'bg-sky-500/20 text-sky-300 border border-sky-500/40';
           if (st === 'rejected' || st === 'failed') return 'bg-rose-500/20 text-rose-300 border border-rose-500/40';
           return 'bg-amber-500/20 text-amber-300 border border-amber-500/40';
+        },
+        stopThreadsPublishPolling() {
+          if (this.threadsWriter?._syncTimer) {
+            clearTimeout(this.threadsWriter._syncTimer);
+            this.threadsWriter._syncTimer = null;
+          }
+          if (this.threadsWriter) this.threadsWriter._syncTicks = 0;
+        },
+        async syncThreadsDraftStatuses(notifyOnDone = false) {
+          if (this.threadsWriter.syncingStatus) return null;
+          this.threadsWriter.syncingStatus = true;
+          try {
+            const headers = {
+              'Content-Type': 'application/json',
+              'x-user-id': (this.autopub?.user?.id || 'demo-user-id-00000000-0000-0000')
+            };
+            if (this.autopub?.token) {
+              headers['Authorization'] = 'Bearer ' + this.autopub.token;
+            }
+            const r = await fetch('/api/threads_content/drafts/sync_status', {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({})
+            });
+            const d = await r.json();
+            if (d && d.ok) {
+              await this.loadThreadsWriterDrafts();
+              if (notifyOnDone) {
+                this.notify(`🔄 Đã đồng bộ trạng thái ${d.synced_count || 0} bài từ Threads AutoPub.`, 'success');
+              }
+              return d;
+            }
+            if (notifyOnDone) {
+              this.notify((d && d.error) || 'Không đồng bộ được trạng thái Threads.', 'error');
+            }
+          } catch (e) {
+            if (notifyOnDone) this.notify('Lỗi đồng bộ trạng thái: ' + e.message, 'error');
+          } finally {
+            this.threadsWriter.syncingStatus = false;
+          }
+          return null;
+        },
+        startThreadsPublishPolling() {
+          this.stopThreadsPublishPolling();
+          const tick = async () => {
+            this.threadsWriter._syncTicks = (this.threadsWriter._syncTicks || 0) + 1;
+            const res = await this.syncThreadsDraftStatuses(false);
+            if (res && res.has_pending && this.threadsWriter._syncTicks < 15) {
+              this.threadsWriter._syncTimer = setTimeout(tick, 4000);
+            } else {
+              this.threadsWriter._syncTimer = null;
+            }
+          };
+          this.threadsWriter._syncTimer = setTimeout(tick, 2500);
         },
         async loadThreadsContentWorkspace() {
           this.threadsWriter.loading = true;
@@ -13467,6 +13535,7 @@ HTML_TEMPLATE = """
             if (thPool.length && !(this.threadsWriter.publishForm.account_ids || []).length) {
               this.threadsWriter.publishForm.account_ids = thPool.map(a => a.id);
             }
+            await this.syncThreadsDraftStatuses(false);
           } catch (e) {
             this.notify('Lỗi tải workspace Viết Bài Threads: ' + e.message, 'error');
           } finally {
@@ -13794,8 +13863,13 @@ HTML_TEMPLATE = """
             if (!r.ok || !d.ok) throw new Error(d.error || 'Đăng bài Threads thất bại');
             this.threadsWriter.selectedDraftIds = [];
             await this.loadThreadsWriterDrafts();
+            if (d.published_count > 0) {
+              this.startThreadsPublishPolling();
+            }
             this.notify(
-              `🚀 Thành công ${d.published_count || 0} bài${d.failed_count ? ` (${d.failed_count} lỗi)` : ''}!`,
+              (pf.mode || 'now') === 'now'
+                ? `🚀 Đã gửi ${d.published_count || 0} bài sang Threads (đang xử lý & tự đồng bộ trạng thái)${d.failed_count ? ` (${d.failed_count} lỗi)` : ''}`
+                : `📅 Đã lên lịch ${d.published_count || 0} bài Threads${d.failed_count ? ` (${d.failed_count} lỗi)` : ''}!`,
               d.failed_count && !d.published_count ? 'error' : 'success'
             );
           } catch (e) {
@@ -13806,6 +13880,7 @@ HTML_TEMPLATE = """
         },
         startReupPolling() {
           this.stopReupPolling();
+        this.stopThreadsPublishPolling();
           const tick = async () => {
             await this.loadReupJobs();
             const hasActive = (this.reupJobs || []).some(j => ['queued', 'preparing', 'rendering'].includes(String(j.status || '').toLowerCase()));
@@ -18354,12 +18429,18 @@ def _upload_threads_draft_image_to_autopub(dr, api_base: str, fwd_headers: dict,
         up_json = up_resp.json() if (up_ct.startswith("application/json") or hasattr(up_resp, "json")) else {}
         if up_resp.status_code < 400 and isinstance(up_json, dict):
             mid = up_json.get("id") or (up_json.get("data") or {}).get("id")
+            up_url = str(up_json.get("url") or "").strip()
+            print(f"[ThreadsPublish] /media/upload status={up_resp.status_code} id={mid} url={up_url}")
             if mid:
-                up_url = str(up_json.get("url") or "").strip()
                 if not up_url.startswith("https://"):
                     gdrive_mid = _try_upload_via_gdrive()
                     if gdrive_mid:
                         return gdrive_mid, None
+                    if api_base.startswith("https://"):
+                        return None, (
+                            f"AutoPub server trả URL ảnh chưa phải HTTPS công khai ({up_url or 'trống'}), "
+                            "Meta Threads sẽ từ chối tải ảnh. Hãy kiểm tra Railway đã deploy bản mới nhất hoặc kết nối Google Drive trong tab Account Pool."
+                        )
                 return str(mid), None
             direct_err = "Server không trả về media ID."
         else:
@@ -18367,11 +18448,14 @@ def _upload_threads_draft_image_to_autopub(dr, api_base: str, fwd_headers: dict,
             if isinstance(msg, list):
                 msg = "; ".join(str(x) for x in msg)
             direct_err = str(msg or f"HTTP {up_resp.status_code}")
+            print(f"[ThreadsPublish] /media/upload failed status={up_resp.status_code} err={direct_err}")
     except Exception as exc:
         direct_err = str(exc)
+        print(f"[ThreadsPublish] /media/upload exception: {direct_err}")
 
     gdrive_mid = _try_upload_via_gdrive()
     if gdrive_mid:
+        print(f"[ThreadsPublish] Fallback upload Google Drive OK id={gdrive_mid}")
         return gdrive_mid, None
 
     return None, f"Không upload được ảnh đính kèm lên AutoPub ({direct_err})."
@@ -18486,14 +18570,15 @@ def api_threads_content_drafts_publish():
                 continue
 
             cid = str(body.get("id") or (body.get("data") or {}).get("id") or "")
-            new_status = "published" if mode == "now" else "scheduled"
+            new_status = "publishing" if mode == "now" else "scheduled"
+            print(f"[ThreadsPublish] Enqueued content_id={cid} draft={did} mode={mode} media_ids={media_ids}")
             store.update_draft(
                 did,
                 status=new_status,
                 target_account_ids=account_ids,
                 publish_mode=mode,
                 scheduled_at=scheduled_iso,
-                published_at=(datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")) if mode == "now" else "",
+                published_at="",
                 autopub_content_id=cid,
                 error_message="",
             )
@@ -18509,6 +18594,95 @@ def api_threads_content_drafts_publish():
         "published_count": published_count,
         "failed_count": failed_count,
         "results": results,
+        "summary": store.get_summary(),
+    })
+
+
+@app.route("/api/threads_content/drafts/sync_status", methods=["POST"])
+def api_threads_content_drafts_sync_status():
+    """Sync actual BullMQ / Threads publishing status & error messages from AutoPub back to local drafts."""
+    import requests as http_requests
+    from datetime import timezone
+    from autopub_proxy import autopub_api_base, _forward_headers  # type: ignore
+
+    _tcf, store = _get_threads_content_factory()
+    payload = request.get_json(silent=True) or {}
+    req_ids = {str(x).strip() for x in (payload.get("draft_ids") or []) if str(x).strip()}
+
+    all_drafts = store.list_drafts(status="all", limit=100).get("items") or []
+    targets = []
+    for dr in all_drafts:
+        if not str(dr.get("autopub_content_id") or "").strip():
+            continue
+        if req_ids and dr["id"] not in req_ids:
+            continue
+        if not req_ids and dr.get("status") not in ("publishing", "scheduled", "published", "failed"):
+            continue
+        targets.append(dr)
+        if len(targets) >= 25:
+            break
+
+    api_base = autopub_api_base()
+    fwd_headers = _forward_headers(include_content_type=False)
+    synced = []
+    has_pending = False
+
+    for dr in targets:
+        did = dr["id"]
+        cid = dr["autopub_content_id"]
+        try:
+            resp = http_requests.get(f"{api_base}/contents/{cid}", headers=fwd_headers, timeout=15)
+            if resp.status_code >= 400:
+                if dr.get("status") == "publishing":
+                    has_pending = True
+                continue
+            body = resp.json() if hasattr(resp, "json") else {}
+            content_obj = body.get("data") if isinstance(body, dict) and isinstance(body.get("data"), dict) else body
+            if not isinstance(content_obj, dict):
+                continue
+            tasks = [t for t in (content_obj.get("publishingTasks") or []) if isinstance(t, dict)]
+            th_tasks = [t for t in tasks if str(t.get("platform") or "").upper() == "THREADS"] or tasks
+            c_status = str(content_obj.get("status") or "").upper()
+            media_items = [m for m in (content_obj.get("mediaItems") or []) if isinstance(m, dict)]
+            media_url_dbg = str((media_items[0].get("url") if media_items else "") or "").strip()
+
+            pub_task = next((t for t in th_tasks if str(t.get("status") or "").upper() == "PUBLISHED"), None)
+            fail_task = next((t for t in th_tasks if str(t.get("status") or "").upper() == "FAILED"), None)
+
+            if pub_task or c_status == "PUBLISHED":
+                ext_url = str((pub_task or {}).get("externalPostUrl") or dr.get("published_url") or "").strip()
+                pub_at = str((pub_task or {}).get("publishedAt") or dr.get("published_at") or datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")).strip()
+                updated = store.update_draft(
+                    did,
+                    status="published",
+                    published_url=ext_url,
+                    published_at=pub_at,
+                    error_message="",
+                )
+                synced.append({"id": did, "status": "published", "published_url": ext_url, "draft": updated})
+            elif fail_task or c_status == "FAILED":
+                err_msg = str((fail_task or {}).get("errorMessage") or "Threads AutoPub worker báo lỗi.").strip()
+                if media_url_dbg and media_url_dbg not in err_msg:
+                    err_msg = f"{err_msg} (Media URL: {media_url_dbg})"
+                updated = store.update_draft(did, status="failed", error_message=err_msg)
+                synced.append({"id": did, "status": "failed", "error_message": err_msg, "draft": updated})
+            else:
+                if dr.get("publish_mode") == "now" or dr.get("status") == "publishing":
+                    has_pending = True
+                    updated = store.update_draft(did, status="publishing")
+                else:
+                    updated = dr
+                synced.append({"id": did, "status": updated["status"], "draft": updated})
+        except Exception:
+            if dr.get("status") == "publishing":
+                has_pending = True
+            continue
+
+    return jsonify({
+        "ok": True,
+        "synced_count": len(synced),
+        "has_pending": has_pending,
+        "items": synced,
         "summary": store.get_summary(),
     })
 

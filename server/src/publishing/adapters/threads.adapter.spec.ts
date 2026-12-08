@@ -96,7 +96,7 @@ describe('ThreadsAdapter (Meta Graph Threads API)', () => {
         {
           provide: StorageService,
           useValue: {
-            getPublicUrl: jest.fn().mockReturnValue('http://localhost:9000/social-media-assets/media/user-1/drama_proof.jpg'),
+            getPublicUrl: jest.fn().mockReturnValue('https://cdn.example.com/social-media-assets/media/user-1/drama_proof.jpg'),
             getFileBuffer: jest.fn().mockResolvedValue(Buffer.alloc(1024, 0)),
           },
         },
@@ -210,6 +210,14 @@ describe('ThreadsAdapter (Meta Graph Threads API)', () => {
     expect(result.success).toBe(true);
   });
 
+  it('should reject non-HTTPS public media URLs before calling Threads Graph API', async () => {
+    (storageService.getPublicUrl as jest.Mock).mockReturnValueOnce('http://localhost:9000/social-media-assets/media/user-1/drama_proof.jpg');
+
+    await expect(adapter.publishPost(mockAccount, mockTextContent, [mockImageMedia]))
+      .rejects.toThrow(BadRequestException);
+    expect(mockedAxios.post).not.toHaveBeenCalled();
+  });
+
   // ─── Video Post with Status Polling ─────────────────────────────────────────
   it('should poll container status until FINISHED before publishing video', async () => {
     mockedAxios.post
@@ -239,7 +247,7 @@ describe('ThreadsAdapter (Meta Graph Threads API)', () => {
 
     await expect(adapter.publishPost(mockAccount, mockTextContent, [mockVideoMedia]))
       .rejects.toThrow(BadRequestException);
-    expect(mockedAxios.get).toHaveBeenCalledTimes(20);
+    expect(mockedAxios.get).toHaveBeenCalledTimes(1);
   });
 
   it('should stop polling after maxAttempts (20) when container remains IN_PROGRESS', async () => {

@@ -220,9 +220,15 @@ export class StorageService implements OnModuleInit {
   }
 
   private getPublicOrigin(): string {
-    const explicit = (this.configService.get<string>('PUBLIC_API_URL', '') || '').trim().replace(/\/+$/, '');
+    const explicit = (this.configService.get<string>('PUBLIC_API_URL', '') || '')
+      .trim()
+      .replace(/\/+$/, '')
+      .replace(/\/api$/i, '');
     if (explicit) return explicit;
-    const railwayDomain = (this.configService.get<string>('RAILWAY_PUBLIC_DOMAIN', '') || '').trim();
+    const railwayDomain = (this.configService.get<string>('RAILWAY_PUBLIC_DOMAIN', '') || '')
+      .trim()
+      .replace(/^https?:\/\//i, '')
+      .replace(/\/+$/, '');
     if (railwayDomain) return `https://${railwayDomain}`;
     return '';
   }
@@ -308,7 +314,13 @@ export class StorageService implements OnModuleInit {
     }
     if (!this.isS3Available) {
       const origin = this.getPublicOrigin();
-      return origin ? `${origin}/uploads/${storageKey}` : `/uploads/${storageKey}`;
+      if (origin) {
+        return `${origin}/uploads/${storageKey}`;
+      }
+      const localFilePath = path.join(this.localStorageDir, storageKey);
+      if (fs.existsSync(localFilePath)) {
+        return `/uploads/${storageKey}`;
+      }
     }
     return `${this.publicBaseUrl}/${storageKey}`;
   }

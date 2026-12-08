@@ -395,7 +395,7 @@ def test_flask_threads_content_factory_api_and_publish(isolated_factory_env, mon
 
     monkeypatch.setattr(http_requests, "post", fake_post)
 
-    # Immediate text-only publish on draft2_id
+    # Immediate text-only publish on draft2_id -> enters 'publishing' until AutoPub worker confirms PUBLISHED
     res_pub_now = client.post(
         "/api/threads_content/drafts/publish",
         headers={"Authorization": "Bearer jwt_tok_123", "x-user-id": "usr_1"},
@@ -404,7 +404,36 @@ def test_flask_threads_content_factory_api_and_publish(isolated_factory_env, mon
     assert res_pub_now.status_code == 200
     d_pub = res_pub_now.get_json()
     assert d_pub["published_count"] == 1
+    assert d_pub["results"][0]["status"] == "publishing"
     assert any(item[0] == "contents" and item[1]["targetPlatforms"] == ["THREADS"] and item[1]["publishImmediately"] is True and item[1]["mediaIds"] == [] for item in posted_calls)
+
+    # Sync status transitions 'publishing' -> 'published' with externalPostUrl
+    def fake_get_sync_published(url, headers=None, timeout=15):
+        r = MagicMock()
+        r.status_code = 200
+        r.json.return_value = {
+            "id": "content_1",
+            "status": "PUBLISHED",
+            "publishingTasks": [
+                {
+                    "platform": "THREADS",
+                    "status": "PUBLISHED",
+                    "externalPostUrl": "https://www.threads.net/@demo/post/999",
+                    "publishedAt": "2026-12-08T04:31:00Z",
+                }
+            ],
+        }
+        return r
+
+    monkeypatch.setattr(http_requests, "get", fake_get_sync_published)
+    res_sync = client.post("/api/threads_content/drafts/sync_status", json={"draft_ids": [draft2_id]})
+    assert res_sync.status_code == 200
+    d_sync = res_sync.get_json()
+    assert d_sync["synced_count"] == 1
+    assert d_sync["has_pending"] is False
+    dr2_after = client.get(f"/api/threads_content/drafts/{draft2_id}").get_json()["draft"]
+    assert dr2_after["status"] == "published"
+    assert dr2_after["published_url"] == "https://www.threads.net/@demo/post/999"
 
     # Auto-Drip publish on draft_id (has image -> should upload image with explicit image/jpeg MIME first)
     posted_calls.clear()
@@ -524,6 +553,60 @@ def test_threads_publish_image_fail_loudly_and_gdrive_fallback(isolated_factory_
     assert res_drive_ok.status_code == 200
     assert res_drive_ok.get_json()["published_count"] == 1
     assert posted_contents[0]["mediaIds"] == ["gdrive_media_99"]
+
+    # Sync status transitions 'publishing' -> 'failed' when worker reports FAILED
+    def fake_get_sync_failed(url, headers=None, timeout=15):
+        r = MagicMock()
+        r.status_code = 200
+        r.json.return_value = {
+            "id": "content_drive_ok",
+            "status": "FAILED",
+            "publishingTasks": [
+                {
+                    "platform": "THREADS",
+                    "status": "FAILED",
+                    "errorMessage": "Threads API publishing error: Media fetch timeout",
+                }
+            ],
+            "mediaItems": [{"url": "https://appvideomine-production.up.railway.app/api/media/public/tok"}],
+        }
+        return r
+
+    monkeypatch.setattr(http_requests, "get", fake_get_sync_failed)
+    res_sync_fail = client.post("/api/threads_content/drafts/sync_status", json={"draft_ids": [draft_id]})
+    assert res_sync_fail.status_code == 200
+    dr_failed = client.get(f"/api/threads_content/drafts/{draft_id}").get_json()["draft"]
+    assert dr_failed["status"] == "failed"
+    assert "Media fetch timeout" in dr_failed["error_message"]
+
+    # Case C: remote HTTPS api_base returns relative /uploads/... URL and Drive is unavailable -> fails fast
+    import autopub_proxy  # type: ignore
+
+    monkeypatch.setattr(autopub_proxy, "autopub_api_base", lambda: "https://railway.example.com/api")
+    posted_case_c = []
+    monkeypatch.setattr(http_requests, "get", fake_get_no_drive)
+
+    def fake_post_case_c(url, headers=None, json=None, files=None, timeout=30):
+        posted_case_c.append(url)
+        r = MagicMock()
+        r.headers = {"Content-Type": "application/json"}
+        if url.endswith("/media/upload"):
+            r.status_code = 201
+            r.json.return_value = {"id": "local_rel_only", "url": "/uploads/media/meal.jpg"}
+            return r
+        r.status_code = 201
+        r.json.return_value = {"id": "should_not_happen"}
+        return r
+
+    monkeypatch.setattr(http_requests, "post", fake_post_case_c)
+    res_non_https = client.post(
+        "/api/threads_content/drafts/publish",
+        json={"draft_ids": [draft_id], "account_ids": ["acc_th_1"], "mode": "now"},
+    )
+    d_non_https = res_non_https.get_json()
+    assert d_non_https["published_count"] == 0
+    assert d_non_https["failed_count"] == 1
+    assert not any(u.endswith("/contents") for u in posted_case_c)
 
 
 def test_ui_markers_and_text_only_autopub_mixin_behavior():
